@@ -709,6 +709,15 @@ ERRBACK receives a single human-readable string."
       ((or "follow" "unfollow")
        (chirp-backend--relationship-request
         (car args) (cadr args) callback error-fn))
+      ((or "list-add-member" "list-update")
+       (pcase-let ((`(,_ ,id ,fields) args))
+         (chirp-x-api-request
+          'web (if (equal (car args) "list-add-member")
+                   "1.1/lists/members/create.json"
+                 "1.1/lists/update.json")
+          (lambda (payload) (funcall callback payload nil))
+          :method 'post :form (cons (cons "list_id" id) fields)
+          :errback error-fn)))
       ((or "block" "unblock")
        (chirp-x-api-request
         'web (if (equal (car args) "block")
@@ -824,6 +833,17 @@ PATHS locates the timeline.  LABEL names it in errors."
          (next (if rest (list :remaining rest :remote remote) remote)))
     (funcall callback (if rest (seq-take items limit) items)
              (and next `(("pagination" . (("nextCursor" . ,next))))))))
+
+(defun chirp-backend-refreshed-page (items cursor previous)
+  "Return (POSTS . CONTINUATION) for refreshed ITEMS and CURSOR.
+Include the entire downloaded response in POSTS.  Keep unread items from
+PREVIOUS ahead of the refreshed feed's remote continuation."
+  (when (consp cursor)
+    (setq items (append items (plist-get cursor :remaining))
+          cursor (plist-get cursor :remote)))
+  (cons items (if (consp previous)
+                  (plist-put (copy-sequence previous) :remote cursor)
+                cursor)))
 
 (cl-defun chirp-backend--request-timeline
     (operation-key variables paths limit callback &key errback label focus-id)
@@ -1041,50 +1061,57 @@ ERRBACK receives request failures."
 
 (defun chirp-backend-translate (tweet-id language callback &optional errback)
   "Translate TWEET-ID into LANGUAGE and call CALLBACK, or ERRBACK on failure."
-  (let ((error-fn (or errback (lambda (message) (message "%s" message)))))
-    (cond
-     ((not (and (stringp tweet-id)
-                (string-match-p "\\`[0-9]+\\'" tweet-id)))
-      (funcall error-fn "Tweet translation requires a numeric tweet ID"))
-     ((not (and (stringp language)
-                (string-match-p
-                 "\\`[[:alpha:]]\\{2,3\\}\\(?:-[[:alnum:]]\\{2,8\\}\\)*\\'"
-                 language)))
-      (funcall error-fn "Tweet translation requires an ISO language code"))
-     (t
-      (chirp-x-api-request
-       'web
-       (format
-        (concat
-         "1.1/strato/column/None/tweetId=%s,destinationLanguage=Some(%s),"
-         "translationSource=Some(Google),feature=None,timeout=None,"
-         "onlyCached=None/translation/service/translateTweet")
-        tweet-id language)
-       (lambda (payload)
-         (if-let* ((translation
-                    (chirp-first-nonblank
-                     (chirp-get payload "translation"))))
-             (funcall
-              callback
-              (append
-               `(("id" . ,(or (chirp-first-nonblank
-                               (chirp-get payload "id_str" "id"))
-                              tweet-id))
-                 ("translation" . ,(chirp-clean-text translation)))
-               (cl-loop for key in '("sourceLanguage"
-                                     "localizedSourceLanguage"
-                                     "destinationLanguage"
-                                     "translationSource"
-                                     "translationState")
-                        for value = (chirp-get payload key)
-                        when value collect (cons key value)))
-              nil)
-           (let ((state (chirp-get payload "translationState")))
-             (funcall error-fn
-                      (if state
-                          (format "X did not return a translation (%s)" state)
-                        "X did not return a translation")))))
-       :errback error-fn)))))
+  (chirp-backend--cached-read
+   (list :translation (chirp-x-session-key) tweet-id language)
+   (lambda (done fail)
+     (chirp-backend--request-translation tweet-id language done fail))
+   callback errback))
+
+(defun chirp-backend--request-translation (tweet-id language callback error-fn)
+  "Request TWEET-ID in LANGUAGE and deliver it to CALLBACK or ERROR-FN."
+  (cond
+   ((not (and (stringp tweet-id)
+              (string-match-p "\\`[0-9]+\\'" tweet-id)))
+    (funcall error-fn "Tweet translation requires a numeric tweet ID"))
+   ((not (and (stringp language)
+              (string-match-p
+               "\\`[[:alpha:]]\\{2,3\\}\\(?:-[[:alnum:]]\\{2,8\\}\\)*\\'"
+               language)))
+    (funcall error-fn "Tweet translation requires an ISO language code"))
+   (t
+    (chirp-x-api-request
+     'web
+     (format
+      (concat
+       "1.1/strato/column/None/tweetId=%s,destinationLanguage=Some(%s),"
+       "translationSource=Some(Google),feature=None,timeout=None,"
+       "onlyCached=None/translation/service/translateTweet")
+      tweet-id language)
+     (lambda (payload)
+       (if-let* ((translation
+                  (chirp-first-nonblank
+                   (chirp-get payload "translation"))))
+           (funcall
+            callback
+            (append
+             `(("id" . ,(or (chirp-first-nonblank
+                             (chirp-get payload "id_str" "id"))
+                            tweet-id))
+               ("translation" . ,(chirp-clean-text translation)))
+             (cl-loop for key in '("sourceLanguage"
+                                   "localizedSourceLanguage"
+                                   "destinationLanguage"
+                                   "translationSource"
+                                   "translationState")
+                      for value = (chirp-get payload key)
+                      when value collect (cons key value)))
+            nil)
+         (let ((state (chirp-get payload "translationState")))
+           (funcall error-fn
+                    (if state
+                        (format "X did not return a translation (%s)" state)
+                      "X did not return a translation")))))
+     :errback error-fn))))
 
 (defun chirp-backend--viewer-request (callback errback &optional credentials)
   "Fetch the authenticated Viewer profile and pass it to CALLBACK or ERRBACK.
@@ -1201,11 +1228,11 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
               ("cursor" . ,cursor))
      :errback errback)))
 
-(defun chirp-backend--merge-list-collections (owned subscribed member)
-  "Merge OWNED, SUBSCRIBED, and MEMBER list metadata without duplicate IDs."
+(defun chirp-backend--merge-list-collections (owned subscribed)
+  "Merge OWNED and SUBSCRIBED list metadata without duplicate IDs."
   (let ((by-id (make-hash-table :test #'equal))
         result)
-    (dolist (item (append owned subscribed member))
+    (dolist (item (append owned subscribed))
       (let* ((id (chirp-get item "id"))
              (existing (and id (gethash id by-id))))
         (if existing
@@ -1219,27 +1246,26 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
     (nreverse result)))
 
 (defun chirp-backend-lists (callback &optional errback)
-  "Fetch accessible list metadata and call CALLBACK, or ERRBACK on failure."
+  "Fetch lists you own or follow and call CALLBACK, or ERRBACK on failure."
   (chirp-backend--cached-read
    chirp-backend--lists-cache-key
    (lambda (success error)
      (chirp-backend-whoami
       (lambda (user _envelope)
         (if-let* ((user-id (plist-get user :id)))
-            (let ((remaining 3)
-                  owned subscribed member failures)
+            (let ((remaining 2)
+                  owned subscribed failures)
               (cl-labels
                   ((complete (source items)
                      (pcase source
                        ('owned (setq owned items))
-                       ('subscribed (setq subscribed items))
-                       ('member (setq member items)))
+                       ('subscribed (setq subscribed items)))
                      (when (zerop (cl-decf remaining))
-                       (if (= (length failures) 3)
+                       (if (= (length failures) 2)
                            (funcall error (car failures))
                          (when failures (message "Some X lists could not be loaded: %s" (car failures)))
                          (funcall success
-                                  (chirp-backend--merge-list-collections owned subscribed member)
+                                  (chirp-backend--merge-list-collections owned subscribed)
                                   nil))))
                    (fail (reason)
                      (push reason failures)
@@ -1249,10 +1275,7 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
                  (lambda (items) (complete 'owned items)) #'fail)
                 (chirp-backend--request-list-collection
                  "subscriptions" "subscribed" user-id
-                 (lambda (items) (complete 'subscribed items)) #'fail)
-                (chirp-backend--request-list-collection
-                 "memberships" "member" user-id
-                 (lambda (items) (complete 'member items)) #'fail)))
+                 (lambda (items) (complete 'subscribed items)) #'fail)))
           (funcall error "X profile did not include a user ID")))
       error))
    callback

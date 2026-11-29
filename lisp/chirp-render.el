@@ -248,7 +248,7 @@ interactive action buttons use `chirp-tweet-action-face'."
                            chirp-author-profile-url
                            ,(format "https://x.com/%s" handle)
                            pointer hand
-                           help-echo "RET: open author profile  o: browser"))))
+                           help-echo "RET: open author profile  a: add to list  o: browser"))))
 
 (defun chirp-render--mark-profile-list-region (start end kind handle)
   "Mark the region from START to END as profile list KIND for HANDLE."
@@ -454,7 +454,7 @@ Precede each line with PREFIX using PREFIX-FACE when provided."
                    (match-beginning 1) (match-end 1)
                    (list (if mention 'chirp-mention 'chirp-hashtag) tag
                          'face 'chirp-handle-face 'pointer 'hand 'mouse-face 'highlight
-                         'help-echo (if mention "Open profile" "Search hashtag")))))))
+                         'help-echo (if mention "RET: open profile  a: add to list" "Search hashtag")))))))
           (let ((pos start))
             (while (< pos end)
               (let ((next (next-single-property-change pos 'chirp-link-url nil end)))
@@ -1113,7 +1113,7 @@ Precede each row with PREFIX using PREFIX-FACE when provided."
                         'chirp-mention tag
                         'mouse-face 'highlight
                         'pointer 'hand
-                        'help-echo "Open profile"))))
+                        'help-echo "RET: open profile  a: add to list"))))
 
 (cl-defun chirp-render--insert-tweet
     (tweet &key prefix prefix-face show-reply-context article-mode reply-parent filtered-rule)

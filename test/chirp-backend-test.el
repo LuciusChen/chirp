@@ -394,7 +394,7 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                    '("1")))))
 
 (ert-deftest chirp-backend-lists-merge-direct-collections-and-use-cache ()
-  "Accessible lists should merge direct REST collections and reuse the cache."
+  "The catalog should contain only owned and followed lists, deduplicated by ID."
   (let ((chirp-backend-read-cache-ttl 15)
         (now 1000)
         (request-count 0)
@@ -425,17 +425,14 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                         ((("id_str" . "2") ("name" . "Shared"))
                          (("id_str" . "3") ("name" . "Subscribed"))))
                        ("next_cursor_str" . "0")))
-                    (t
-                     '(("lists" .
-                        ((("id_str" . "4") ("name" . "Member"))))
-                       ("next_cursor_str" . "0"))))))))
+                    (t (ert-fail (format "Unexpected list endpoint: %s" path))))))))
             (chirp-backend-lists
              (lambda (lists _envelope)
                (setq first lists)))
             (chirp-backend-lists
              (lambda (lists _envelope)
                (setq second lists)))
-            (should (= request-count 3))
+            (should (= request-count 2))
             (should (equal first second))
             (should-not (eq first second))
             (should
@@ -445,16 +442,11 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                               :test #'equal)
                      "sources")
                     '("owned" "subscribed")))
-            (should
-             (equal (chirp-get
-                     (cl-find "4" first
-                              :key (lambda (item) (chirp-get item "id"))
-                              :test #'equal)
-                     "sources")
-                    '("member")))
+            (should (equal (mapcar (lambda (item) (chirp-get item "id")) first)
+                           '("1" "2" "3")))
             (setq now 1016)
             (chirp-backend-lists #'ignore)
-            (should (= request-count 6))))
+            (should (= request-count 4))))
       (chirp-backend-clear-cache))))
 
 (ert-deftest chirp-backend-search-users-uses-direct-typeahead ()
@@ -973,7 +965,7 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
     (should (equal failure "Unknown Chirp backend action: unknown"))))
 
 (ert-deftest chirp-home-paginates-after-the-feed-reorders ()
-  "Keep the unread tail and cursor when refreshing changes the first page."
+  "Keep the unread tail before continuing with the refreshed feed's cursor."
   (with-temp-buffer
     (let ((buffer (current-buffer))
           (chirp-default-max-results 2)
@@ -1002,9 +994,9 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
         (call-interactively (key-binding (kbd "n")))
         (should (equal calls '(nil nil)))
         (should (equal (chirp-entry-id-at-point) "2"))
-        (should (equal chirp--timeline-next-cursor "original-bottom"))
+        (should (equal chirp--timeline-next-cursor "new-bottom"))
         (call-interactively (key-binding (kbd "N")))
-        (should (equal (reverse calls) '(nil nil "original-bottom")))
+        (should (equal (reverse calls) '(nil nil "new-bottom")))
         (should (equal (mapcar #'chirp-tweet-key (chirp-timeline--buffer-tweets buffer))
                        '("9" "1" "2" "3" "4" "5")))
         (should chirp--timeline-exhausted-p)))))

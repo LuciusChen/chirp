@@ -24,7 +24,7 @@
 (declare-function chirp-profile-followers "chirp" (handle))
 (declare-function chirp-profile-following-users "chirp" (handle))
 (declare-function chirp-thread-open "chirp-thread" (tweet-or-url &optional focus-id buffer))
-(declare-function chirp-thread-add-spam-rule "chirp-thread" ())
+(declare-function chirp-thread-add-spam-rule "chirp-spam-rules" ())
 (declare-function chirp-dispatch "chirp-actions" ())
 (declare-function chirp--dispatch-mouse-action "chirp-actions" (event))
 (declare-function chirp-compose-post "chirp-actions" ())
@@ -34,6 +34,8 @@
 (declare-function chirp-toggle-block-at-point "chirp-actions" ())
 (declare-function chirp-toggle-like-at-point "chirp-actions" ())
 (declare-function chirp-toggle-bookmark-at-point "chirp-actions" ())
+(declare-function chirp-add-to-list-at-point "chirp-actions" ())
+(declare-function chirp-edit-list "chirp-actions" ())
 (declare-function chirp-translate-at-point "chirp-actions" ())
 (declare-function chirp-copy-url-at-point "chirp-actions" ())
 (declare-function chirp-toggle-follow-user-at-point "chirp-actions" ())
@@ -262,6 +264,8 @@ commands still work, and displays alt text when X provides it."
     (define-key map (kbd "k") #'chirp-toggle-block-at-point)
     (define-key map (kbd "l") #'chirp-toggle-like-at-point)
     (define-key map (kbd "B") #'chirp-toggle-bookmark-at-point)
+    (define-key map (kbd "a") #'chirp-add-to-list-at-point)
+    (define-key map (kbd "e") #'chirp-edit-list)
     (define-key map (kbd "T") #'chirp-translate-at-point)
     (define-key map (kbd "y") #'chirp-copy-url-at-point)
     (define-key map (kbd "i") #'chirp-notifications)
@@ -2018,6 +2022,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
             :id id
             :text display-text
             :raw-text text
+            :language (chirp-first-nonblank (chirp-get legacy "lang") (chirp-get object "lang"))
             :created-at (chirp-first-nonblank
                          (chirp-get object "createdAtLocal" "createdAtISO" "createdAt" "created_at")
                          (chirp-get legacy "created_at"))

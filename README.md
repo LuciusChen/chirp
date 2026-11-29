@@ -34,7 +34,7 @@ M-x chirp-following
 M-x chirp-bookmarks
 M-x chirp-likes
 M-x chirp-me
-M-x chirp-list      ;; choose from your lists in the minibuffer
+M-x chirp-list      ;; choose a list you created or follow
 M-x chirp-search
 M-x chirp-thread
 M-x chirp-open-url
@@ -55,7 +55,7 @@ Use `M-x chirp-open-url` to open a post, profile, list, or search from a copied 
 
 Scrolling near the bottom of a paginated view loads older entries and keeps your reading position. The timeline’s mode line shows the loading status even as avatars and previews appear. The default threshold is 160 characters from the end of the buffer. Set `chirp-auto-load-distance` to `0` to wait for the very bottom or to `nil` for manual paging with `N`. After switching accounts, press `g` in an old view to load the current account’s first page.
 
-- `g`: refresh the current view (on Home and Following, newer posts are merged at the top without clearing the buffer).
+- `g`: refresh the current view. For You uses the full batch X returned, keeps its recommendation order, and scrolls to the first newly added visible post. When every recommendation is already loaded or hidden, your reading position stays put. Following merges new posts at the top.
 - `TAB`: switch between Home and Following, toggle between `Top` and `Latest` in search buffers, or cycle profile tabs (`Posts`, `Replies`, `Highlights`, `Media`, `Likes`).
 - `n` / `p`: move to the next or previous entry; at the end of a paginated view, `n` loads the next page.
 - `N`: load older entries in timelines, searches, lists, profiles, threads, notifications, and follower lists (also retries a failed page load).
@@ -65,6 +65,8 @@ Scrolling near the bottom of a paginated view loads older entries and keeps your
 - `l` / `R` / `B`: toggle like, repost, or bookmark on the tweet at point; open views preview the new count and revert together if the request fails.
 - In Likes, including the Likes tab on your profile, `l` or `x l` removes your like from the listed post even when point is inside its quoted post. The row disappears when X confirms.
 - `c` / `r` / `Q`: compose a new post, reply to the tweet at point, or quote it.
+- `a` or `x a`: add the author or @mention at point to one of your X lists.
+- `e` or `x e`: edit the current list’s name, description, and visibility. From another view, choose a list you own. Cancel any list prompt with `C-g` to leave the list unchanged.
 - `T`: translate the tweet at point and display the translation underneath.
 - `y`: copy the tweet URL.
 - `i`: open Notifications.
@@ -72,7 +74,7 @@ Scrolling near the bottom of a paginated view loads older entries and keeps your
 - `D`: download the media at point, or pick one item from the current tweet (originals for photos, highest-quality variant for videos).
 - `A`: open the author's profile.
 - `k` or `x k`: toggle the author’s X block. The menu shows Block or Unblock when the relationship is known.
-- `S` or `x S`: add a local content rule. Selected text or a link domain at point prefills the prompt. On ordinary text the prompt starts empty. Use `x F` to edit or remove saved rules.
+- `S` or `x S`: add a local content rule. Selected text or a link domain at point prefills the prompt. On ordinary text the prompt starts empty. Use `x F` to edit reply filters and content mutes together.
 - `x`: open the transient actions menu.
 - `o`: open the current item in a browser.
 - Mouse: clicking post text (including quoted text) places point; clicking handles, hashtags, quote headings, links, thumbnails, profile tabs, or tweet action metrics activates that target.
@@ -109,11 +111,14 @@ The first check after enabling notifications or signing in records existing acti
 
 ## Translation
 
-Tweet translation (`T` or `x T`) defaults to Chinese. Change the target language with:
+Press `T` to translate the post at point into `chirp-translation-language` (default `"zh"`). To translate posts automatically as they appear in the window, list the source languages you read in the original:
 
 ```elisp
-(setq chirp-translation-language "zh")
+(setq chirp-translation-language "zh"
+      chirp-auto-translate-except '("zh" "en"))
 ```
+
+This keeps Chinese and English posts in the original and displays a Chinese translation under other posts with an identified language. A base code such as `"en"` includes `"en-GB"`. The target language is always exempt. Set `chirp-auto-translate-except` to `nil` (the default) for manual translation only.
 
 ## Spam & Mute Filtering
 
@@ -121,7 +126,11 @@ Chirp filters spam replies in thread views and applies your personal mute rules 
 
 Threads display the reply chain continuously. When a rule hides replies, use `Show N filtered replies` after the visible posts to reveal them and their matched rules. Press `RET` or click the same control to collapse them again.
 
-Press `S` on a post to save a content rule and refresh the view. Use `x F` to list saved rules. Press `a` to add, `RET` to edit, or `d` to delete the rule on the current line. Each change is saved immediately. Press `q` to return to the view. Rules are stored in `~/.emacs.d/chirp/spam-rules.txt`, one per line. Blank lines and lines starting with `#` are ignored. Likes and Bookmarks always bypass local filters. To block an account on X, press `k` on its post or profile. Existing `@handle` rules remain local.
+Press `S` on a post to add a content mute. Capture starts empty on ordinary text or suggests the selected text or link domain. Press `x F` to open the rules in an editable Emacs buffer. Under **Reply filters**, edit the defaults or add your own reply-only patterns. Under **Content mutes**, edit patterns for Home, Following, Search, List, and thread replies. Move a line between sections to change its scope. Likes and Bookmarks always bypass local filters. To block an account on X, press `k` on its post or profile. Existing local `@handle` rules still work.
+
+Use normal text editing, search, replace, and undo. Save with `C-x C-s` to apply the changes to loaded timelines and threads in place. If the editor already has unsaved changes, `S` appends to that draft. Follow the **Suggest keywords online** link in the editor to open the project's public submission form.
+
+The file `~/.emacs.d/chirp/spam-rules.txt` stores personal mutes and only the local changes to reply defaults. Existing one-rule-per-line files work directly. Editing or deleting a default is remembered across updates, and newly shipped defaults appear automatically. Comments start with `#`; leading `# chirp-reply+` and `# chirp-reply-` lines in the file record reply overrides. Supported rules include:
 
 - `phrase`: case-insensitive literal substring
 - `host:t.me`: link hostname filter (matches exact host and subdomains)
@@ -141,7 +150,7 @@ You can change the file location via `chirp-thread-spam-rules-file`.
         "t.me/"))
 ```
 
-Refresh an open thread with `g` after changing `chirp-thread-spam-keywords` or editing the rules file. To contribute patterns to the built-in list in [`lisp/chirp-spam-rules.el`](lisp/chirp-spam-rules.el), use the [spam rule submission form](https://github.com/LuciusChen/chirp/issues/new?template=spam-rule.yml).
+After changing the Lisp option or editing the file externally, refresh a view with `g` and revert an open rules editor with `M-x revert-buffer`. To contribute patterns to the built-in list in [`lisp/chirp-spam-rules.el`](lisp/chirp-spam-rules.el), use the [spam rule submission form](https://github.com/LuciusChen/chirp/issues/new?template=spam-rule.yml).
 
 ## Appearance
 

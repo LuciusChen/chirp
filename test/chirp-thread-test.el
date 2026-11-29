@@ -179,17 +179,6 @@
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
-(ert-deftest chirp-thread-user-spam-rules-load-and-deduplicate ()
-  "Persistent rules should ignore comments, blanks, and case duplicates."
-  (let ((file (make-temp-file "chirp-spam-rules-")))
-    (unwind-protect
-        (let ((chirp-thread-spam-rules-file file))
-          (with-temp-file file
-            (insert "# Local rules\n\n  Promo Name  \nspam_handle\nSPAM_HANDLE\n"))
-          (should (equal (chirp-thread--read-user-spam-rules)
-                         '("Promo Name" "spam_handle"))))
-      (delete-file file))))
-
 (ert-deftest chirp-thread-user-spam-rules-share-reply-match-scope ()
   "One persistent rule set should inspect reply content and author identity."
   (let ((file (make-temp-file "chirp-spam-rules-"))
@@ -202,7 +191,7 @@
            (equal
             (mapcar
              (lambda (tweet) (plist-get tweet :id))
-             (car (chirp-thread--partition-spam-replies
+             (car (chirp-spam-rules-partition-replies
                    (list '(:id "focus" :text "built-in phrase")
                          '(:id "built-in" :text "contains BUILT-IN PHRASE")
                          '(:id "text" :text "contains LOCAL PHRASE")
@@ -224,7 +213,7 @@
                             '(:id "reply" :text "local phrase"))))
           (with-temp-file file
             (insert "local phrase\n"))
-          (should (equal (chirp-thread--partition-spam-replies tweets) (cons tweets nil))))
+          (should (equal (chirp-spam-rules-partition-replies tweets) (cons tweets nil))))
       (delete-file file))))
 
 (ert-deftest chirp-thread-add-spam-rule-persists-and-avoids-duplicates ()
@@ -237,7 +226,7 @@
         (let ((chirp-thread-spam-rules-file file))
           (with-temp-buffer
             (chirp-view-mode)
-            (setq-local chirp--refresh-function #'ignore)
+            (setq-local chirp-spam-rules-reapply-function (lambda () (cl-incf refresh-count)))
             (let ((inhibit-read-only t))
               (insert "Selected phrase"))
             (set-mark (point-min))
@@ -246,19 +235,18 @@
               (cl-letf (((symbol-function 'read-string)
                          (lambda (_prompt &optional initial-input-arg &rest _args)
                            (setq initial-input initial-input-arg)
-                           "Selected phrase"))
-                        ((symbol-function 'chirp-refresh)
-                         (lambda ()
-                           (cl-incf refresh-count))))
+                           "Selected phrase")))
                 (chirp-thread-add-spam-rule)
                 (should (equal initial-input "Selected phrase"))
                 (should (= refresh-count 1))
-                (should (equal (chirp-thread--read-user-spam-rules)
-                               '("Selected phrase")))
+                (with-temp-buffer
+                  (insert-file-contents file)
+                  (should (equal (buffer-string) "Selected phrase\n")))
                 (chirp-thread-add-spam-rule)
                 (should (= refresh-count 1))
-                (should (equal (chirp-thread--read-user-spam-rules)
-                               '("Selected phrase")))))))
+                (with-temp-buffer
+                  (insert-file-contents file)
+                  (should (equal (buffer-string) "Selected phrase\n")))))))
       (delete-file file))))
 
 (ert-deftest chirp-content-rule-capture-starts-empty-or-with-the-link-domain ()
@@ -295,35 +283,48 @@
   (should (eq (lookup-key chirp-view-mode-map (kbd "S"))
               #'chirp-thread-add-spam-rule)))
 
-(ert-deftest chirp-rule-list-adds-edits-and-deletes-with-its-installed-keys ()
-  "Manage the same rules used by capture and preserve comments and existing rules."
-  (let* ((dir (make-temp-file "chirp-rules-" t))
-         (chirp-thread-spam-rules-file (expand-file-name "rules.txt" dir))
-         (chirp-thread-spam-keywords '("new rule"))
-         (refreshes 0)
-         (inputs '("new rule" "revised")))
+(ert-deftest chirp-rules-edit-scopes-and-inherit-new-defaults ()
+  "Native saving should preserve local changes as the package defaults evolve."
+  (let* ((file (make-temp-file "chirp-rules-"))
+         (chirp-thread-spam-rules-file file)
+         (chirp-thread-spam-keywords '("narrow" "broaden" ("a" "b") "keep")))
     (unwind-protect
         (save-window-excursion
-          (with-temp-file chirp-thread-spam-rules-file (insert "# preserved\n@legacy"))
-          (with-temp-buffer
-            (switch-to-buffer (current-buffer))
-            (chirp-view-mode)
-            (setq-local chirp--refresh-function (lambda () (cl-incf refreshes)))
-            (chirp-thread-edit-spam-rules)
-            (cl-letf (((symbol-function 'read-string)
-                       (lambda (&rest _) (pop inputs))))
-              (call-interactively (key-binding "a"))
-              (goto-char (point-min))
-              (search-forward "new rule")
-              (call-interactively (key-binding (kbd "RET")))
-              (should (equal (chirp-thread--read-user-spam-rules) '("@legacy" "revised")))
-              (call-interactively (key-binding "d"))
-              (should (equal (buffer-string) "# preserved\n@legacy\n"))
-              (should (equal (chirp-thread--read-user-spam-rules) '("@legacy")))
-              (call-interactively (key-binding "q"))
-              (should (= refreshes 1)))))
-      (when-let* ((buf (find-buffer-visiting chirp-thread-spam-rules-file))) (kill-buffer buf))
-      (delete-directory dir t))))
+          (with-temp-file file (insert "# my comment\n@legacy\nold mute\n"))
+          (chirp-thread-edit-spam-rules)
+          (should (derived-mode-p 'text-mode))
+          (let ((button (next-button (point-min))) opened)
+            (cl-letf (((symbol-function 'browse-url) (lambda (url) (setq opened url))))
+              (button-activate button)
+              (should (string-suffix-p "?template=spam-rule.yml" opened))))
+          (search-forward "narrow") (replace-match "specific")
+          (search-forward "broaden") (delete-region (line-beginning-position) (line-beginning-position 2))
+          (goto-char (point-max)) (insert "broaden\n")
+          (call-interactively (key-binding (kbd "C-x C-s")))
+          (let ((disk (with-temp-buffer (insert-file-contents file) (buffer-string))))
+            (should (string-match-p "# my comment\n@legacy\nold mute\nbroaden" disk))
+            (should-not (string-match-p "keep\\|a && b" disk)))
+          (setq chirp-thread-spam-keywords (cons "new default" chirp-thread-spam-keywords))
+          (revert-buffer t t)
+          (should (derived-mode-p 'text-mode))
+          (let ((replies (list '(:id "focus") '(:id "n" :text "narrow")
+                               '(:id "s" :text "specific") '(:id "b" :text "broaden")
+                               '(:id "u" :text "new default") '(:id "k" :text "keep")
+                               '(:id "f" :text "specific" :author-following-p t))))
+            (should (equal (mapcar #'chirp-tweet-key (car (chirp-spam-rules-partition-replies replies)))
+                           '("focus" "n" "f")))
+            (should (equal (mapcar #'chirp-tweet-key (chirp-thread-filter-user-tweets replies))
+                           '("focus" "n" "s" "u" "k" "f"))))
+          (goto-char (point-max)) (insert "/[/\n")
+          (should-error (save-buffer) :type 'user-error)
+          (should (looking-at-p (regexp-quote "/[/")))
+          (should (buffer-modified-p))
+          (with-temp-buffer (insert-file-contents file)
+                            (should-not (search-forward "/[/" nil t))))
+      (when-let* ((buf (find-buffer-visiting file)))
+        (with-current-buffer buf (set-buffer-modified-p nil))
+        (kill-buffer buf))
+      (delete-file file))))
 
 (ert-deftest chirp-thread-spam-keywords-default-to-collected-templates ()
   "Spam defaults should contain accepted templates and omit unsafe terms."
@@ -396,7 +397,7 @@
 (defun chirp-thread-test--matched-rule (reply)
   "Return the rule that hides REPLY in a thread with a neutral focus post."
   (let ((chirp-thread-spam-rules-file nil))
-    (cdadr (chirp-thread--partition-spam-replies (list '(:id "focus") reply)))))
+    (cdadr (chirp-spam-rules-partition-replies (list '(:id "focus") reply)))))
 
 (ert-deftest chirp-thread-default-spam-rules-match-collected-variants ()
   "Default spam rules should match collected evasive variants."
@@ -477,7 +478,7 @@
                         '(:id "friend-reply" :text "返佣都是坑" :author-handle "friend"
                           :author-following-p t)
                         '(:id "stranger-spam" :text "返佣85" :author-handle "bot")))
-                 (`(,visible . ,hidden) (chirp-thread--partition-spam-replies tweets)))
+                 (`(,visible . ,hidden) (chirp-spam-rules-partition-replies tweets)))
       (should (equal (mapcar (lambda (tweet) (plist-get tweet :id)) visible)
                      '("focus" "op-reply" "self-reply" "friend-reply")))
       (should (equal (mapcar (lambda (entry) (cons (plist-get (car entry) :id) (cdr entry)))
@@ -568,7 +569,7 @@
   "The filter control follows visible replies, including those on later pages."
   (let ((buffer (generate-new-buffer " *chirp-thread-toggle-test*"))
         (chirp-thread-spam-keywords '("返佣"))
-        (chirp-thread-spam-rules-file nil)
+        (chirp-thread-spam-rules-file (make-temp-file "chirp-thread-rules-"))
         thread-callback)
     (unwind-protect
         (cl-letf (((symbol-function 'chirp-backend-thread)
@@ -603,7 +604,18 @@
             (should (string-match-p "高额返佣" (buffer-string)))
             (chirp-open-at-point)
             (should (looking-at-p "Show 2 filtered replies"))
-            (should-not (string-match-p "高额返佣" (buffer-string)))))
+            (should-not (string-match-p "高额返佣" (buffer-string)))
+            (save-window-excursion
+              (chirp-thread-edit-spam-rules)
+              (search-forward "返佣")
+              (delete-region (line-beginning-position) (line-beginning-position 2))
+              (save-buffer))
+            (should (chirp-entry-position-by-id "3"))
+            (should (chirp-entry-position-by-id "5"))
+            (should-not (text-property-any (point-min) (point-max) 'chirp-replies-heading t))))
+      (when-let* ((editor (find-buffer-visiting chirp-thread-spam-rules-file)))
+        (kill-buffer editor))
+      (delete-file chirp-thread-spam-rules-file)
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
@@ -611,7 +623,6 @@
   "Persistent user rules should filter timelines while built-in defaults stay thread-only."
   (let* ((file (make-temp-file "chirp-user-rules-"))
          (chirp-thread-spam-rules-file file)
-         (chirp-thread--user-rules-cache nil)
          (chirp-thread-spam-keywords '("返佣"))
          (tweets (list '(:id "1" :text "聊一下返佣现象" :author-handle "alice")
                        '(:id "2" :text "剧透警告" :author-handle "bob")
@@ -624,7 +635,6 @@
           (should (equal (mapcar (lambda (tweet) (plist-get tweet :id))
                                  (chirp-thread-filter-user-tweets tweets))
                          '("1" "4"))))
-      (setq chirp-thread--user-rules-cache nil)
       (delete-file file))))
 
 (provide 'chirp-thread-test)

@@ -13,8 +13,11 @@
 (require 'chirp-core)
 (require 'chirp-backend)
 (require 'chirp-render)
-(require 'chirp-thread)
+(require 'chirp-spam-rules)
 (require 'chirp-x)
+
+(defvar-local chirp-timeline--unfiltered nil
+  "Loaded posts before local rules, including posts hidden on older pages.")
 
 (defun chirp-timeline--set-kind (buffer kind)
   "Record timeline KIND in BUFFER."
@@ -74,25 +77,30 @@
        (push tweet tweets)))
     (nreverse tweets)))
 
-(defun chirp-timeline--merge-refreshed-tweets (current fetched)
-  "Merge FETCHED over CURRENT, counting distinct newly visible tweets."
-  (let ((seen (make-hash-table :test #'equal))
-        (new-count 0)
-        merged)
-    (dolist (tweet fetched)
-      (let ((key (chirp-tweet-key tweet)))
-        (unless (gethash key seen)
-          (puthash key 'fetched seen)
-          (cl-incf new-count)
-          (push tweet merged))))
+(defun chirp-timeline--merge-refreshed-tweets (kind current fetched)
+  "Merge FETCHED posts into CURRENT for timeline KIND.
+Return (POSTS . VISIBLE-ADDITIONS) in feed order.  Keep the reader's
+existing order on For You when every recommendation is known or hidden."
+  (let ((posts (make-hash-table :test #'equal))
+        (seen (make-hash-table :test #'equal))
+        additions)
     (dolist (tweet current)
-      (let* ((key (chirp-tweet-key tweet))
-             (state (gethash key seen)))
-        (unless (eq state 'current)
-          (if state (cl-decf new-count) (push tweet merged))
-          (puthash key 'current seen))))
-    (list :tweets (nreverse merged)
-          :new-count new-count)))
+      (puthash (chirp-tweet-key tweet) tweet posts))
+    (dolist (tweet fetched)
+      (let* ((key (chirp-tweet-key tweet)) (old (gethash key posts)))
+        (unless (gethash key seen)
+          (puthash key t seen)
+          (unless old (push tweet additions))
+          ;; Keep the object used by actions when the row is unchanged.
+          (unless (equal old tweet) (puthash key tweet posts)))))
+    (setq additions (nreverse additions))
+    (let* ((fresh (chirp-timeline--filter-tweets kind additions))
+           (head (if (and (eq kind 'home) (null fresh)) additions fetched)))
+      (cons (cl-loop for tweet in (append head current)
+                     for key = (chirp-tweet-key tweet)
+                     for post = (gethash key posts)
+                     when post collect post and do (remhash key posts))
+            fresh))))
 
 (defun chirp-timeline--refresh-message (new-count)
   "Return a status message for NEW-COUNT refreshed tweets."
@@ -102,21 +110,16 @@
             new-count
             (if (= new-count 1) "" "s"))))
 
-(defun chirp-timeline--refresh-anchor-id (new-count anchor-id)
-  "Return the entry id to anchor after a refresh.
-
-When NEW-COUNT is positive, return nil so the refreshed view shows the
-newly inserted posts at the top.  Otherwise preserve ANCHOR-ID."
-  (and (zerop new-count) anchor-id))
-
 (cl-defun chirp-timeline--render
     (buffer title refresh tweets
-            &key kind limit anchor-id exhausted-p display-p next-cursor append-after)
+            &key kind limit anchor-id exhausted-p display-p next-cursor append-after
+            (unfiltered tweets))
   "Render TWEETS into BUFFER with TITLE and REFRESH metadata.
 
 KIND and LIMIT describe the timeline.  ANCHOR-ID restores point.  EXHAUSTED-P,
 DISPLAY-P, and NEXT-CURSOR control pagination and presentation.  APPEND-AFTER
-is the tail of TWEETS starting with the last previously rendered tweet."
+is the tail of TWEETS starting with the last previously rendered tweet.
+UNFILTERED includes loaded posts hidden by local rules."
   (when (eq (car-safe kind) 'likes)
     (setq tweets (chirp-visible-liked-tweets tweets)
           append-after (and append-after (memq (car append-after) tweets))))
@@ -140,25 +143,35 @@ is the tail of TWEETS starting with the last previously rendered tweet."
           chirp--timeline-next-cursor next-cursor
           chirp--timeline-load-more-function (and kind #'chirp-timeline--load-more)
           chirp--timeline-exhausted-p exhausted-p)
-    (setq-local chirp--rerender-function
-                (lambda ()
-                  (chirp-timeline--render
-                   buffer title refresh tweets
-                   :kind kind
-                   :limit limit
-                   :anchor-id (chirp-capture-point-anchor)
-                   :exhausted-p chirp--timeline-exhausted-p
-                   :next-cursor chirp--timeline-next-cursor)))
+    (cl-flet ((redraw (visible)
+                (chirp-timeline--render
+                 buffer title refresh visible :kind kind :limit limit
+                 :unfiltered chirp-timeline--unfiltered
+                 :anchor-id (chirp-capture-point-anchor)
+                 :exhausted-p chirp--timeline-exhausted-p
+                 :next-cursor chirp--timeline-next-cursor)))
+      (setq-local chirp--rerender-function (lambda () (redraw tweets)))
+      (when (chirp-timeline--filtered-kind-p kind)
+        (setq-local chirp-timeline--unfiltered unfiltered
+                    chirp-spam-rules-reapply-function
+                    (lambda ()
+                      (let ((visible (chirp-thread-filter-user-tweets chirp-timeline--unfiltered)))
+                        (unless (equal visible tweets)
+                          (redraw visible)
+                          (chirp-render-prepare-tweets visible buffer)))))))
     (or (and anchor-id
              (chirp-restore-point-anchor anchor-id))
         (chirp-move-point-to-first-entry)))
   (when display-p
     (chirp-display-buffer buffer)))
 
+(defun chirp-timeline--filtered-kind-p (kind)
+  "Return non-nil when content mutes apply to timeline KIND."
+  (or (memq kind '(home following)) (memq (car-safe kind) '(search list))))
+
 (defun chirp-timeline--filter-tweets (kind tweets)
   "Apply persistent user mute rules to TWEETS for eligible timeline KIND."
-  (if (or (memq kind '(home following))
-          (memq (car-safe kind) '(search list)))
+  (if (chirp-timeline--filtered-kind-p kind)
       (chirp-thread-filter-user-tweets tweets)
     tweets))
 
@@ -173,71 +186,75 @@ REFRESHING select merge behavior.  PREVIOUS-TWEETS and PREVIOUS-NEXT-CURSOR
 describe the old view.  ENVELOPE contains pagination metadata.  BACKGROUND
 keeps the selected window."
   (with-current-buffer buffer
-    (setq-local chirp--request-token nil))
-  (setq tweets (chirp-timeline--filter-tweets kind tweets))
-  (let ((next-cursor (chirp-backend-envelope-next-cursor envelope))
-        (to-prepare tweets))
+    (setq-local chirp--request-token nil)
+    (when (and refreshing (eq kind 'home))
+      (setq chirp--auto-page-attempt nil))
+    ;; Rules may have changed while the request was in flight.
+    (when (and (or loading-more refreshing) chirp-spam-rules-reapply-function)
+      (setq previous-tweets (chirp-timeline--buffer-tweets buffer))))
+  (let ((loaded (or (buffer-local-value 'chirp-timeline--unfiltered buffer) previous-tweets))
+        (next-cursor (chirp-backend-envelope-next-cursor envelope))
+        to-prepare)
     (when (and loading-more (equal next-cursor previous-next-cursor))
       (setq next-cursor nil))
     (cond
      (loading-more
-      (let* ((current (or previous-tweets
-                          (chirp-timeline--buffer-tweets buffer)))
-             (merged-tweets (chirp-append-unique-tweets current tweets))
-             (boundary (and current (nthcdr (1- (length current)) merged-tweets)))
-             (additions (if boundary (cdr boundary) merged-tweets))
+      (let* ((current (or loaded (chirp-timeline--buffer-tweets buffer)))
+             (all (chirp-append-unique-tweets current tweets))
+             (additions (chirp-timeline--filter-tweets kind (nthcdr (length current) all)))
+             (previous (or previous-tweets (chirp-timeline--buffer-tweets buffer)))
              (exhausted-p (not next-cursor)))
         (with-current-buffer buffer
-          (setq-local chirp--timeline-exhausted-p exhausted-p)
-          (setq-local chirp--timeline-next-cursor next-cursor))
+          (when (chirp-timeline--filtered-kind-p kind)
+            (setq-local chirp-timeline--unfiltered all))
+          (setq-local chirp--timeline-exhausted-p exhausted-p
+                      chirp--timeline-next-cursor next-cursor))
         (setq to-prepare additions)
         (if additions
             (chirp-timeline--render
-             buffer
-             title
-             refresh
-             merged-tweets
-             :kind kind
-             :limit limit
+             buffer title refresh (append previous additions)
+             :kind kind :limit limit :unfiltered all
              :anchor-id (chirp-page-anchor buffer anchor-id)
              :exhausted-p exhausted-p
-             :append-after boundary
+             :append-after (and previous (cons (car (last previous)) additions))
              :next-cursor next-cursor)
           (message (if exhausted-p "No older posts." "No new entries on this page · N continues")))
         (if exhausted-p
             (chirp-set-status buffer "End of timeline · g refresh" 'info)
           (chirp-clear-status buffer))))
      (refreshing
-      (let* ((filtered-previous (chirp-timeline--filter-tweets kind previous-tweets))
-             (merged (chirp-timeline--merge-refreshed-tweets filtered-previous tweets))
-             (merged-tweets (plist-get merged :tweets))
-             (new-count (plist-get merged :new-count))
-             (effective-next-cursor
-              (if previous-tweets previous-next-cursor next-cursor))
-             (render-needed (not (equal previous-tweets merged-tweets))))
-        (setq to-prepare (and render-needed merged-tweets))
-        (if render-needed
-            (chirp-timeline--render
-             buffer
-             title
-             refresh
-             merged-tweets
-             :kind kind
-             :limit limit
-             :anchor-id (chirp-timeline--refresh-anchor-id new-count anchor-id)
-             :exhausted-p (null effective-next-cursor)
-             :next-cursor effective-next-cursor)
+      (pcase-let* ((home (eq kind 'home))
+                   (`(,page . ,next)
+                    (if home (chirp-backend-refreshed-page tweets next-cursor previous-next-cursor)
+                      (cons tweets (if loaded previous-next-cursor next-cursor))))
+                   (`(,all . ,fresh) (chirp-timeline--merge-refreshed-tweets kind loaded page))
+                   (visible (chirp-timeline--filter-tweets kind all)))
+        (if (not (equal previous-tweets visible))
+            (let ((states (and home (null fresh)
+                               (mapcar #'chirp-capture-window-state
+                                       (get-buffer-window-list buffer nil t))))
+                  (first-new (and home (plist-get (car fresh) :id))))
+              (setq to-prepare visible)
+              (chirp-timeline--render
+               buffer title refresh visible :unfiltered all :kind kind :limit limit
+               :anchor-id (if fresh first-new anchor-id)
+               :exhausted-p (null next) :next-cursor next)
+              (mapc #'chirp-restore-window-state states)
+              (when-let* (first-new (window (chirp-buffer-window buffer)))
+                (let ((pos (with-current-buffer buffer (point))))
+                  (set-window-point window pos)
+                  (set-window-start window pos)
+                  (set-window-vscroll window 0))))
           (with-current-buffer buffer
-            (setq-local chirp--timeline-exhausted-p (null effective-next-cursor))
-            (setq-local chirp--timeline-next-cursor effective-next-cursor)))
+            (setq-local chirp-timeline--unfiltered all
+                        chirp--timeline-exhausted-p (null next)
+                        chirp--timeline-next-cursor next)))
         (chirp-clear-status buffer)
-        (message "%s" (chirp-timeline--refresh-message new-count))))
+        (message "%s" (chirp-timeline--refresh-message (length fresh)))))
      (t
+      (setq to-prepare (chirp-timeline--filter-tweets kind tweets))
       (chirp-timeline--render
-       buffer
-       title
-       refresh
-       tweets
+       buffer title refresh to-prepare :unfiltered tweets
        :kind kind
        :limit limit
        :anchor-id anchor-id
@@ -417,31 +434,65 @@ When HANDLE is nil, resolve the currently authenticated account first."
            (chirp-timeline-open-likes name buffer)
          (message "X returned no account handle"))))))
 
+(defun chirp-timeline--choose-list (lists owned id)
+  "Choose from LISTS, restricting to OWNED lists or to ID when specified."
+  (when owned
+    (setq lists (seq-filter (lambda (item) (member "owned" (chirp-get item "sources"))) lists)))
+  (cond
+   (id (or (seq-find (lambda (item) (equal id (chirp-get item "id"))) lists)
+           (user-error "You can only edit a list you own")))
+   ((null lists) (user-error (if owned "You have no editable lists"
+                               "You have no created or followed lists")))
+   (t (let* ((choices (mapcar (lambda (item) (cons (chirp-timeline--list-candidate item) item))
+                              lists))
+             (choice (completing-read (format "List (%d): " (length lists)) choices nil t)))
+        (cdr (assoc choice choices))))))
+
+(defun chirp-timeline-select-list (callback &optional owned id)
+  "Call CALLBACK with a selected list, restricting to OWNED lists if non-nil.
+When ID is given, select that list directly.  Quitting cancels the interaction."
+  (let* ((window (selected-window)) (origin (window-buffer window))
+         (session (chirp-x-session-key)))
+    (message "Loading lists…")
+    (chirp-backend-lists
+     (lambda (lists _)
+       ;; Finish the network callback before entering a recursive minibuffer.
+       (run-at-time
+        0 nil
+        (lambda ()
+          (if (or (not (eq window (selected-window))) (not (eq origin (window-buffer window)))
+                  (active-minibuffer-window) (not (equal session (chirp-x-session-key))))
+              (message "Run the list command again in the original view.")
+            (with-current-buffer origin
+              (condition-case err
+                  (let ((inhibit-quit nil))
+                    (when-let* ((item (chirp-timeline--choose-list lists owned id)))
+                      (funcall callback item)))
+                (quit nil)
+                (user-error (message "%s" (error-message-string err))))))))))))
+
 (defun chirp-timeline-open-list (&optional list-target buffer)
-  "Open LIST-TARGET in BUFFER, or choose an accessible list by name."
+  "Open LIST-TARGET in BUFFER, or choose a list you own or follow."
   (interactive)
   (if list-target
       (if (and (stringp list-target) (string-blank-p list-target)) (user-error "Enter a list ID or URL")
         (chirp-timeline--open (list 'list list-target nil) :buffer buffer))
-    (let* ((window (selected-window))
-           (origin (window-buffer window)))
-      (message "Loading lists…")
-      (chirp-backend-lists
-       (lambda (lists _)
-         (cond
-          ((null lists) (message "No accessible lists found"))
-          ((or (active-minibuffer-window) (not (eq window (selected-window)))
-               (not (eq origin (window-buffer window))))
-           (message "Lists are ready. Run M-x chirp-list to choose one."))
-          (t
-           (let* ((choices (mapcar (lambda (item)
-                                     (cons (chirp-timeline--list-candidate item) item))
-                                   lists))
-                  (choice (completing-read (format "List (%d): " (length lists)) choices nil t))
-                  (item (cdr (assoc choice choices))))
-             (when item
-               (chirp-timeline--open
-                (list 'list (chirp-get item "id") (chirp-get item "name")) :buffer buffer))))))))))
+    (chirp-timeline-select-list
+     (lambda (item)
+       (chirp-timeline--open (list 'list (chirp-get item "id") (chirp-get item "name"))
+                             :buffer buffer)))))
+
+(defun chirp-timeline-update-list-name (id name)
+  "Update open views for list ID after changing its NAME."
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (and (eq (car-safe chirp--timeline-kind) 'list)
+                 (equal (chirp-backend-list-id (cadr chirp--timeline-kind)) id)
+                 (equal chirp-view-session (chirp-x-session-key))
+                 (not (equal (nth 2 chirp--timeline-kind) name)))
+        (setq chirp--timeline-kind (list 'list id name))
+        (chirp-timeline--open chirp--timeline-kind :buffer buffer :limit chirp--timeline-limit
+                              :anchor-id (chirp-capture-point-anchor))))))
 
 (defun chirp-timeline-open-search (query &optional buffer product)
   "Open search results for QUERY in BUFFER using optional PRODUCT ordering."

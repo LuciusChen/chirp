@@ -13,6 +13,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Added
 
+- Add the author or @mention at point to an owned X list with `a`, and edit a list’s name, description, or visibility with `e`.
+- Automatically translate visible posts and quotes into the configured target language when `chirp-auto-translate-except` specifies which languages to keep in the original.
 - Browse account activity with `M-x chirp-notifications` (`i`), with distinct faces per event type, timestamps, and `N` pagination, plus optional desktop notifications (`chirp-notifications-mode`).
 - Search X directly with `/` (with minibuffer history) and press `TAB` in search buffers to toggle between `Top` and `Latest`.
 - Direct single-key bindings (`l`, `R`, `B`, `c`, `r`, `Q`, `T`, `y`, `i`) in Chirp browsing views, immediate local updates with rollback on failure for like/repost/bookmark toggles, and active-entry header highlighting (`chirp-highlight-current-entry`).
@@ -26,10 +28,15 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Open a reply at point in its thread, with earlier posts above it and subsequent replies below. The reply chain uses timeline spacing and parent links throughout. A control after the visible posts reveals any filtered replies.
 - Gapless row-sliced thumbnails for photos, video/GIF covers, and external link previews, including previews inside quoted posts.
 - Toggle the author’s X block with `k` or `x k`, including inside a quoted post.
-- Add local content filters with `S` or `x S`. Capture starts empty on ordinary text and suggests selected text or a link domain. Use `x F` to list, add, edit, or delete saved rules. Personal rules apply to Home, Following, Search, List, and thread replies. Likes and Bookmarks bypass them. Rules match phrases, link domains, combinations, and regular expressions across posts, quoted posts, and author bios. Existing `@handle` rules remain local.
+- Add local content filters with `S` or `x S`. Capture starts empty on ordinary text and suggests selected text or a link domain. Use `x F` to edit built-in reply filters and personal mutes as text. Saving reapplies the rules to loaded posts and persists only local changes to the defaults. The editor links to the keyword submission form. Personal rules apply to Home, Following, Search, List, and thread replies. Likes and Bookmarks bypass them. Rules match phrases, link domains, combinations, and regular expressions across posts, quoted posts, and author bios. Existing `@handle` rules remain local.
 - Normalize zero-width characters and fullwidth text when matching spam. Built-in reply filters exempt the thread author, your own posts, and accounts you follow. Expand hidden replies to see which rule matched.
 
 ### Fixed
+
+- Cancelling a list picker or list edit now returns to the current view without a process-filter error.
+- Land on the first new visible For You post after refresh and preserve the reading position when recommendations repeat. Check already-downloaded posts for new entries and continue scrolling from the refreshed feed’s cursor.
+
+- Show lists you created or follow in the list picker. Membership alone belongs to X’s separate “Lists you’re on” view.
 
 - Keep pagination cursors with the account that fetched them. Refreshing an old view after switching accounts starts from the new account’s first page.
 - Continue automatic profile pagination when posts finish loading before account details. Preserve search terms containing literal semicolons when opening shared links.

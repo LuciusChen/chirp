@@ -433,10 +433,10 @@
                  (setq last-message (apply #'format format-string args)))))
       (chirp-timeline--handle-feed-success
        (current-buffer)
-       "For You"
+       "Following"
        #'ignore
        (list (list :id "3") (list :id "2"))
-       :kind 'home
+       :kind 'following
        :limit 20
        :anchor-id "2"
        :loading-more nil
@@ -508,35 +508,72 @@
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
-(ert-deftest chirp-timeline-refresh-counts-new-interleaved-posts ()
-  "Refreshing should count unseen tweets even when the top recommendation stays put."
-  (let ((render-args nil)
-        (last-message nil))
-    (cl-letf (((symbol-function 'chirp-timeline--render)
-               (lambda (&rest args)
-                 (setq render-args args)))
-              ((symbol-function 'message)
-               (lambda (format-string &rest args)
-                 (setq last-message (apply #'format format-string args)))))
-      (chirp-timeline--handle-feed-success
-       (current-buffer)
-       "For You"
-       #'ignore
-       (list (list :id "2") (list :id "3") (list :id "1"))
-       :kind 'home
-       :limit 20
-       :anchor-id "2"
-       :loading-more nil
-       :refreshing t
-       :previous-tweets (list (list :id "2") (list :id "1"))
-       :previous-next-cursor nil
-       :envelope nil))
-    (should render-args)
-    (should (equal (mapcar (lambda (tweet) (plist-get tweet :id))
-                           (nth 3 render-args))
-                   '("2" "3" "1")))
-    (should-not (plist-get (nthcdr 4 render-args) :anchor-id))
-    (should (equal last-message "1 new post."))))
+(ert-deftest chirp-home-refresh-lands-on-first-new-post-and-continues-its-page ()
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((chirp-timeline-refresh-max-results 2)
+            (chirp-thread-spam-keywords nil)
+            (a '(:kind tweet :id "a")) (b '(:kind tweet :id "b"))
+            (x '(:kind tweet :id "x")) (y '(:kind tweet :id "y"))
+            page remote-cursor requests)
+        (cl-letf (((symbol-function 'chirp-x-graphql-request)
+                   (lambda (_op vars ok &rest _)
+                     (push (cdr (assoc "cursor" vars)) requests)
+                     (funcall ok (cons page remote-cursor))))
+                  ((symbol-function 'chirp-backend--timeline-page)
+                   (lambda (payload &rest _) payload))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+          (setq page (list a b) remote-cursor "old-feed")
+          (chirp-timeline--open 'home :buffer (current-buffer))
+          ;; The complete ranked response precedes the old reading history.
+          (setq page (list b x y) remote-cursor "after-x")
+          (call-interactively (key-binding (kbd "g")))
+          (should (equal (chirp-entry-id-at-point) "x"))
+          (should (= (window-start) (point)))
+          (should (equal (mapcar #'chirp-tweet-key (chirp-timeline--buffer-tweets (current-buffer)))
+                         '("b" "x" "y" "a")))
+          (should (equal requests '(nil nil)))
+          (should (equal chirp--timeline-next-cursor "after-x"))
+          ;; This head is all repeats; the same response already contains z.
+          (setq page (list b x '(:kind tweet :id "z")) remote-cursor "after-z")
+          (call-interactively (key-binding (kbd "g")))
+          (should (equal (chirp-entry-id-at-point) "z"))
+          (should (= (window-start) (point)))
+          (setq page (list '(:kind tweet :id "last")) remote-cursor nil)
+          (chirp-load-more)
+          (should (equal requests '("after-z" nil nil nil)))
+          (should (chirp-entry-position-by-id "last")))))))
+
+(ert-deftest chirp-home-refresh-with-only-repeats-preserves-the-reading-window ()
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((chirp-thread-spam-keywords nil)
+            (envelope '((nextCursor . "bottom")))
+            success failure requests)
+        (cl-letf (((symbol-function 'chirp-backend-feed)
+                   (lambda (ok _following fail _count cursor)
+                     (push cursor requests)
+                     (setq success ok failure fail)))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+          (chirp-timeline--open 'home :buffer (current-buffer))
+          (funcall success '((:kind tweet :id "a") (:kind tweet :id "b")
+                             (:kind tweet :id "c")) envelope)
+          (chirp-load-more :scroll)
+          (funcall failure "Offline")
+          (call-interactively (key-binding (kbd "g")))
+          ;; The reader can keep moving while the request is in flight.
+          (set-window-start nil (chirp-entry-position-by-id "b"))
+          (goto-char (1+ (chirp-entry-position-by-id "c")))
+          (funcall success '((:kind tweet :id "c" :text "Updated")
+                             (:kind tweet :id "a")) envelope)
+          (should (equal (chirp-capture-point-anchor) '(:entry-id "c" :offset 1)))
+          (should (= (window-start) (chirp-entry-position-by-id "b")))
+          (should (equal (mapcar #'chirp-tweet-key (chirp-timeline--buffer-tweets (current-buffer)))
+                         '("a" "b" "c")))
+          (should (string-match-p "Updated" (buffer-string)))
+          (cl-letf (((symbol-function 'window-end) (lambda (&rest _) (point-max))))
+            (chirp--load-visible-page (selected-window) (current-buffer) "bottom"))
+          (should (equal requests '("bottom" nil "bottom" nil))))))))
 
 (ert-deftest chirp-timeline-refresh-skips-rerender-when-page-is-unchanged ()
   "Refreshing should avoid a full rerender when the visible page is unchanged."
@@ -572,7 +609,8 @@
                :envelope nil))
             (should-not render-called)
             (should-not chirp--request-token)
-            (should (equal chirp--timeline-next-cursor "cursor-next"))
+            (should chirp--timeline-exhausted-p)
+            (should-not chirp--timeline-next-cursor)
             (should (equal last-message "No new posts."))))
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
@@ -645,7 +683,9 @@
         seen-prompt
         seen-collection)
     (unwind-protect
-        (cl-letf (((symbol-function 'chirp-backend-lists)
+        (cl-letf (((symbol-function 'run-at-time)
+                   (lambda (_delay _repeat fn &rest args) (apply fn args)))
+                  ((symbol-function 'chirp-backend-lists)
                    (lambda (callback &optional _errback)
                      (funcall callback
                      '((("id" . "1956792682412345678")
@@ -1057,11 +1097,14 @@
 (ert-deftest chirp-list-picker-only-prompts-in-the-requesting-window-and-buffer ()
   (save-window-excursion
     (with-temp-buffer
-      (let ((origin (current-buffer)) callback busy opened)
+      (let ((origin (current-buffer)) callback resume busy opened)
         (switch-to-buffer origin)
         (cl-letf (((symbol-function 'chirp-x-credentials)
                    (lambda () '(:auth-token "a" :ct0 "c" :bearer-token "b")))
                   ((symbol-function 'chirp-backend-lists) (lambda (ok &rest _) (setq callback ok)))
+                  ((symbol-function 'run-at-time)
+                   (lambda (_delay _repeat fn &rest args)
+                     (setq resume (lambda () (apply fn args)))))
                   ((symbol-function 'active-minibuffer-window)
                    (lambda () (and busy (minibuffer-window))))
                   ((symbol-function 'completing-read)
@@ -1072,17 +1115,20 @@
                   ((symbol-function 'chirp-timeline--open) (lambda (kind &rest _) (setq opened kind))))
           (let ((lists '(((name . "Lisp") (id . "42")))))
             (chirp-list)
-            (setq busy t)
             (funcall callback lists nil)
+            (setq busy t)
+            (funcall resume)
             (should-not opened)
             (setq busy nil)
             (chirp-list)
-            (switch-to-buffer (other-buffer))
             (funcall callback lists nil)
+            (switch-to-buffer (other-buffer))
+            (funcall resume)
             (should-not opened)
             (switch-to-buffer origin)
             (chirp-list)
             (funcall callback lists nil)
+            (funcall resume)
             (should (equal opened '(list "42" "Lisp")))
             (should-error (chirp-list " ") :type 'user-error)))))))
 
@@ -1128,6 +1174,43 @@
           (should (equal (car requests) '("Latest" "latest-cursor")))
           (should (equal (mapcar #'chirp-tweet-key (chirp-timeline--buffer-tweets (current-buffer)))
                          '("latest"))))))))
+
+(ert-deftest chirp-rules-save-restores-loaded-pages-without-refetch ()
+  "Changing mutes should preserve loaded posts, pagination and pending edits."
+  (let* ((file (make-temp-file "chirp-rules-"))
+         (chirp-thread-spam-rules-file file)
+         (chirp-thread-spam-keywords '("reply only"))
+         (view (generate-new-buffer " *chirp-filter-test*")))
+    (unwind-protect
+        (save-window-excursion
+          (with-temp-file file (insert "hide me\n"))
+          (cl-letf (((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+            (with-current-buffer view
+              (chirp-timeline--handle-feed-success
+               view "Home" #'ignore '((:id "first" :text "first"))
+               :kind 'home :limit 1 :background t)
+              (chirp-timeline--handle-feed-success
+               view "Home" #'ignore '((:id "old" :text "hide me"))
+               :kind 'home :loading-more t :limit 1 :previous-tweets
+               '((:id "first" :text "first")) :envelope '((nextCursor . "next")))
+              (should-not (chirp-entry-position-by-id "old")))
+            (chirp-thread-edit-spam-rules)
+            (search-forward "hide me") (replace-match "different")
+            (let ((editor (current-buffer)))
+              (with-current-buffer view
+                (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "extra")))
+                  (chirp-thread-add-spam-rule))
+                (should-not (chirp-entry-position-by-id "old")))
+              (should (buffer-modified-p))
+              (with-temp-buffer (insert-file-contents file) (should (equal (buffer-string) "hide me\n")))
+              (save-buffer)
+              (should (eq editor (window-buffer)))
+              (with-current-buffer view
+                (should (< (chirp-entry-position-by-id "first") (chirp-entry-position-by-id "old")))
+                (should (equal chirp--timeline-next-cursor "next"))))))
+      (when-let* ((buf (find-buffer-visiting file))) (kill-buffer buf))
+      (kill-buffer view)
+      (delete-file file))))
 
 (provide 'chirp-timeline-test)
 

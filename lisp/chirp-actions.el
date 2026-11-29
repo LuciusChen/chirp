@@ -17,7 +17,7 @@
 
 (require 'chirp-x)
 (require 'chirp-render)
-(require 'chirp-thread)
+(require 'chirp-spam-rules)
 (require 'chirp-timeline)
 (declare-function chirp "chirp" ())
 (declare-function chirp-me "chirp" ())
@@ -32,8 +32,17 @@ cancelled, the attachment is removed, or the send completes."
   :group 'chirp)
 
 (defcustom chirp-translation-language "zh"
-  "Language code used by `chirp-translate-at-point'."
+  "Target language code for manual and automatic tweet translations."
   :type 'string
+  :group 'chirp)
+
+(defcustom chirp-auto-translate-except nil
+  "Languages to leave in the original when automatically translating posts.
+A nonempty list enables translation into `chirp-translation-language'.
+A code such as \"en\" also matches regional variants such as \"en-GB\".
+The target language and posts without an identified language are skipped.
+Nil leaves translation manual."
+  :type '(repeat string)
   :group 'chirp)
 
 (defvar-local chirp-compose-kind nil
@@ -1060,40 +1069,159 @@ When TWEET is non-nil, use it as the reply or quote target."
         (message "Copied %s" url))
     (user-error "Current tweet has no canonical URL")))
 
+(defun chirp-actions--list-session ()
+  "Return the session for a list edit from the current view."
+  (let ((session (or (chirp-x-session-key) (user-error "Sign in to X first"))))
+    (when (and chirp-view-session (not (equal session chirp-view-session)))
+      (user-error "Refresh this view for the current X account first"))
+    session))
+
+;;;###autoload
+(defun chirp-add-to-list-at-point ()
+  "Add the mention or author at point to one of your X lists."
+  (interactive)
+  (let ((handle (string-remove-prefix
+                 "@" (or (chirp--text-property-at-point 'chirp-mention)
+                         (chirp-author-handle-at-point) (chirp-actions--handle-at-point t)
+                         chirp--profile-handle
+                         (user-error "No author at point"))))
+        (session (chirp-actions--list-session)))
+    (chirp-timeline-select-list
+     (lambda (item)
+       (when (equal session (chirp-x-session-key))
+         (chirp-actions--perform
+          (list "list-add-member" (chirp-get item "id") `(("screen_name" . ,handle)))
+          (lambda (_data _envelope)
+            (message "Added @%s to %s." handle (chirp-get item "name"))))))
+     t)))
+
+;;;###autoload
+(defun chirp-edit-list ()
+  "Edit the name, description and visibility of an X list you own.
+Edit the current list directly when called from its timeline."
+  (interactive)
+  (let ((session (chirp-actions--list-session)))
+    (chirp-timeline-select-list
+     (lambda (item)
+       (let* ((id (chirp-get item "id"))
+              (name (string-trim (read-string "List name: " (chirp-get item "name"))))
+              (description (read-string "Description: " (chirp-get item "description")))
+              (mode (completing-read "Visibility: " '("public" "private") nil t
+                                     nil nil (chirp-get item "mode")))
+              (changes (cl-remove-if
+                        (lambda (field) (equal (cdr field) (chirp-get item (car field))))
+                        `(("name" . ,name) ("description" . ,description) ("mode" . ,mode)))))
+         (when (string-empty-p name) (user-error "List name must not be empty"))
+         (when (and changes (equal session (chirp-x-session-key)))
+           (chirp-actions--perform
+            (list "list-update" id changes)
+            (lambda (_data _envelope)
+              (when (equal session (chirp-x-session-key))
+                (chirp-timeline-update-list-name id name)
+                (message "Updated list %s." name)))))))
+     t (and (eq (car-safe chirp--timeline-kind) 'list)
+            (chirp-backend-list-id (cadr chirp--timeline-kind))))))
+
+(defvar-local chirp-actions--auto-translation-attempts nil
+  "Time of recent pending or failed automatic translations in this view.")
+(put 'chirp-actions--auto-translation-attempts 'permanent-local t)
+
+(defun chirp-actions--translate (tweet-id language buffer &optional source-tweet)
+  "Translate TWEET-ID into LANGUAGE in BUFFER.
+For automatic requests, recheck SOURCE-TWEET against the user's preferences."
+  (let ((session (chirp-x-session-key)))
+    (chirp-backend-translate
+     tweet-id language
+     (lambda (data _envelope)
+       (when (buffer-live-p buffer)
+         (with-current-buffer buffer
+           (when source-tweet
+             (remhash (list session tweet-id language) chirp-actions--auto-translation-attempts))
+           (when (and (equal session (chirp-x-session-key))
+                      (or (null chirp-view-session) (equal session chirp-view-session))
+                      (equal language (string-trim chirp-translation-language))
+                      (or (null source-tweet) (chirp-actions--auto-translate-p source-tweet language)))
+             (if-let* ((translation (chirp-first-nonblank (chirp-get data "translation"))))
+                 (let ((destination (or (chirp-first-nonblank (chirp-get data "destinationLanguage"))
+                                        language)))
+                   (chirp-set-tweet-state-override tweet-id :translation translation)
+                   (chirp-set-tweet-state-override tweet-id :translation-language destination)
+                   (chirp-update-tweet-by-id
+                    buffer tweet-id
+                    (lambda (tweet)
+                      (plist-put tweet :translation translation)
+                      (plist-put tweet :translation-language destination)) t)
+                   (unless source-tweet (message "Translated to %s." destination)))
+               (unless source-tweet (chirp-actions--show-error "No translated text returned by X")))))))
+     (if source-tweet #'ignore #'chirp-actions--show-error))))
+
 (defun chirp-translate-at-point ()
   "Translate the tweet at point and show the result below its text."
   (interactive)
-  (let* ((tweet-id (chirp-actions--tweet-id-at-point))
-         (buffer (current-buffer))
-         (language (string-trim chirp-translation-language)))
+  (let ((tweet-id (chirp-actions--tweet-id-at-point))
+        (language (string-trim chirp-translation-language)))
     (when (string-empty-p language)
       (user-error "Translation language must not be empty"))
     (message "Translating to %s..." language)
-    (chirp-backend-translate
-     tweet-id
-     language
-     (lambda (data _envelope)
-       (if-let* ((translation (chirp-first-nonblank
-                               (chirp-get data "translation"))))
-           (let ((destination
-                  (or (chirp-first-nonblank
-                       (chirp-get data "destinationLanguage"))
-                      language)))
-             (chirp-set-tweet-state-override
-              tweet-id :translation translation)
-             (chirp-set-tweet-state-override
-              tweet-id :translation-language destination)
-             (chirp-update-tweet-by-id
-              buffer
-              tweet-id
-              (lambda (tweet)
-                (plist-put tweet :translation translation)
-                (plist-put tweet :translation-language destination))
-              t)
-             (message "Translated to %s." destination))
-         (chirp-actions--show-error
-          "No translated text returned by X")))
-     #'chirp-actions--show-error)))
+    (chirp-actions--translate tweet-id language (current-buffer))))
+
+(defvar-local chirp-actions--translation-timer nil
+  "Pending idle scan of this view's visible posts.")
+(put 'chirp-actions--translation-timer 'permanent-local t)
+
+(defun chirp-actions--auto-translate-p (tweet target)
+  "Return non-nil if TWEET needs automatic translation into TARGET."
+  (when-let* (chirp-auto-translate-except ((not (string-empty-p target)))
+              (code (plist-get tweet :language))
+              ((not (string-blank-p code)))
+              ((plist-get tweet :id))
+              ((not (string-blank-p (or (plist-get tweet :text) "")))))
+    (let ((source (downcase code)))
+      (and (not (member source '("und" "zxx" "mul")))
+           (not (and (plist-get tweet :translation)
+                     (equal (downcase target) (downcase (or (plist-get tweet :translation-language) "")))))
+           (not (seq-some (lambda (tag)
+                            (let ((tag (downcase tag)))
+                              (or (equal source tag) (string-prefix-p (concat tag "-") source))))
+                          (cons target chirp-auto-translate-except)))))))
+
+(defun chirp-actions--translate-visible (buffer)
+  "Request translations for eligible posts visible in BUFFER."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (setq chirp-actions--translation-timer nil)
+      (when (and chirp-auto-translate-except chirp-view-session
+                 (equal chirp-view-session (chirp-x-session-key)))
+        (unless chirp-actions--auto-translation-attempts
+          (setq chirp-actions--auto-translation-attempts (make-hash-table :test #'equal)))
+        (let ((target (string-trim chirp-translation-language))
+              (now (float-time)))
+          (dolist (window (get-buffer-window-list buffer nil t))
+            (let ((pos (window-start window)) (end (window-end window t)))
+              (while (and end (< pos end))
+                (let* ((tweet (or (get-text-property pos 'chirp-subentry-item)
+                                  (get-text-property pos 'chirp-entry-item)))
+                       (id (plist-get tweet :id))
+                       (key (list chirp-view-session id target)))
+                  (when (and (chirp-actions--auto-translate-p tweet target)
+                             (> (- now (gethash key chirp-actions--auto-translation-attempts 0)) 60))
+                    (chirp-cache-put key now chirp-actions--auto-translation-attempts)
+                    (chirp-actions--translate id target buffer tweet)))
+                (setq pos (min (next-single-property-change pos 'chirp-entry-item nil end)
+                               (next-single-property-change pos 'chirp-subentry-item nil end)))))))))))
+
+(defun chirp-actions--schedule-translation (&rest _)
+  "Translate visible posts once scrolling settles."
+  (when (and chirp-auto-translate-except (not (timerp chirp-actions--translation-timer)))
+    (setq chirp-actions--translation-timer
+          (run-with-idle-timer 0.2 nil #'chirp-actions--translate-visible (current-buffer)))))
+
+(defun chirp-actions--watch-translations ()
+  "Track the visible posts in this Chirp view."
+  (add-hook 'window-scroll-functions #'chirp-actions--schedule-translation nil t)
+  (chirp-actions--schedule-translation))
+
+(add-hook 'chirp-view-mode-hook #'chirp-actions--watch-translations)
 
 (transient-define-prefix chirp-dispatch ()
   "Show Chirp write actions."
@@ -1104,6 +1232,7 @@ When TWEET is non-nil, use it as the reply or quote target."
     ("b" "Bookmarks" chirp-bookmarks)
     ("L" "Liked" chirp-likes)
     ("s" "List" chirp-list)
+    ("e" "Edit list" chirp-edit-list)
     ("/" "Search" chirp-search)
     ("i" "Notifications" chirp-notifications)
     ("I" "Sign in" chirp-login)]
@@ -1119,6 +1248,7 @@ When TWEET is non-nil, use it as the reply or quote target."
      :description (lambda () (if (plist-get (chirp-entry-at-point) :viewer-following-p)
                                  "Follow (already following)" "Follow")))
     ("-" "Unfollow" chirp-unfollow-user-at-point)
+    ("a" "Add author to list" chirp-add-to-list-at-point)
     ("k" chirp-toggle-block-at-point
      :description (lambda ()
                     (pcase (chirp-actions--block-state (chirp-actions--block-key))
