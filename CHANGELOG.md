@@ -33,6 +33,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
+- Keep the current post and scroll position when a quote is sent. Press `g` to refresh the timeline when ready.
 - Cancelling a list picker, list edit, or sign-in prompt after a browser session expires returns control to Emacs cleanly.
 - Land on the first new visible For You post after refresh and preserve the reading position when recommendations repeat. Check each distinct post against mute rules once per refresh and continue scrolling from the refreshed cursor, including past pages that repeat previously loaded muted posts.
 

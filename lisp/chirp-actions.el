@@ -944,7 +944,7 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
                        (when (buffer-live-p draft)
                          (with-current-buffer draft (set-buffer-modified-p nil))
                          (kill-buffer draft))
-                       (when (buffer-live-p source) (chirp-actions--refresh-buffer source))
+                       (unless (eq kind 'quote) (chirp-actions--refresh-buffer source))
                        (message "Sent."))
            :errback #'restore)
         (error (restore (error-message-string err)))))))

@@ -85,7 +85,7 @@ Inside the compose buffer:
 - `C-c C-v`: paste an image from the clipboard (uses `pngpaste` or built-in macOS AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11).
 - `C-c C-d`: remove an attached image.
 - `M-TAB`: complete `@handle` mentions via your active completion frontend (with built-in completion, press `M-TAB` again if the first lookup is still loading).
-- `C-c C-c`: send the draft in the background and return to browsing; if sending fails, the draft and attachments are restored (`C-c C-o` opens your profile to check before retrying).
+- `C-c C-c` sends the draft in the background and returns to browsing. A successful quote keeps your place in the source view. If sending fails, Chirp restores the draft and attachments. Use `C-c C-o` to open your profile and check before retrying.
 - `C-c C-k`: cancel the draft (asks for confirmation when you have entered text or attached images).
 
 Drafts longer than 280 weighted characters are sent as long-form posts automatically. A draft opened while signed in belongs to that X session. If you switch sessions before posting, Chirp keeps the draft and its attachments. Open a new draft to post from the new session.

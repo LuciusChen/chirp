@@ -342,12 +342,13 @@ Return a list of (compose source foreign)."
                        :id "123"
                        :author-handle "alice"
                        :url "https://x.com/alice/status/123"))))
-    (let (captured-args)
+    (let (captured-args confirm)
       (unwind-protect
           (progn
             (cl-letf (((symbol-function 'chirp-backend-compose)
                        (lambda (&rest args)
-                         (setq captured-args
+                         (setq confirm (plist-get args :callback)
+                               captured-args
                                (list (plist-get args :kind)
                                      (plist-get args :target-id)
                                      (plist-get args :target-handle)
@@ -359,7 +360,22 @@ Return a list of (compose source foreign)."
             (should (equal captured-args '(quote "123" "alice" "hello quote")))
             (should (buffer-live-p compose))
             (should (buffer-local-value 'chirp-compose-sending compose))
-            (should (eq (window-buffer (selected-window)) source)))
+            (should (eq (window-buffer) source))
+            (with-current-buffer source
+              (setq-local chirp--refresh-function
+                          (lambda () (ert-fail "Quote confirmation refreshed the source")))
+              (let ((inhibit-read-only t))
+                (insert "First post\nSecond post\nThird post\n"))
+              (goto-char (point-min))
+              (forward-line 1)
+              (set-window-start nil (point))
+              (forward-line 1)
+              (let ((position (point)) (start (window-start)))
+                (funcall confirm '(:id "456") nil)
+                (should-not (buffer-live-p compose))
+                (should (eq (window-buffer) source))
+                (should (= position (point)))
+                (should (= start (window-start))))))
         (dolist (buffer (list compose source foreign))
           (when (buffer-live-p buffer)
             (kill-buffer buffer)))))))
