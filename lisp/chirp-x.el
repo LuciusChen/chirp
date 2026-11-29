@@ -240,10 +240,10 @@ Lookup order is environment variables (`TWITTER_AUTH_TOKEN' and `TWITTER_CT0'),
             :bearer-token (or (chirp-x--environment-value "CHIRP_X_BEARER_TOKEN")
                               chirp-x-bearer-token)))))
 
-(defun chirp-x-session-key ()
-  "Return a hash of the active login cookie, or nil when signed out.
-The CSRF token can change independently of the login cookie."
-  (when-let* ((creds (chirp-x-credentials)))
+(defun chirp-x-session-key (&optional credentials)
+  "Return a session key for CREDENTIALS or the active account.
+Return nil when signed out.  Rotating the CSRF token preserves the key."
+  (when-let* ((creds (or credentials (chirp-x-credentials))))
     (secure-hash 'sha256 (plist-get creds :auth-token))))
 
 (defun chirp-x--operation-query-id (operation)

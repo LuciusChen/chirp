@@ -56,16 +56,18 @@ Use `M-x chirp-open-url` to open a post, profile, list, or search from a copied 
 Scrolling near the bottom of a paginated view loads older entries and keeps your reading position. The timeline’s mode line shows the loading status even as avatars and previews appear. The default threshold is 160 characters from the end of the buffer. Set `chirp-auto-load-distance` to `0` to wait for the very bottom or to `nil` for manual paging with `N`. When a timeline page contains only previously loaded posts, including muted posts, Chirp tries the next cursor, fetching at most three pages per load. After switching accounts, press `g` in an old view before acting on a post or author.
 
 - `g`: refresh the current view. For You uses the full batch X returned, keeps its recommendation order, and scrolls to the first newly added visible post. When every recommendation is already loaded or hidden, your reading position stays put. Following merges new posts at the top.
-- `TAB`: switch between Home and Following, toggle between `Top` and `Latest` in search buffers, or cycle profile tabs (`Posts`, `Replies`, `Highlights`, `Media`, `Likes`).
+- `TAB`: switch between Home and Following, toggle between `Top` and `Latest` in search buffers, cycle notification tabs (`All`, `Verified`, `Mentions`), or cycle profile tabs (`Posts`, `Replies`, `Highlights`, `Media`, `Likes`).
 - `n` / `p`: move to the next or previous entry; at the end of a paginated view, `n` loads the next page.
 - `N`: load older entries in timelines, searches, lists, profiles, threads, notifications, and follower lists (also retries a failed page load).
 - `q`: close the current window; Home and Following buffers stay alive so you can switch back to them later.
 - `RET`: open the item at point (a tweet's thread, a profile, a large media view, a link, or inline `Show more` expansion for article previews).
 - `/`: search X (with minibuffer history; press `TAB` in search results to toggle `Top` and `Latest`).
 - `l` / `R` / `B`: toggle like, repost, or bookmark on the tweet at point; open views preview the new count and revert together if the request fails.
-- In Likes, including the Likes tab on your profile, `l` or `x l` removes your like from the listed post even when point is inside its quoted post. The row disappears when X confirms.
-- `c` / `r` / `Q`: compose a new post, reply to the tweet at point, or quote it.
-- `a` or `x a`: add the author or @mention at point to one of your X lists.
+- In Likes (including your profile’s Likes tab), `l` removes the listed post from Likes. In Bookmarks, `B` removes the listed bookmark. Both commands target the listed post even when point is inside its quote. The row disappears when X confirms.
+- `c` / `r` / `Q`: compose a new post, reply to the tweet at point, or quote it. Chirp disables reposting and quoting protected posts and replying when X marks the reply action as restricted.
+- `a` adds the author or @mention at point to one of your X lists. `C-u a` removes that account from the list you choose.
+- `x +` follows, unfollows, or cancels a pending follow request for the author at point. Protected accounts show `Requested` while approval is pending.
+- `x d` deletes your own post after confirmation. On success, Chirp removes it from open views, including embedded quotes.
 - `e` or `x e`: edit the current list’s name, description, and visibility. From another view, choose a list you own. Cancel any list prompt with `C-g` to leave the list unchanged.
 - `T`: translate the tweet at point and display the translation underneath.
 - `y`: copy the tweet URL.
@@ -85,14 +87,14 @@ Inside the compose buffer:
 - `C-c C-v`: paste an image from the clipboard (uses `pngpaste` or built-in macOS AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11).
 - `C-c C-d`: remove an attached image.
 - `M-TAB`: complete `@handle` mentions via your active completion frontend (with built-in completion, press `M-TAB` again if the first lookup is still loading).
-- `C-c C-c` sends the draft in the background and returns to browsing. A successful quote keeps your place in the source view. If sending fails, Chirp restores the draft and attachments. Use `C-c C-o` to open your profile and check before retrying.
+- `C-c C-c` sends the draft in the background and returns to browsing. Posts, replies, and quotes keep your place in the source view. Press `x v` to open the post X just confirmed. If sending fails, Chirp restores the draft and attachments. Use `C-c C-o` to open your profile and check before retrying.
 - `C-c C-k`: cancel the draft (asks for confirmation when you have entered text or attached images).
 
-Drafts longer than 280 weighted characters are sent as long-form posts automatically. A draft opened while signed in belongs to that X session. If you switch sessions before posting, Chirp keeps the draft and its attachments. Open a new draft to post from the new session.
+You can send an image with an empty text body. Chirp submits drafts over 280 weighted characters as long posts, subject to your account’s X permissions, and checks the 25,000-character limit before upload. A draft opened while signed in belongs to that X session. If you switch sessions before posting, Chirp keeps the draft and its attachments. Open a new draft to post from the new session.
 
 ## Notifications
 
-Press `i` or run `M-x chirp-notifications` to open Notifications. Replies, mentions, and quotes use the same post layout as the timeline, including media, quoted posts, and the reply, repost, like, quote, and bookmark buttons. Use `n` and `p` to move between notifications. Press `RET` on a reply to open its thread with point on that reply. Earlier posts returned by X appear above it, oldest first, and subsequent replies appear below it. The thread uses the timeline’s reply indentation and separators. When X identifies automatic recipients, they appear in the reply context and the body keeps mentions written by the author. Press `RET` on a `↳ replying to … above` line to jump to the parent post.
+Press `i` or run `M-x chirp-notifications` to open Notifications. Press `TAB` to switch between X’s All, Verified, and Mentions feeds. Refreshing or loading older entries uses the selected tab. Replies, mentions, and quotes use the same post layout as the timeline, including media, quoted posts, and the reply, repost, like, quote, and bookmark buttons. Use `n` and `p` to move between notifications. Press `RET` on a reply to open its thread with point on that reply. Earlier posts returned by X appear above it, oldest first, and subsequent replies appear below it. The thread uses the timeline’s reply indentation and separators. When X identifies automatic recipients, they appear in the reply context and the body keeps mentions written by the author. Press `RET` on a `↳ replying to … above` line to jump to the parent post.
 
 Replies show the recipient on a separate line below the author. In graphical Emacs, the author has a clickable avatar. Likes and other group notifications show the avatars X supplied, in order, up to the width of the window. Press `RET` or `A` on an avatar to open that profile. On a linked activity, `o` opens the post in your browser. The notification text gives the total when X includes it. When several windows show the same buffer, the avatar row fits the narrowest window.
 

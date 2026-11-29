@@ -616,25 +616,21 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
             (should-not (chirp-entry-position-by-id "123"))))))))
 
 (ert-deftest chirp-backend-user-replies-shapes-direct-request ()
-  "Replies should use X search with a handle filter and cursor."
+  "Use the profile Replies tab and its cursor."
   (let (operation variables)
-    (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--timeline-payload
-                   '("data" "search_by_raw_query" "search_timeline" "timeline")
-                   nil)))))
+    (cl-letf (((symbol-function 'chirp-backend-user)
+               (lambda (handle ok _err)
+                 (should (equal handle "Alice"))
+                 (funcall ok '(:id "42") nil)))
+              ((symbol-function 'chirp-x-graphql-request)
+               (lambda (op args ok &rest _)
+                 (setq operation op variables args)
+                 (funcall ok (chirp-backend-test--user-timeline-payload nil)))))
       (chirp-backend-user-replies "@Alice" #'ignore nil 10 "cursor-prev"))
-    (should (equal (plist-get operation :name) "SearchTimeline"))
-    (should (equal (alist-get "rawQuery" variables nil nil #'string=)
-                   "from:Alice filter:replies"))
-    (should (equal (alist-get "product" variables nil nil #'string=) "Latest"))
-    (should (equal (alist-get "count" variables nil nil #'string=) 10))
-    (should (equal (alist-get "cursor" variables nil nil #'string=)
-                   "cursor-prev"))))
+    (should (equal (plist-get operation :name) "UserRepliesTimeline"))
+    (should (equal (chirp-get variables "userId") "42"))
+    (should (equal (chirp-get variables "count") 10))
+    (should (equal (chirp-get variables "cursor") "cursor-prev"))))
 
 (ert-deftest chirp-backend-user-highlights-shapes-direct-request ()
   "Highlights should select their X operation and requested count."
@@ -1809,6 +1805,25 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
       (funcall uploaded "123")
       (should-not created)
       (should (string-match-p "session" reason)))))
+
+(ert-deftest chirp-media-only-and-long-post-validation-precedes-upload ()
+  (let ((file (make-temp-file "chirp-media-" nil ".png"))
+        uploaded operation failure)
+    (unwind-protect
+        (cl-letf (((symbol-function 'chirp-backend--upload-compose-media)
+                   (lambda (_ ok _) (setq uploaded t) (funcall ok '("7"))))
+                  ((symbol-function 'chirp-x-graphql-request)
+                   (lambda (op _vars _ok &rest _) (setq operation (plist-get op :name)))))
+          (dolist (case '(("" t "CreateTweet") ("" nil nil) (25000 t "CreateNoteTweet") (25001 t nil)))
+            (setq operation nil uploaded nil failure nil)
+            (chirp-backend-compose
+             :kind 'post :text (if (integerp (car case)) (make-string (car case) ?a) (car case))
+             :attachments (and (cadr case) (list file)) :callback #'ignore
+             :errback (lambda (reason) (setq failure reason)))
+            (should (equal operation (nth 2 case)))
+            (should (eq uploaded (not (null operation))))
+            (should (eq (stringp failure) (null operation)))))
+      (delete-file file))))
 
 (provide 'chirp-backend-test)
 

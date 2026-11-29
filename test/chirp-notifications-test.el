@@ -15,7 +15,8 @@
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
                (lambda (_operation args _callback &rest _options)
                  (setq captured-args args))))
-      (chirp-backend-notifications #'ignore nil 12 "previous"))
+      (chirp-backend-notifications #'ignore nil 12 "previous" "Mentions"))
+    (should (equal (chirp-get captured-args "timeline_type") "Mentions"))
     (should (equal (cdr (assoc "cursor" captured-args)) "previous"))
     (should (equal (cdr (assoc "count" captured-args)) 12))))
 
@@ -108,7 +109,7 @@
     (with-temp-buffer
       (let* ((reply '((rest_id . "42")
                       (core . ((user_results . ((result . ((core . ((screen_name . "alice")
-                                                                   (name . "Alice")))))))))
+                                                                    (name . "Alice")))))))))
                       (legacy . ((full_text . "@me @bob 这是一条回复")
                                  (display_text_range . (4 15))
                                  (favorite_count . 3)
@@ -121,7 +122,7 @@
                                                      (rich_message . ((text . "Liked your post")))
                                                      (timestamp_ms . "2026-11-28T12:00:00.594Z"))))))
                         ((entryId . "tweet-42")
-                         (content . ((itemContent . ((tweet_results . ((result . ,reply))))))))
+                         (content . ((itemContent . ((tweet_results . ((result (tweet . ,reply)))))))))
                         ((entryId . "prompt")
                          (content . ((itemContent . ((itemType . "TimelineMessagePrompt"))))))))
              (payload (list (cons 'instructions (list (list (cons 'entries entries))))))
@@ -209,7 +210,7 @@
       (let ((view (current-buffer)) (chirp-tweet-separator "----")
             (chirp-tweet-separator-indent 2) requested callback opened)
         (cl-letf (((symbol-function 'chirp-backend-notifications)
-                   (lambda (ok _fail _limit cursor)
+                   (lambda (ok _fail _limit cursor _tab)
                      (push cursor requested)
                      (setq callback ok)))
                   ((symbol-function 'chirp-thread-open) (lambda (id &rest _) (setq opened id))))
@@ -328,6 +329,21 @@
           (chirp-request-rerender))
         (should (= (window-point first) (chirp-entry-position-by-id "1")))
         (should (= (window-point second) (chirp-entry-position-by-id "2")))))))
+
+(ert-deftest chirp-notification-tab-keeps-filter-when-paging ()
+  (save-window-excursion
+    (with-temp-buffer
+      (let (requests)
+        (cl-letf (((symbol-function 'chirp-backend-notifications)
+                   (lambda (ok _fail _limit cursor tab)
+                     (push (list tab cursor) requests)
+                     (funcall ok nil '(("nextCursor" . "next"))))))
+          (chirp-notifications-open (current-buffer))
+          (call-interactively (key-binding (kbd "TAB")))
+          (call-interactively (key-binding (kbd "TAB")))
+          (chirp-load-more)
+          (should (equal (nreverse requests)
+                         '(("All" nil) ("Verified" nil) ("Mentions" nil) ("Mentions" "next")))))))))
 
 (provide 'chirp-notifications-test)
 

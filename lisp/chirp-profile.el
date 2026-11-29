@@ -87,9 +87,10 @@ shows the buffer.  TIMELINE-READY controls the empty state.  NEXT-CURSOR and
 STATUS-MESSAGE record pagination and loading status.  PAGING-PENDING holds
 automatic paging until the initial profile requests finish.  APPEND-AFTER is
 the tail starting with the last previously displayed tweet."
-  (when (eq current-mode 'likes)
-    (setq tweets (chirp-visible-liked-tweets tweets)
-          append-after (and append-after (memq (car append-after) tweets))))
+  (let ((visible (chirp-remaining-posts tweets (and (eq current-mode 'likes) :liked-p))))
+    (when (and append-after (not (eq visible tweets)))
+      (setq append-after (memq (car append-after) visible)))
+    (setq tweets visible))
   (if append-after
       (with-current-buffer buffer
         (let ((inhibit-read-only t))

@@ -233,6 +233,21 @@ commands still work, and displays alt text when X provides it."
 (defvar chirp-pending-tweet-states (make-hash-table :test #'equal)
   "Map (view session, tweet ID, state key) to the requested symbol `on' or `off'.")
 
+(defvar chirp-deleted-posts (make-hash-table :test #'equal)
+  "IDs of posts whose deletion X confirmed during this Emacs session.")
+
+(defun chirp-post-deleted-p (tweet)
+  "Return non-nil if X confirmed deletion of TWEET."
+  (gethash (plist-get tweet :id) chirp-deleted-posts))
+
+(defun chirp-post-action-available-p (tweet action)
+  "Return non-nil when TWEET can accept ACTION based on known restrictions."
+  (pcase action
+    ('reply (not (plist-get tweet :reply-limited-p)))
+    ('retweet (or (plist-get tweet :retweeted-p) (not (plist-get tweet :author-protected-p))))
+    ('quote (not (plist-get tweet :author-protected-p)))
+    (_ t)))
+
 (defvar chirp-quoted-tweet-cache (make-hash-table :test #'equal)
   "Map quoted tweet ids to enriched Chirp tweet plists.")
 
@@ -459,11 +474,12 @@ revisited later."
       (goto-char (point-min)))
     (chirp--update-current-entry-overlay)))
 
-(defun chirp-open-paged-list (buffer title refresh fetch key insert-row empty &optional prefetch)
+(defun chirp-open-paged-list (buffer title refresh fetch key insert-row empty &optional prefetch kind)
   "Open BUFFER with TITLE and REFRESH for a cursor-paginated list.
 FETCH accepts success and error callbacks and a cursor.  KEY identifies
 each item, INSERT-ROW renders it, and EMPTY describes an empty list.
-Optional PREFETCH loads media for each new item in BUFFER."
+Optional PREFETCH loads media for each new item in BUFFER.
+KIND identifies the view."
   (let ((token (chirp-begin-background-request buffer title))
         (seen (make-hash-table :test #'equal))
         rows cursor loading)
@@ -471,11 +487,11 @@ Optional PREFETCH loads media for each new item in BUFFER."
         ((redraw ()
            (let ((inhibit-read-only t))
              (erase-buffer)
-             (if rows (mapc insert-row rows) (insert empty "\n"))))
+             (mapc insert-row rows)
+             (when (bobp) (insert empty "\n"))))
          (receive (items envelope)
            (when (chirp-request-current-p buffer token)
-             (let* ((had-rows rows)
-                    (new (cl-loop for item in items for id = (funcall key item)
+             (let* ((new (cl-loop for item in items for id = (funcall key item)
                                   unless (gethash id seen)
                                   collect item and do (puthash id t seen)))
                     (page cursor)
@@ -486,11 +502,12 @@ Optional PREFETCH loads media for each new item in BUFFER."
                   ((not page)
                    (chirp-render-into-buffer buffer title refresh #'redraw)
                    (chirp-display-buffer buffer))
-                  (had-rows
+                  ((chirp--entry-position-forward (point-min))
                    (let ((inhibit-read-only t))
                      (save-excursion (goto-char (point-max)) (mapc insert-row new))))
                   (t (redraw) (goto-char (point-min))))
                  (setq cursor (unless (equal cursor next) next)
+                       chirp--timeline-kind kind
                        chirp--entry-wrap-navigation nil
                        chirp--timeline-next-cursor cursor
                        chirp--timeline-exhausted-p (null cursor)
@@ -1213,9 +1230,9 @@ When MAX-COUNT is non-nil, return at most that many images."
 (defun chirp-normalize-quoted-tweet (value)
   "Normalize VALUE into a quoted-tweet plist, or nil."
   (let* ((native (chirp-get-in value '("quoted_status_result" "result")))
-         (node (or (chirp-get native "tweet") native
+         (node (or native
                    (chirp-get value "quotedTweet" "quoted_tweet")))
-         (id (chirp-get node "rest_id" "id_str" "id"))
+         (id (chirp-get (or (chirp-get node "tweet") node) "rest_id" "id_str" "id"))
          (cached (gethash id chirp-quoted-tweet-cache)))
     (if (and cached (not (eq cached chirp--quoted-tweet-fetch-failed)))
         cached
@@ -1348,12 +1365,17 @@ Follow available parent IDs and return the ancestors oldest first."
       (plist-get plist prop)
     fallback))
 
-(defun chirp-visible-liked-tweets (tweets)
-  "Return TWEETS from a Likes page, omitting locally confirmed removals."
-  (seq-filter (lambda (tweet)
-                (chirp-plist-override
-                 (gethash (plist-get tweet :id) chirp-tweet-state-overrides) :liked-p t))
-              tweets))
+(defun chirp-remaining-posts (tweets &optional state-key)
+  "Return TWEETS after confirmed deletions and removals from saved collections.
+STATE-KEY is the membership flag for Likes or Bookmarks, when applicable."
+  (if (and (null state-key) (zerop (hash-table-count chirp-deleted-posts))) tweets
+    (seq-remove
+     (lambda (tweet)
+       (or (chirp-post-deleted-p tweet)
+           (and state-key
+                (not (chirp-plist-override
+                      (gethash (plist-get tweet :id) chirp-tweet-state-overrides) state-key t)))))
+     tweets)))
 
 (defun chirp-set-tweet-state-override (tweet-id prop value)
   "Store VALUE as local PROP override for TWEET-ID."
@@ -1362,38 +1384,52 @@ Follow available parent IDs and return the ancestors oldest first."
       (setq state (plist-put state prop value))
       (chirp-cache-put tweet-id state chirp-tweet-state-overrides))))
 
-(defun chirp-clear-tweet-state-overrides (tweet-id)
-  "Clear local state overrides for TWEET-ID."
-  (when tweet-id
-    (remhash tweet-id chirp-tweet-state-overrides)))
-
-(defun chirp--map-buffer-tweets (buffer fn)
-  "Call FN for each distinct tweet entry visible in BUFFER."
+(defun chirp-map-buffer-entries (buffer fn &optional kind)
+  "Call FN for each distinct entry in BUFFER, optionally restricted to KIND."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (let ((pos (chirp--entry-position-forward (point-min)))
             (seen (make-hash-table :test #'eq)))
         (while pos
           (let ((entry (get-text-property pos 'chirp-entry-item)))
-            (when (and (eq (plist-get entry :kind) 'tweet)
+            (when (and entry (or (null kind) (eq (plist-get entry :kind) kind))
                        (not (gethash entry seen)))
               (puthash entry t seen)
               (funcall fn entry)))
           (setq pos (chirp--entry-position-forward
                      (min (point-max) (1+ pos)))))))))
 
+(defun chirp-remove-deleted-post (id)
+  "Remove the post with confirmed deletion ID from loaded Chirp views."
+  (puthash id t chirp-deleted-posts)
+  (remhash id chirp-tweet-state-overrides)
+  (remhash id chirp-quoted-tweet-cache)
+  (dolist (buffer (buffer-list))
+    (with-current-buffer buffer
+      (when (and chirp--rerender-function
+                 (catch 'found
+                   (chirp-map-buffer-entries
+                    buffer
+                    (lambda (entry)
+                      (when (or (equal id (plist-get entry :id))
+                                (equal id (plist-get entry :tweet-id))
+                                (equal id (plist-get (plist-get entry :quoted-tweet) :id)))
+                        (throw 'found t))))))
+        (chirp-request-rerender buffer)))))
+
 (defun chirp-update-tweet-by-id (buffer tweet-id fn &optional rerender)
   "Apply FN to every tweet matching TWEET-ID in BUFFER.
 
 When RERENDER is non-nil, request a lightweight rerender afterwards."
   (let (updated)
-    (chirp--map-buffer-tweets
+    (chirp-map-buffer-entries
      buffer
      (lambda (tweet)
        (dolist (item (list tweet (plist-get tweet :quoted-tweet)))
          (when (and item (equal (plist-get item :id) tweet-id))
            (setq updated t)
-           (funcall fn item)))))
+           (funcall fn item))))
+     'tweet)
     (when (and updated rerender)
       (chirp-request-rerender buffer))
     updated))
@@ -1424,7 +1460,8 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
 
 (defun chirp-tweet-like-p (object)
   "Return non-nil when OBJECT resembles a tweet payload."
-  (let* ((legacy (chirp-get object "legacy"))
+  (let* ((object (or (chirp-get object "tweet") object))
+         (legacy (chirp-get object "legacy"))
          (metrics (chirp-get object "metrics"))
          (id (chirp-first-nonblank
               (chirp-get object "id" "id_str" "rest_id")
@@ -1555,6 +1592,10 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
             :avatar-url avatar-url
             :followers followers
             :following following
+            :protected-p (chirp-boolean-value
+                          (or (chirp-get-in user '("privacy" "protected"))
+                              (chirp-get legacy "protected") (chirp-get user "protected")))
+            :follow-requested-p (chirp--user-relationship user "follow_request_sent" "followRequestSent")
             :viewer-following-p (chirp--user-relationship user "following" "viewerFollowing")
             :viewer-followed-by-p (chirp--user-relationship user "followed_by" "viewerFollowedBy")
             :viewer-blocking-p (eq blocking t)
@@ -1901,7 +1942,8 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
 
 (defun chirp-normalize-tweet (object)
   "Normalize OBJECT into a tweet plist."
-  (let* ((wrapper (or (chirp-get object "tweet") object))
+  (let* ((raw-result object)
+         (wrapper (or (chirp-get object "tweet") object))
          (wrapper-legacy (chirp-get wrapper "legacy"))
          (raw-retweet (chirp-get-in
                        wrapper-legacy '("retweeted_status_result" "result")))
@@ -1943,6 +1985,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
          (quoted-tweet (chirp-normalize-quoted-tweet object))
          (timeline-context
           (pcase (or (chirp-get wrapper "timelineContext" "timeline_context")
+                     (chirp-get raw-result "timelineContext" "timeline_context")
                      (chirp-get object "timelineContext" "timeline_context"))
             ("related" 'related)
             (_ nil)))
@@ -2012,6 +2055,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                          (chirp-get legacy "bookmarked"))))
          (promoted-p (chirp-boolean-value
                       (chirp-coalesce
+                       (chirp-get raw-result "isPromoted" "is_promoted" "promoted")
                        (chirp-get wrapper "isPromoted" "is_promoted" "promoted")
                        (chirp-get object "isPromoted" "is_promoted" "promoted")
                        (chirp-get-in wrapper '("itemContent" "promotedMetadata"))
@@ -2043,6 +2087,14 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
             :block-state (plist-get author-user :block-state)
             :author-following-p (plist-get author-user :viewer-following-p)
             :author-self-p (plist-get author-user :self-p)
+            :author-protected-p (plist-get author-user :protected-p)
+            :follow-requested-p (plist-get author-user :follow-requested-p)
+            :reply-limited-p
+            (let ((result (or raw-retweet raw-result)))
+              (or (seq-some (lambda (item)
+                              (equal (if (stringp item) item (chirp-get item "action")) "Reply"))
+                            (chirp-get-in result '("limitedActionResults" "limited_actions")))
+                  (equal (chirp-get legacy "limited_actions") "limited_replies")))
             :quoted-tweet quoted-tweet
             :article-title article-title
             :article-text article-text
@@ -2081,8 +2133,8 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
 
 (defun chirp-tweet-visible-p (tweet)
   "Return non-nil when TWEET should be shown in Chirp."
-  (or (not chirp-hide-promoted-posts)
-      (not (plist-get tweet :promoted-p))))
+  (and (not (chirp-post-deleted-p tweet))
+       (or (not chirp-hide-promoted-posts) (not (plist-get tweet :promoted-p)))))
 
 (defun chirp-collect-top-level-tweets (value)
   "Collect normalized tweets from the top level of VALUE."

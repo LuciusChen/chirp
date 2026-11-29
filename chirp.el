@@ -227,6 +227,8 @@ Use this predicate with `browse-url-handlers' and `chirp-open-url'."
         ((or 'nil '("home")) '(chirp-timeline-open-home))
         ('("i" "bookmarks") '(chirp-timeline-open-bookmarks))
         ('("notifications") '(chirp-notifications-open))
+        ('("notifications" "mentions") '(chirp-notifications-open nil "Mentions"))
+        ('("notifications" "verified") '(chirp-notifications-open nil "Verified"))
         ('("search")
          (let* ((params (url-parse-query-string
                          (string-replace ";" "%3B" (string-replace "+" " " (or query "")))))

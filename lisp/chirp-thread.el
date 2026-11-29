@@ -86,6 +86,11 @@ non-nil, append replies after its first entry.  HIDDEN-ENTRIES holds
 append filtered replies with their matched rule labels.  ANCESTORS precede
 the focus in conversation order."
   (let ((focus-id (plist-get (car ordered) :id)))
+    (setq ordered (chirp-remaining-posts ordered)
+          ancestors (chirp-remaining-posts ancestors)
+          tail (and tail (not (chirp-post-deleted-p (car tail))) (chirp-remaining-posts tail)))
+    (when (> (hash-table-count chirp-deleted-posts) 0)
+      (setq hidden-entries (seq-remove (lambda (item) (chirp-post-deleted-p (car item))) hidden-entries)))
     (cl-flet ((insert-posts (posts previous)
                 (chirp-render-insert-tweet-list posts previous focus-id)
                 (when hidden-entries

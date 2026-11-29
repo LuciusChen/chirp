@@ -248,7 +248,7 @@ interactive action buttons use `chirp-tweet-action-face'."
                            chirp-author-profile-url
                            ,(format "https://x.com/%s" handle)
                            pointer hand
-                           help-echo "RET: open author profile  a: add to list  o: browser"))))
+                           help-echo "RET: open author profile  a: add to list  C-u a: remove  o: browser"))))
 
 (defun chirp-render--mark-profile-list-region (start end kind handle)
   "Mark the region from START to END as profile list KIND for HANDLE."
@@ -307,6 +307,7 @@ interactive action buttons use `chirp-tweet-action-face'."
   (cond
    ((plist-get user :self-p) nil)
    ((plist-get user :viewer-following-p) "Following")
+   ((plist-get user :follow-requested-p) "Requested")
    ((plist-get user :viewer-followed-by-p) "Follow back")
    (t "Follow")))
 
@@ -455,7 +456,7 @@ Precede each line with PREFIX using PREFIX-FACE when provided."
                    (match-beginning 1) (match-end 1)
                    (list (if mention 'chirp-mention 'chirp-hashtag) tag
                          'face 'chirp-handle-face 'pointer 'hand 'mouse-face 'highlight
-                         'help-echo (if mention "RET: open profile  a: add to list" "Search hashtag")))))))
+                         'help-echo (if mention "RET: open profile  a: add to list  C-u a: remove" "Search hashtag")))))))
           (let ((pos start))
             (while (< pos end)
               (let ((next (next-single-property-change pos 'chirp-link-url nil end)))
@@ -697,7 +698,7 @@ Precede each line with PREFIX using PREFIX-FACE when provided."
 Nest it below PREFIX.  PREFIX-FACE is accepted for caller consistency; the
 quoted-tweet face is used for the nested block."
   (ignore prefix-face)
-  (when-let* ((quoted (plist-get tweet :quoted-tweet)))
+  (when-let* ((quoted (plist-get tweet :quoted-tweet)) ((not (chirp-post-deleted-p quoted))))
     (let* ((start (point))
            (quoted-prefix (concat prefix "│ "))
            (quoted-prefix-face 'chirp-quoted-tweet-block-face)
@@ -1114,7 +1115,7 @@ Precede each row with PREFIX using PREFIX-FACE when provided."
                         'chirp-mention tag
                         'mouse-face 'highlight
                         'pointer 'hand
-                        'help-echo "RET: open profile  a: add to list"))))
+                        'help-echo "RET: open profile  a: add to list  C-u a: remove"))))
 
 (cl-defun chirp-render--insert-tweet
     (tweet &key prefix prefix-face show-reply-context article-mode reply-parent filtered-rule)
@@ -1214,8 +1215,9 @@ reply with its matched rule."
     (chirp-render-mark-entry start (point) tweet)
     (dolist (action-region action-regions)
       (pcase-let ((`(,action ,region-start . ,region-end) action-region))
-        (chirp-render--mark-tweet-action-region
-         region-start region-end action)))
+        (if (chirp-post-action-available-p tweet action)
+            (chirp-render--mark-tweet-action-region region-start region-end action)
+          (add-face-text-property region-start region-end 'shadow))))
     (put-text-property meta-start (point) 'rear-nonsticky t)))
 
 (defun chirp-render-prepare-tweets (tweets buffer)

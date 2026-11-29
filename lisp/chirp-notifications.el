@@ -132,32 +132,33 @@
 
 (defun chirp-notifications--insert-row (item)
   "Insert notification ITEM as a tweet or a group activity."
-  (unless (bobp) (chirp-render-insert-tweet-separator))
-  (if-let* ((tweet (chirp-get item "tweet")))
-      (chirp-render-insert-tweet
-       tweet (pcase (chirp-get item "type")
-               ("quote" "quoted a post")
-               ("mention" "mentioned you")
-               (_ (if (chirp-get item "replyToViewer") "replied to you" "replied")))
-       chirp-notifications--indent)
-    (let* ((start (point))
-           (id (chirp-get item "tweetId"))
-           (style (chirp-notifications--kind-style item))
-           (link (and id '(mouse-face highlight pointer hand help-echo "Open linked post"))))
-      (insert chirp-notifications--indent
-              (apply #'propertize (car style) 'face (cdr style) link))
-      (when-let* ((ms (chirp-get item "timestampMs")))
-        (insert "  " (chirp-render-timestamp (cons ms 1000))))
-      (insert "\n")
-      (chirp-render-insert-avatar-strip (chirp-get item "actors") chirp-notifications--indent)
-      (when-let* ((body (chirp-first-nonblank (chirp-get item "message"))))
-        (dolist (line (split-string body "\n"))
-          (insert chirp-notifications--indent (apply #'propertize line link) "\n")))
-      (put-text-property start (point) 'wrap-prefix chirp-notifications--indent)
-      (chirp-render-mark-entry
-       start (point) (list :kind 'activity :id (chirp-get item "id") :tweet-id id
-                           :url (and id (format "https://x.com/i/status/%s" id))))
-      (insert "\n"))))
+  (unless (gethash (chirp-get item "tweetId") chirp-deleted-posts)
+    (unless (bobp) (chirp-render-insert-tweet-separator))
+    (if-let* ((tweet (chirp-get item "tweet")))
+        (chirp-render-insert-tweet
+         tweet (pcase (chirp-get item "type")
+                 ("quote" "quoted a post")
+                 ("mention" "mentioned you")
+                 (_ (if (chirp-get item "replyToViewer") "replied to you" "replied")))
+         chirp-notifications--indent)
+      (let* ((start (point))
+             (id (chirp-get item "tweetId"))
+             (style (chirp-notifications--kind-style item))
+             (link (and id '(mouse-face highlight pointer hand help-echo "Open linked post"))))
+        (insert chirp-notifications--indent
+                (apply #'propertize (car style) 'face (cdr style) link))
+        (when-let* ((ms (chirp-get item "timestampMs")))
+          (insert "  " (chirp-render-timestamp (cons ms 1000))))
+        (insert "\n")
+        (chirp-render-insert-avatar-strip (chirp-get item "actors") chirp-notifications--indent)
+        (when-let* ((body (chirp-first-nonblank (chirp-get item "message"))))
+          (dolist (line (split-string body "\n"))
+            (insert chirp-notifications--indent (apply #'propertize line link) "\n")))
+        (put-text-property start (point) 'wrap-prefix chirp-notifications--indent)
+        (chirp-render-mark-entry
+         start (point) (list :kind 'activity :id (chirp-get item "id") :tweet-id id
+                             :url (and id (format "https://x.com/i/status/%s" id))))
+        (insert "\n")))))
 
 (defun chirp-notifications--prefetch (item buffer)
   "Prepare tweet media or group avatars for notification ITEM in BUFFER."
@@ -166,16 +167,18 @@
     (dolist (actor (chirp-get item "actors"))
       (chirp-media-prefetch-user actor buffer))))
 
-(defun chirp-notifications-open (&optional buffer)
-  "Show recent X activity in BUFFER."
-  (let ((view (or buffer (chirp-buffer))))
+(defun chirp-notifications-open (&optional buffer tab)
+  "Show the X notifications TAB in BUFFER.  TAB defaults to All."
+  (let* ((view (or buffer (chirp-buffer)))
+         (tab (or tab "All"))
+         (title (if (equal tab "All") "Notifications" (concat "Notifications · " tab))))
     (chirp-open-paged-list
-     view "Notifications" (lambda () (chirp-notifications-open view))
+     view title (lambda () (chirp-notifications-open view tab))
      (lambda (ok fail cursor)
-       (chirp-backend-notifications ok fail chirp-notifications-max-results cursor))
+       (chirp-backend-notifications ok fail chirp-notifications-max-results cursor tab))
      (lambda (item) (chirp-get item "id"))
      #'chirp-notifications--insert-row "No recent notifications."
-     #'chirp-notifications--prefetch)))
+     #'chirp-notifications--prefetch (list 'notifications tab))))
 
 (defun chirp-notifications-check ()
   "Check once for new account activity."

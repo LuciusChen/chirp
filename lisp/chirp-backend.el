@@ -22,6 +22,9 @@
 (defconst chirp-backend--lists-cache-key '(:lists)
   "Cache key for the authenticated account's list catalog.")
 
+(defconst chirp-backend-long-post-limit 25000
+  "Maximum weighted length of a long post.")
+
 (defconst chirp-backend--standard-tweet-weight-limit 280
   "Maximum weighted length routed through CreateTweet.")
 
@@ -138,6 +141,10 @@
     (user-tweets
      :query-id "q6xj5bs0hapm9309hexA_g" :name "UserTweets"
      :features ,chirp-backend--tweet-features)
+    (user-replies
+     :query-id "fpl-c0_APDI3nZ1CeeBMbg" :name "UserRepliesTimeline"
+     :features ,chirp-backend--tweet-features
+     :field-toggles (("withPayments" . :json-false) ("withArticlePlainText" . :json-false)))
     (user-highlights
      :query-id "70Yf8aSyhGOXaKRLJdVA2A" :name "UserHighlightsTweets"
      :features ,chirp-backend--tweet-features)
@@ -573,6 +580,15 @@ ERRBACK receives the first failure, including a session change during upload."
                      :errback errback))))
       (upload files nil))))
 
+(defun chirp-backend--validate-post (text attachments)
+  "Validate TEXT and ATTACHMENTS and return the weighted length of the post."
+  (unless (and (stringp text) (or attachments (not (string-blank-p text))))
+    (user-error "Add text or attach an image"))
+  (let ((weight (chirp-backend-tweet-weighted-length text)))
+    (when (> weight chirp-backend-long-post-limit)
+      (user-error "Post exceeds the %d-character limit" chirp-backend-long-post-limit))
+    weight))
+
 (cl-defun chirp-backend-compose
     (&key kind text target-id target-handle attachments callback errback)
   "Publish a KIND draft containing TEXT and ATTACHMENTS through X.
@@ -588,11 +604,9 @@ never retried automatically."
     (unless (functionp error-fn)
       (error "Compose error callback is not callable"))
     (condition-case err
-        (progn
+        (let ((weight (chirp-backend--validate-post text attachments)))
           (unless (memq kind '(post reply quote))
             (error "Compose kind is invalid: %S" kind))
-          (unless (and (stringp text) (not (string-blank-p text)))
-            (error "Compose text cannot be empty"))
           (when (memq kind '(reply quote))
             (unless (and target-id
                          (string-match-p "\\`[0-9]+\\'"
@@ -609,8 +623,7 @@ never retried automatically."
            attachments
            (lambda (media-ids)
              (let* ((note-tweet-p
-                     (> (chirp-backend-tweet-weighted-length text)
-                        chirp-backend--standard-tweet-weight-limit))
+                     (> weight chirp-backend--standard-tweet-weight-limit))
                     (operation-key
                      (if note-tweet-p 'create-note-tweet 'create-tweet))
                     (variables
@@ -714,12 +727,13 @@ ERRBACK receives a single human-readable string."
       ((or "follow" "unfollow")
        (chirp-backend--relationship-request
         (car args) (cadr args) callback error-fn))
-      ((or "list-add-member" "list-update")
+      ((or "list-add-member" "list-remove-member" "list-update")
        (pcase-let ((`(,_ ,id ,fields) args))
          (chirp-x-api-request
-          'web (if (equal (car args) "list-add-member")
-                   "1.1/lists/members/create.json"
-                 "1.1/lists/update.json")
+          'web (pcase (car args)
+                 ("list-add-member" "1.1/lists/members/create.json")
+                 ("list-remove-member" "1.1/lists/members/destroy.json")
+                 (_ "1.1/lists/update.json"))
           (lambda (payload) (funcall callback payload nil))
           :method 'post :form (cons (cons "list_id" id) fields)
           :errback error-fn)))
@@ -756,10 +770,9 @@ ERRBACK receives a single human-readable string."
 
 (defun chirp-backend--timeline-tweet (result promoted-p &optional related-p)
   "Return the raw tweet in RESULT, tagged for PROMOTED-P or RELATED-P."
-  (let ((tweet (or (chirp-get result "tweet") result)))
-    (when (and tweet related-p) (push '("timelineContext" . "related") tweet))
-    (when (and tweet promoted-p) (push '("isPromoted" . t) tweet))
-    tweet))
+  (when (and result related-p) (push '("timelineContext" . "related") result))
+  (when (and result promoted-p) (push '("isPromoted" . t) result))
+  result)
 
 (defun chirp-backend--timeline-entry-tweets (entry)
   "Return raw tweets carried directly or inside module ENTRY."
@@ -935,7 +948,7 @@ pagination."
               (id (plist-get tweet :id)))
     (let* ((handle (plist-get tweet :author-handle))
            (name (plist-get tweet :author-name))
-           (legacy (chirp-get result "legacy"))
+           (legacy (chirp-get (or (chirp-get result "tweet") result) "legacy"))
            (body (chirp-first-nonblank (plist-get tweet :text) (plist-get tweet :raw-text)))
            (kind (cond ((or (plist-get tweet :reply-to-id)
                             (plist-get tweet :reply-to-handle)) "reply")
@@ -972,9 +985,10 @@ pagination."
       (delq nil (mapcar (lambda (result) (chirp-backend--post-notification result viewer-id))
                         (chirp-backend--timeline-entry-tweets entry))))))
 
-(defun chirp-backend-notifications (callback &optional errback max-results cursor)
+(defun chirp-backend-notifications (callback &optional errback max-results cursor tab)
   "Fetch account activity notifications and call CALLBACK.
-ERRBACK handles failures, MAX-RESULTS limits the page, and CURSOR continues it."
+ERRBACK handles failures, MAX-RESULTS limits the page, and CURSOR continues it.
+TAB selects All (the default), Mentions, or Verified."
   (let ((limit (chirp-backend--timeline-limit max-results))
         (error-fn (or errback (lambda (message) (message "%s" message)))))
     (if (consp cursor)
@@ -982,7 +996,7 @@ ERRBACK handles failures, MAX-RESULTS limits the page, and CURSOR continues it."
                                      limit callback)
       (chirp-x-graphql-request
        (chirp-backend--operation 'notifications)
-       `(("timeline_type" . "All")
+       `(("timeline_type" . ,(or tab "All"))
          ("count" . ,limit)
          ,@(when cursor `(("cursor" . ,cursor))))
        (lambda (payload)
@@ -1000,6 +1014,11 @@ ERRBACK handles failures, MAX-RESULTS limits the page, and CURSOR continues it."
            (funcall error-fn "X did not return a notification timeline")))
        :errback error-fn))))
 
+(defun chirp-backend--saved-page (state-key callback tweets envelope)
+  "Mark TWEETS with STATE-KEY and pass them and ENVELOPE to CALLBACK."
+  (dolist (tweet tweets) (plist-put tweet state-key t))
+  (funcall callback tweets envelope))
+
 (defun chirp-backend-bookmarks (callback &optional errback max-results cursor)
   "Fetch bookmarks for CALLBACK, reporting failures to ERRBACK.
 MAX-RESULTS bounds the page size and CURSOR continues a previous page."
@@ -1012,7 +1031,8 @@ MAX-RESULTS bounds the page size and CURSOR continues a previous page."
        ("requestContext" . "launch"))
      '(("data" "bookmark_timeline" "timeline")
        ("data" "bookmark_timeline_v2" "timeline"))
-     limit callback :errback errback :label "the bookmarks timeline")))
+     limit (apply-partially #'chirp-backend--saved-page :bookmarked-p callback)
+     :errback errback :label "the bookmarks timeline")))
 
 (defun chirp-backend-search
     (query callback &optional errback max-results cursor product)
@@ -1118,22 +1138,32 @@ ERRBACK receives request failures."
                       "X did not return a translation")))))
      :errback error-fn))))
 
+(defvar chirp-backend--viewer-identity nil
+  "Session and handle returned by X for its viewer.")
+
+(defun chirp-backend-viewer-handle ()
+  "Return the current session's verified handle, when already known."
+  (and chirp-backend--viewer-identity
+       (equal (car chirp-backend--viewer-identity) (chirp-x-session-key))
+       (cdr chirp-backend--viewer-identity)))
+
 (defun chirp-backend--viewer-request (callback errback &optional credentials)
   "Fetch the authenticated Viewer profile and pass it to CALLBACK or ERRBACK.
 
 Optional CREDENTIALS overrides `chirp-x-credentials'."
-  (chirp-x-graphql-request
-   (chirp-backend--operation 'viewer) nil
-   (lambda (payload)
-     (let ((user (chirp-normalize-user
-                  (chirp-get-in
-                   payload '("data" "viewer" "user_results" "result")))))
-       (if user
-           (funcall callback user nil)
-         (funcall (or errback #'message)
-                  "X did not return the authenticated profile"))))
-   :errback errback
-   :credentials credentials))
+  (let ((session (chirp-x-session-key credentials)))
+    (chirp-x-graphql-request
+     (chirp-backend--operation 'viewer) nil
+     (lambda (payload)
+       (let ((user (chirp-normalize-user
+                    (chirp-get-in payload '("data" "viewer" "user_results" "result")))))
+         (if user
+             (progn
+               (when-let* ((handle (plist-get user :handle)))
+                 (setq chirp-backend--viewer-identity (cons session handle)))
+               (funcall callback user nil))
+           (funcall (or errback #'message) "X did not return the authenticated profile"))))
+     :errback errback :credentials credentials)))
 
 (defun chirp-backend-verify-credentials (credentials callback &optional errback)
   "Verify CREDENTIALS against X's Viewer endpoint.
@@ -1169,10 +1199,7 @@ MAX-RESULTS sets the page size and CURSOR selects the next page."
                 ("withBirdwatchNotes" . :json-false)
                 ("withVoice" . t))
               chirp-backend--user-timeline-paths limit
-              (lambda (tweets envelope)
-                (dolist (tweet tweets)
-                  (plist-put tweet :liked-p t))
-                (funcall callback tweets envelope))
+              (apply-partially #'chirp-backend--saved-page :liked-p callback)
               :errback error-fn :label "the likes timeline"))
          (funcall error-fn "X profile did not include a user ID")))
      error-fn)))
@@ -1406,6 +1433,9 @@ CURSOR continues a previously fetched thread."
         ("requestContext" . "launch")
         ("withQuickPromoteEligibilityTweetFields" . t)
         ("withVoice" . t)))
+     ('user-replies
+      `(("userId" . ,user-id) ("count" . ,limit) ("includePromotedContent" . :json-false)
+        ("withCommunity" . t) ("withVoice" . t)))
      ('user-highlights
       `(("userId" . ,user-id)
         ("count" . ,limit)
@@ -1433,21 +1463,18 @@ MAX-RESULTS limits the response, and CURSOR bypasses the initial-page cache."
                  (or max-results chirp-profile-post-limit)))
          (fetch-page
           (lambda (success error)
-            (if (eq timeline-kind 'user-replies)
-                (chirp-backend-search (format "from:%s filter:replies" clean-handle)
-                                      success error limit cursor "Latest")
-              (chirp-backend-user
-               clean-handle
-               (lambda (user _envelope)
-                 (if-let* ((user-id (plist-get user :id)))
-                     (chirp-backend--request-timeline
-                      timeline-kind
-                      (chirp-backend--profile-timeline-variables
-                       timeline-kind user-id limit cursor)
-                      chirp-backend--user-timeline-paths limit success
-                      :errback error :label "the profile timeline")
-                   (funcall error "X profile did not include a user ID")))
-               error)))))
+            (chirp-backend-user
+             clean-handle
+             (lambda (user _envelope)
+               (if-let* ((user-id (plist-get user :id)))
+                   (chirp-backend--request-timeline
+                    timeline-kind
+                    (chirp-backend--profile-timeline-variables
+                     timeline-kind user-id limit cursor)
+                    chirp-backend--user-timeline-paths limit success
+                    :errback error :label "the profile timeline")
+                 (funcall error "X profile did not include a user ID")))
+             error))))
     (if cursor
         (funcall fetch-page callback
                  (or errback (lambda (message) (message "%s" message))))

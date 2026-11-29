@@ -16,6 +16,8 @@
 (require 'chirp-spam-rules)
 (require 'chirp-x)
 
+(declare-function chirp-notifications-open "chirp-notifications" (&optional buffer tab))
+
 (defvar-local chirp-timeline--unfiltered nil
   "Loaded posts before local rules, including posts hidden on older pages.")
 
@@ -71,10 +73,10 @@
 (defun chirp-timeline--buffer-tweets (buffer)
   "Return distinct tweets currently visible in BUFFER."
   (let (tweets)
-    (chirp--map-buffer-tweets
+    (chirp-map-buffer-entries
      buffer
      (lambda (tweet)
-       (push tweet tweets)))
+       (push tweet tweets)) 'tweet)
     (nreverse tweets)))
 
 (defun chirp-timeline--merge-refreshed-tweets (kind current fetched)
@@ -124,9 +126,13 @@ KIND and LIMIT describe the timeline.  ANCHOR-ID restores point.  EXHAUSTED-P,
 DISPLAY-P, and NEXT-CURSOR control pagination and presentation.  APPEND-AFTER
 is the tail of TWEETS starting with the last previously rendered tweet.
 UNFILTERED includes loaded posts hidden by local rules."
-  (when (eq (car-safe kind) 'likes)
-    (setq tweets (chirp-visible-liked-tweets tweets)
-          append-after (and append-after (memq (car append-after) tweets))))
+  (let* ((collection (cond ((eq kind 'bookmarks) :bookmarked-p)
+                           ((eq (car-safe kind) 'likes) :liked-p)))
+         (visible (chirp-remaining-posts tweets collection)))
+    (when (and append-after (not (eq visible tweets)))
+      (setq append-after (memq (car append-after) visible)))
+    (setq unfiltered (if (eq unfiltered tweets) visible (chirp-remaining-posts unfiltered))
+          tweets visible))
   (if append-after
       (with-current-buffer buffer
         (let ((inhibit-read-only t))
@@ -514,14 +520,17 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
   "Toggle between primary Chirp subviews.
 
 On Home/Following, switch between the two timelines.  In search buffers,
-toggle between Top and Latest results.  In profile buffers that expose
-subviews, cycle the current profile mode."
+toggle between Top and Latest results.  Cycle profile tabs in a profile
+buffer and All, Verified, and Mentions in Notifications."
   (interactive)
   (cond
    ((functionp chirp--profile-switch-mode-function)
     (funcall chirp--profile-switch-mode-function :next))
    (t
     (pcase chirp--timeline-kind
+      (`(notifications ,tab)
+       (chirp-notifications-open (current-buffer)
+                                 (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All"))))
       ('home
        (chirp-timeline--open
         'following
