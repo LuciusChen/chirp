@@ -599,7 +599,7 @@ Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
     (url method callback &key data content-type transaction-id errback allow-empty query-p credentials)
   "Request URL with METHOD and deliver decoded JSON to CALLBACK.
 DATA and CONTENT-TYPE specify the body.  TRANSACTION-ID supplies the signed
-`X-Client-Transaction-Id' header for GraphQL writes.  ERRBACK receives errors.
+`X-Client-Transaction-Id' header when provided.  ERRBACK receives errors.
 ALLOW-EMPTY accepts a successful response without a body.  QUERY-P identifies
 read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
   (unless (chirp-x--trusted-url-p url) (error "Invalid X request URL"))
@@ -663,12 +663,55 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
                             "X request timed out"))))))
       buffer)))
 
+(cl-defun chirp-x--signed-request
+    (url method callback &key data content-type errback allow-empty query-p credentials required)
+  "Sign URL with `X-Client-Transaction-Id' and dispatch `chirp-x--request'.
+
+DATA, CONTENT-TYPE, ERRBACK, ALLOW-EMPTY, QUERY-P, and CREDENTIALS are
+forwarded to `chirp-x--request'.  When REQUIRED is non-nil (for write
+mutations), report transaction setup failures through ERRBACK; otherwise send
+read requests without a transaction header if preparation fails."
+  (unless (chirp-x--trusted-url-p url) (error "Invalid X request URL"))
+  (let* ((creds (or credentials (chirp-x-credentials)))
+         (verb (pcase method
+                 ('get "GET")
+                 ('post "POST")
+                 (_ (error "X HTTP method is invalid: %S" method))))
+         (path (car (url-path-and-query (url-generic-parse-url url))))
+         (error-fn (or errback #'message))
+         (send (lambda (tx-id)
+                 (chirp-x--request url method callback
+                                   :data data
+                                   :content-type content-type
+                                   :transaction-id tx-id
+                                   :errback error-fn
+                                   :allow-empty allow-empty
+                                   :query-p query-p
+                                   :credentials creds))))
+    (unless creds
+      (user-error "Sign in with M-x chirp-login or configure X session credentials"))
+    (chirp-x-transaction-prepare
+     creds chirp-x-user-agent
+     (lambda (material)
+       (condition-case sign-err
+           (funcall send (chirp-x-transaction-id material verb path))
+         (error
+          (if required
+              (funcall error-fn (chirp-x--sanitize-error
+                                 (error-message-string sign-err)))
+            (funcall send nil)))))
+     (lambda (reason)
+       (if required
+           (funcall error-fn reason)
+         (funcall send nil))))))
+
 (cl-defun chirp-x-graphql-request (operation variables callback &key errback credentials)
   "Issue OPERATION with VARIABLES and deliver the result to CALLBACK.
 
 ERRBACK receives a single error message.  Optional CREDENTIALS overrides
-`chirp-x-credentials'.  GraphQL write operations prepare and attach a fresh
-`X-Client-Transaction-Id' header before dispatching."
+`chirp-x-credentials'.  Every GraphQL request prepares and attaches a fresh
+`X-Client-Transaction-Id' header; write mutations require signing while reads
+fall back gracefully if transaction preparation fails."
   (condition-case err
       (let* ((variables (or variables (make-hash-table :test #'equal)))
              (method (chirp-x--operation-method operation))
@@ -683,33 +726,13 @@ ERRBACK receives a single error message.  Optional CREDENTIALS overrides
              (body (and (eq method 'post)
                         (chirp-x--graphql-post-body id variables features fields)))
              (error-fn (or errback #'message)))
-        (if write-p
-            (let ((creds (or credentials (chirp-x-credentials))))
-              (unless creds
-                (user-error "Sign in with M-x chirp-login or configure X session credentials"))
-              (chirp-x-transaction-prepare
-               creds chirp-x-user-agent
-               (lambda (material)
-                 (condition-case sign-err
-                     (let ((tx-id (chirp-x-transaction-id
-                                   material "POST"
-                                   (url-filename (url-generic-parse-url url)))))
-                       (chirp-x--request url method callback
-                                         :errback error-fn
-                                         :query-p nil
-                                         :content-type content-type
-                                         :data body
-                                         :transaction-id tx-id
-                                         :credentials creds))
-                   (error (funcall error-fn (chirp-x--sanitize-error
-                                             (error-message-string sign-err))))))
-               error-fn))
-          (chirp-x--request url method callback
-                            :errback error-fn
-                            :query-p query-p
-                            :content-type content-type
-                            :data body
-                            :credentials credentials)))
+        (chirp-x--signed-request url method callback
+                                 :errback error-fn
+                                 :query-p query-p
+                                 :content-type content-type
+                                 :data body
+                                 :credentials credentials
+                                 :required write-p))
     (error (funcall (or errback #'message)
                     (chirp-x--sanitize-error (error-message-string err))))))
 
@@ -717,10 +740,11 @@ ERRBACK receives a single error message.  Optional CREDENTIALS overrides
     (service path callback &key (method 'get) query form errback)
   "Request an authenticated X API PATH from SERVICE asynchronously.
 
-SERVICE selects an X REST root.  METHOD may be
-`get' or `post'.  QUERY and FORM are string-keyed alists; FORM is valid only
-for POST requests.  CALLBACK receives decoded JSON, and ERRBACK receives one
-readable error string."
+SERVICE selects an X REST root.  METHOD may be `get' or `post'.  QUERY and
+FORM are string-keyed alists; FORM is valid only for POST requests.  CALLBACK
+receives decoded JSON, and ERRBACK receives one readable error string.  Every
+request attaches a fresh `X-Client-Transaction-Id' header (strictly required
+for POST writes, best-effort for GET reads)."
   (unless (functionp callback)
     (error "X API callback is not callable"))
   (let ((error-fn (or errback (lambda (message) (message "%s" message)))))
@@ -733,11 +757,12 @@ readable error string."
           (when (and form (not (eq method 'post)))
             (error "X API form data requires POST"))
           (let ((request-url (chirp-x--rest-url service path query)))
-            (chirp-x--request
+            (chirp-x--signed-request
              request-url method callback
              :data (and form (chirp-x--urlencode form))
              :content-type (and form "application/x-www-form-urlencoded")
-             :errback error-fn)))
+             :errback error-fn
+             :required (eq method 'post))))
       (error
        (funcall error-fn (chirp-x--sanitize-error (error-message-string err)))
        nil))))
@@ -869,7 +894,7 @@ mutation is retried automatically."
                      (media-id attempt)
                      (if (>= attempt chirp-x--upload-status-limit)
                          (fail "X media processing did not finish in time")
-                       (chirp-x--request
+                       (chirp-x--signed-request
                         (chirp-x--rest-url
                          'upload "upload.json"
                          `(("command" . "STATUS")
@@ -905,7 +930,7 @@ mutation is retried automatically."
                        (succeed media-id)))
                    (finalize
                      (media-id)
-                     (chirp-x--request
+                     (chirp-x--signed-request
                       upload-url 'post
                       (lambda (payload)
                         (handle-processing media-id payload 0))
@@ -913,7 +938,8 @@ mutation is retried automatically."
                              `(("command" . "FINALIZE")
                                ("media_id" . ,media-id)))
                       :content-type "application/x-www-form-urlencoded"
-                      :errback #'fail))
+                      :errback #'fail
+                      :required t))
                    (append-segment
                      (media-id remaining segment-index)
                      (if (null remaining)
@@ -921,7 +947,7 @@ mutation is retried automatically."
                        (pcase-let* ((`(,body . ,content-type)
                                      (chirp-x--multipart-data
                                       media-id segment-index (car remaining))))
-                         (chirp-x--request
+                         (chirp-x--signed-request
                           upload-url 'post
                           (lambda (_payload)
                             (append-segment media-id (cdr remaining)
@@ -929,8 +955,9 @@ mutation is retried automatically."
                           :data body
                           :content-type content-type
                           :allow-empty t
-                          :errback #'fail)))))
-                (chirp-x--request
+                          :errback #'fail
+                          :required t)))))
+                (chirp-x--signed-request
                  upload-url 'post
                  (lambda (payload)
                    (if-let* ((media-id (chirp-x--upload-media-id payload)))
@@ -944,7 +971,8 @@ mutation is retried automatically."
                          (when (equal media-type "image/gif")
                            '(("media_category" . "tweet_gif")))))
                  :content-type "application/x-www-form-urlencoded"
-                 :errback #'fail)))))
+                 :errback #'fail
+                 :required t)))))
       (error
        (funcall error-fn (chirp-x--sanitize-error (error-message-string err)))
        nil))))

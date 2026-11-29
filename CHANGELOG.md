@@ -26,6 +26,9 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
+- Sign all X API requests (GraphQL reads/writes, REST endpoints including follow/unfollow, and media uploads) with `X-Client-Transaction-Id`, failing closed on writes and falling back cleanly on reads.
+- Separate read-only metrics from clickable action buttons onto distinct lines with distinct faces (`chirp-action-metric-face` vs `chirp-meta-face`): move tweet view counts into the header metadata line and split profile `Posts`/`Joined` from clickable `Following`/`Followers`.
+- Fix GitHub and external link-card preview images by extracting native X GraphQL card metadata when present, propagating buffer rerender callbacks when card images finish downloading, detecting real MIME types from image headers (`image-type-from-file-header`), validating downloaded image files, and retrying transient fetch failures after a short cooldown.
 - Continue sign-in to clipboard or masked paste after all browser profiles fail verification. Verify the environment-selected account when configured, and discard stale login and cached-read callbacks across account changes.
 - Decrypt supported Chromium cookies inside Emacs so the key stays out of subprocess arguments.
 - Recognize a confirmed post ID when X also reports an optional field error, preserving the successful outcome for posts, replies, and quotes.

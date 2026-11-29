@@ -197,6 +197,112 @@ rerender and creates a CPU loop."
     (should (equal (plist-get card :image-url)
                    "https://github.com/preview.png"))))
 
+(ert-deftest chirp-media-link-card-prefetches-image-with-buffer-rerender-and-retries ()
+  "First link-card fetch should rerender again once its preview image arrives."
+  (let ((chirp-media-link-card-cache (make-hash-table :test #'equal))
+        (chirp-media--link-card-pending (make-hash-table :test #'equal))
+        (chirp-media--link-card-active 1)
+        (chirp-show-tweet-media t)
+        (url "https://github.com/owner/repo")
+        (img-url "https://opengraph.githubassets.com/hash/owner/repo")
+        (buf (generate-new-buffer " *chirp-card-rerender*"))
+        img-cb
+        rerenders)
+    (unwind-protect
+        (cl-letf (((symbol-function 'chirp-media-prefetch-file)
+                   (lambda (u kind ext cb)
+                     (should (equal u img-url))
+                     (should (equal kind "media"))
+                     (should (equal ext "jpg"))
+                     (setq img-cb cb)))
+                  ((symbol-function 'chirp-request-rerender)
+                   (lambda (target) (push target rerenders)))
+                  ((symbol-function 'chirp-media--start-next-link-card-fetch) #'ignore))
+          (chirp-media--add-pending-callback
+           url (chirp-media--link-card-rerender-callback buf)
+           chirp-media--link-card-pending)
+          (chirp-media--link-card-finish
+           url (list :url url :title "owner/repo" :image-url img-url))
+          (should (= (length rerenders) 1))
+          (should (functionp img-cb))
+          ;; When the OpenGraph image finishes downloading, the buffer rerenders again.
+          (funcall img-cb t "/tmp/card.jpg")
+          (should (= (length rerenders) 2))
+          ;; Failed fetches use a finite cooldown rather than permanent failure.
+          (setq chirp-media--link-card-active 1)
+          (chirp-media--link-card-finish "https://github.com/owner/flaky" nil)
+          (should-not (chirp-media-link-card "https://github.com/owner/flaky"))
+          (let ((entry (gethash "https://github.com/owner/flaky" chirp-media-link-card-cache)))
+            (should (chirp-media--link-card-failed-active-p entry))
+            (setcdr entry (- (float-time) 1))
+            (should-not (chirp-media--link-card-failed-active-p entry))))
+      (when (buffer-live-p buf)
+        (kill-buffer buf)))))
+
+(ert-deftest chirp-media-mime-type-and-extension-handle-github-opengraph-pngs ()
+  "Extensionless or dotted GitHub OG PNG URLs must use real PNG MIME and reject HTML."
+  (should (equal (chirp-media--url-extension
+                  "https://opengraph.githubassets.com/abc/owner/repo" "jpg")
+                 "jpg"))
+  (should (equal (chirp-media--url-extension
+                  "https://opengraph.githubassets.com/abc/owner/diffs.el" "jpg")
+                 "jpg"))
+  (should (equal (chirp-media--url-extension
+                  "https://pbs.twimg.com/media/abc?format=png&name=small" "jpg")
+                 "png"))
+  (let* ((dir (make-temp-file "chirp-og-mime-" t))
+         (png-as-jpg (expand-file-name "github-og.jpg" dir))
+         (html-as-jpg (expand-file-name "error.jpg" dir)))
+    (unwind-protect
+        (progn
+          (with-temp-file png-as-jpg
+            (set-buffer-multibyte nil)
+            (insert (unibyte-string #x89 ?P ?N ?G 13 10 26 10 0 0 0 13)))
+          (with-temp-file html-as-jpg
+            (insert "<!DOCTYPE html><html><body>Rate limited</body></html>"))
+          (should (equal (chirp-media--mime-type png-as-jpg) "image/png"))
+          (should (chirp-media--valid-downloaded-file-p png-as-jpg png-as-jpg))
+          (should-not (chirp-media--valid-downloaded-file-p html-as-jpg html-as-jpg)))
+      (delete-directory dir t))))
+
+(ert-deftest chirp-normalize-tweet-extracts-native-x-link-card ()
+  "Native X GraphQL link cards should supply card metadata and image directly."
+  (let* ((raw '(("rest_id" . "900")
+                ("legacy" . (("full_text" . "Check this repo https://t.co/gh1")
+                             ("entities" . (("urls" . ((("url" . "https://t.co/gh1")
+                                                        ("expanded_url" . "https://github.com/owner/repo"))))))))
+                ("card" . (("legacy" . (("name" . "summary_large_image")
+                                        ("url" . "https://t.co/gh1")
+                                        ("binding_values"
+                                         . ((("key" . "title")
+                                             ("value" . (("string_value" . "GitHub - owner/repo"))))
+                                            (("key" . "description")
+                                             ("value" . (("string_value" . "A great project"))))
+                                            (("key" . "card_url")
+                                             ("value" . (("string_value" . "https://t.co/gh1"))))
+                                            (("key" . "summary_photo_image_large")
+                                             ("value" . (("image_value" . (("url" . "https://pbs.twimg.com/card_img/123/thumb?format=png"))))))))))))))
+         (tweet (chirp-normalize-tweet raw))
+         (card (plist-get tweet :link-card))
+         prefetched-images
+         scraped-urls)
+    (should (equal (plist-get card :url) "https://github.com/owner/repo"))
+    (should (equal (plist-get card :title) "GitHub - owner/repo"))
+    (should (equal (plist-get card :description) "A great project"))
+    (should (equal (plist-get card :image-url)
+                   "https://pbs.twimg.com/card_img/123/thumb?format=png"))
+    (should (equal (chirp-media-link-cards-for-tweet tweet) (list card)))
+    (cl-letf (((symbol-function 'chirp-media-prefetch-avatar) #'ignore)
+              ((symbol-function 'chirp-media-prefetch-file)
+               (lambda (u _kind _ext cb)
+                 (push (cons u (functionp cb)) prefetched-images)))
+              ((symbol-function 'chirp-media-prefetch-link-card)
+               (lambda (u _buf) (push u scraped-urls))))
+      (chirp-media-prefetch-tweet tweet (current-buffer)))
+    (should (equal prefetched-images
+                   '(("https://pbs.twimg.com/card_img/123/thumb?format=png" . t))))
+    (should-not scraped-urls)))
+
 (ert-deftest chirp-media-thumbnail-dimensions-unify-height-and-clamp-extremes ()
   "Thumbnails should share a uniform height while preserving normal aspect ratios."
   ;; Portrait mobile screenshot (9:19.5) and wide landscape (16:9) share 128px height.

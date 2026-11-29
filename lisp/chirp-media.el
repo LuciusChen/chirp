@@ -87,7 +87,7 @@ Missing files are prefetched in the background instead of blocking first paint."
   :type 'integer
   :group 'chirp)
 
-(defcustom chirp-link-card-fetch-timeout 10
+(defcustom chirp-link-card-fetch-timeout 15
   "Maximum seconds allowed for one background link-card fetch."
   :type 'integer
   :group 'chirp)
@@ -195,6 +195,19 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 (defconst chirp-media--link-card-fetch-failed :chirp-link-card-fetch-failed
   "Sentinel stored in `chirp-media-link-card-cache' for failed fetches.")
 
+(defconst chirp-media--link-card-retry-interval 120
+  "Seconds to wait before retrying a failed external link-card fetch.")
+
+(defconst chirp-media--user-agent
+  (concat "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+          "AppleWebKit/537.36 (KHTML, like Gecko) "
+          "Chrome/135.0.0.0 Safari/537.36")
+  "Browser User-Agent used when fetching external link cards and media.")
+
+(defconst chirp-media--known-extensions
+  '("jpg" "jpeg" "png" "gif" "webp" "svg" "mp4" "mov" "webm" "m4v" "avif")
+  "Recognized media file extensions accepted from remote URLs.")
+
 (defvar chirp-media-link-card-cache (make-hash-table :test #'equal)
   "Map external URLs to cached link-card metadata.")
 
@@ -285,13 +298,37 @@ When nil, Chirp falls back to a text placeholder for video-like media."
     dir))
 
 (defun chirp-media--url-extension (url fallback)
-  "Return a file extension for URL, or FALLBACK."
+  "Return a recognized media file extension for URL, or FALLBACK."
   (let* ((parsed (ignore-errors (url-generic-parse-url url)))
-         (path (and parsed (url-filename parsed)))
-         (base (and path
-                    (car (split-string (file-name-nondirectory path) "\\?"))))
-         (ext (and base (file-name-extension base))))
-    (downcase (or ext fallback))))
+         (path-and-query (and parsed (url-path-and-query parsed)))
+         (path (car path-and-query))
+         (query (cdr path-and-query))
+         (base (and path (file-name-nondirectory path)))
+         (raw-ext (and base (file-name-extension base)))
+         (ext (and raw-ext (downcase raw-ext)))
+         (query-ext
+          (and (stringp query)
+               (string-match "\\(?:\\`\\|&\\)format=\\([A-Za-z0-9]+\\)" query)
+               (downcase (match-string 1 query)))))
+    (cond
+     ((and ext (member ext chirp-media--known-extensions)) ext)
+     ((and query-ext (member query-ext chirp-media--known-extensions)) query-ext)
+     (t (downcase fallback)))))
+
+(defun chirp-media--nonempty-file-p (path)
+  "Return non-nil when PATH exists and is non-empty."
+  (and (stringp path)
+       (file-exists-p path)
+       (> (or (file-attribute-size (file-attributes path)) 0) 0)))
+
+(defun chirp-media--valid-downloaded-file-p (partial target)
+  "Return non-nil when downloaded PARTIAL is valid for cache file TARGET."
+  (and (chirp-media--nonempty-file-p partial)
+       (let ((ext (downcase (or (file-name-extension target) ""))))
+         (if (and (member ext '("jpg" "jpeg" "png" "gif" "webp"))
+                  (fboundp 'image-type-from-file-header))
+             (not (null (ignore-errors (image-type-from-file-header partial))))
+           t))))
 
 (defun chirp-media--photo-original-url (url)
   "Return the original-resolution photo URL for URL when possible."
@@ -322,17 +359,17 @@ Use FALLBACK-EXT when URL has no recognizable extension."
   (when (and (stringp url)
              (not (string-empty-p url)))
     (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
-      (when (file-exists-p path)
+      (when (chirp-media--nonempty-file-p path)
         path))))
 
 (defun chirp-media--download-file (url path)
   "Download URL to PATH if needed."
-  (unless (file-exists-p path)
+  (unless (chirp-media--nonempty-file-p path)
     (condition-case nil
         (let ((inhibit-message t))
           (url-copy-file url path t))
       (error nil)))
-  (when (file-exists-p path)
+  (when (chirp-media--nonempty-file-p path)
     path))
 
 (defun chirp-media-local-file (url kind &optional fallback-ext)
@@ -393,16 +430,37 @@ Use FALLBACK-EXT when URL has no recognizable extension."
         (chirp-media--dispatch-callback 'thumbnail path callback success path)))
     (chirp-media--start-next-thumbnail)))
 
+(defun chirp-media--link-card-failed-entry-p (entry)
+  "Return non-nil when cached link-card ENTRY marks a failed fetch."
+  (or (eq entry chirp-media--link-card-fetch-failed)
+      (and (consp entry)
+           (eq (car entry) chirp-media--link-card-fetch-failed))))
+
+(defun chirp-media--link-card-failed-active-p (entry)
+  "Return non-nil when failed link-card ENTRY is still within its cooldown."
+  (or (eq entry chirp-media--link-card-fetch-failed)
+      (and (consp entry)
+           (eq (car entry) chirp-media--link-card-fetch-failed)
+           (numberp (cdr entry))
+           (< (float-time) (cdr entry)))))
+
 (defun chirp-media--link-card-finish (url card)
   "Finish a background link-card fetch for URL with CARD."
   (let ((callbacks (prog1 (gethash url chirp-media--link-card-pending)
                      (remhash url chirp-media--link-card-pending))))
     (setq chirp-media--link-card-active (max 0 (1- chirp-media--link-card-active)))
-    (chirp-cache-put url (or card chirp-media--link-card-fetch-failed)
-             chirp-media-link-card-cache)
-    (dolist (callback callbacks)
-      (when callback
-        (chirp-media--dispatch-callback 'link-card url callback card)))
+    (chirp-cache-put url
+                     (or card
+                         (cons chirp-media--link-card-fetch-failed
+                               (+ (float-time) chirp-media--link-card-retry-interval)))
+                     chirp-media-link-card-cache)
+    (if callbacks
+        (dolist (callback callbacks)
+          (when callback
+            (chirp-media--dispatch-callback 'link-card url callback card)))
+      (when-let* ((image-url (and chirp-show-tweet-media
+                                  (plist-get card :image-url))))
+        (chirp-media-prefetch-file image-url "media" "jpg")))
     (chirp-media--start-next-link-card-fetch)))
 
 (defun chirp-media--start-next-thumbnail ()
@@ -432,26 +490,29 @@ Use FALLBACK-EXT when URL has no recognizable extension."
        :name "chirp-link-card"
        :buffer process-buffer
        :command (list chirp-media-prefetch-command
-                      "-L" "-f" "-sS"
+                      "-L" "-f" "-sS" "--compressed"
+                      "-A" chirp-media--user-agent
+                      "-H" "Accept: text/html,application/xhtml+xml;q=0.9,*/*;q=0.8"
                       "--max-time" (number-to-string chirp-link-card-fetch-timeout)
                       url)
        :noquery t
        :sentinel
        (lambda (process _event)
          (when (memq (process-status process) '(exit signal))
-           (let* ((html (when (zerop (process-exit-status process))
-                          (with-current-buffer (process-buffer process)
+           (let* ((status (process-exit-status process))
+                  (buf (process-buffer process))
+                  (html (when (and (buffer-live-p buf)
+                                   (or (zerop status)
+                                       (and (= status 28)
+                                            (> (buffer-size buf) 0))))
+                          (with-current-buffer buf
                             (buffer-substring-no-properties
                              (point-min)
                              (min (point-max) (+ (point-min) 262144))))))
                   (card (and html
                              (chirp-media--parse-link-card-html html url))))
-             (when (buffer-live-p (process-buffer process))
-               (kill-buffer (process-buffer process)))
-             (when-let* ((image-url (plist-get card :image-url)))
-               (chirp-media-prefetch-file image-url
-                                          "media"
-                                          "jpg"))
+             (when (buffer-live-p buf)
+               (kill-buffer buf))
              (chirp-media--link-card-finish url card))))))))
 
 (defun chirp-media--queue-thumbnail-extraction (thumbnail-file command callback)
@@ -489,7 +550,9 @@ Use FALLBACK-EXT when URL has no recognizable extension."
        :name "chirp-prefetch"
        :buffer buffer
        :command (list chirp-media-prefetch-command
-                      "-L" "-f" "-sS" "--max-time" "30"
+                      "-L" "-f" "-sS"
+                      "-A" chirp-media--user-agent
+                      "--max-time" "30"
                       "-o" partial
                       url)
        :noquery t
@@ -497,7 +560,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
        (lambda (process _event)
          (when (memq (process-status process) '(exit signal))
            (let ((ok (and (zerop (process-exit-status process))
-                          (file-exists-p partial))))
+                          (chirp-media--valid-downloaded-file-p partial path))))
              (if ok (rename-file partial path t)
                (when (file-exists-p partial) (delete-file partial)))
              (when (buffer-live-p (process-buffer process))
@@ -511,7 +574,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
   (when (chirp-media--prefetch-enabled-p)
     (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
       (cond
-       ((file-exists-p path)
+       ((chirp-media--nonempty-file-p path)
         path)
        ((gethash path chirp-media--prefetch-pending)
         (chirp-media--add-pending-callback
@@ -527,10 +590,14 @@ Use FALLBACK-EXT when URL has no recognizable extension."
         path)))))
 
 (defun chirp-media--link-card-rerender-callback (buffer)
-  "Return a callback that rerenders BUFFER when link-card metadata arrives."
+  "Return a callback that prefetches card media and rerenders BUFFER."
   (when (buffer-live-p buffer)
-    (lambda (_card)
+    (lambda (card)
       (when (buffer-live-p buffer)
+        (when-let* ((image-url (and chirp-show-tweet-media
+                                    (plist-get card :image-url))))
+          (chirp-media-prefetch-file image-url "media" "jpg"
+                                     (chirp-media--prefetch-callback buffer)))
         (chirp-request-rerender buffer)))))
 
 (defun chirp-media--normalize-link-card-field (value)
@@ -579,6 +646,8 @@ Use FALLBACK-EXT when URL has no recognizable extension."
                           (chirp-media--extract-meta-content html "description")))
          (image-url (chirp-media--resolve-link-card-url
                      (or (chirp-media--extract-meta-content html "og:image")
+                         (chirp-media--extract-meta-content html "og:image:secure_url")
+                         (chirp-media--extract-meta-content html "og:image:url")
                          (chirp-media--extract-meta-content html "twitter:image")
                          (chirp-media--extract-meta-content html "twitter:image:src"))
                      url)))
@@ -591,7 +660,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
 (defun chirp-media-link-card (url)
   "Return the cached link-card for URL, or nil."
   (let ((card (gethash url chirp-media-link-card-cache)))
-    (unless (eq card chirp-media--link-card-fetch-failed)
+    (unless (chirp-media--link-card-failed-entry-p card)
       card)))
 
 (defun chirp-media--link-card-candidate-p (url)
@@ -615,10 +684,28 @@ Use FALLBACK-EXT when URL has no recognizable extension."
         (push url urls)))))
 
 (defun chirp-media-link-cards-for-tweet (tweet)
-  "Return cached link-card previews for TWEET."
-  (delq nil
-        (mapcar #'chirp-media-link-card
-                (chirp-media-link-card-urls tweet))))
+  "Return native and cached link-card previews for TWEET."
+  (let ((limit (max 0 chirp-link-card-max-per-tweet))
+        (native (plist-get tweet :link-card))
+        cards
+        seen)
+    (when (and (> limit 0) native)
+      (let* ((url (plist-get native :url))
+             (cached (and url (chirp-media-link-card url)))
+             (merged (if (and cached (not (plist-get native :image-url))
+                              (plist-get cached :image-url))
+                         (plist-put (copy-sequence native)
+                                    :image-url (plist-get cached :image-url))
+                       native)))
+        (push merged cards)
+        (when url (push url seen))))
+    (dolist (url (chirp-media-link-card-urls tweet))
+      (when (and (< (length cards) limit)
+                 (not (member url seen)))
+        (when-let* ((card (chirp-media-link-card url)))
+          (push card cards)
+          (push url seen))))
+    (nreverse cards)))
 
 (defun chirp-media-prefetch-link-card (url buffer)
   "Prefetch external link-card metadata for URL and rerender BUFFER when ready."
@@ -626,9 +713,9 @@ Use FALLBACK-EXT when URL has no recognizable extension."
              (chirp-media--link-card-candidate-p url))
     (let ((cached (gethash url chirp-media-link-card-cache)))
       (cond
-       ((eq cached chirp-media--link-card-fetch-failed)
+       ((chirp-media--link-card-failed-active-p cached)
         nil)
-       ((consp cached)
+       ((and (consp cached) (not (chirp-media--link-card-failed-entry-p cached)))
         (when-let* ((image-url (plist-get cached :image-url)))
           (when chirp-show-tweet-media
             (chirp-media-prefetch-file image-url "media" "jpg"
@@ -775,8 +862,15 @@ When FALLBACK is non-nil, call it if remote extraction fails."
       (chirp-media-prefetch-media media buffer))
     (dolist (media (chirp-tweet-article-images tweet))
       (chirp-media-prefetch-media media buffer)))
-  (dolist (url (chirp-media-link-card-urls tweet))
-    (chirp-media-prefetch-link-card url buffer))
+  (let* ((native-card (plist-get tweet :link-card))
+         (native-url (plist-get native-card :url))
+         (native-image (plist-get native-card :image-url)))
+    (when (and chirp-show-tweet-media native-image)
+      (chirp-media-prefetch-file native-image "media" "jpg"
+                                 (chirp-media--prefetch-callback buffer)))
+    (dolist (url (chirp-media-link-card-urls tweet))
+      (unless (and native-image (equal url native-url))
+        (chirp-media-prefetch-link-card url buffer))))
   (when-let* ((quoted (plist-get tweet :quoted-tweet)))
     (chirp-media-prefetch-tweet quoted buffer)))
 
@@ -830,12 +924,23 @@ every thumbnail in a row shares the same height."
           target-h)))
 
 (defun chirp-media--mime-type (file)
-  "Return a MIME type for FILE."
-  (pcase (downcase (or (file-name-extension file) ""))
-    ((or "jpg" "jpeg") "image/jpeg")
-    ("gif" "image/gif")
-    ("webp" "image/webp")
-    (_ "image/png")))
+  "Return a MIME type for FILE, preferring file header inspection."
+  (pcase (and (stringp file)
+              (file-readable-p file)
+              (fboundp 'image-type-from-file-header)
+              (ignore-errors (image-type-from-file-header file)))
+    ('jpeg "image/jpeg")
+    ('png "image/png")
+    ('gif "image/gif")
+    ('webp "image/webp")
+    ('svg "image/svg+xml")
+    (_
+     (pcase (downcase (or (file-name-extension file) ""))
+       ((or "jpg" "jpeg") "image/jpeg")
+       ("gif" "image/gif")
+       ("webp" "image/webp")
+       ("svg" "image/svg+xml")
+       (_ "image/png")))))
 
 (defun chirp-media--circular-avatar-image (file size)
   "Return FILE rendered as a circular avatar of SIZE pixels."

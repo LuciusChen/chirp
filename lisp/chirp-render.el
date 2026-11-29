@@ -141,6 +141,17 @@ Set this to nil or an empty string to disable tweet separators."
   "Face used for secondary profile relationship labels."
   :group 'chirp)
 
+(defface chirp-action-metric-face
+  '((((class color) (background light))
+     :foreground "#374151"
+     :underline (:color "#cbd5e1" :style line))
+    (((class color) (background dark))
+     :foreground "#c9d1d9"
+     :underline (:color "#484f58" :style line))
+    (t :inherit button))
+  "Face used for inactive clickable tweet action and profile count buttons."
+  :group 'chirp)
+
 (defface chirp-active-metric-face
   '((t :inherit (bold success)))
   "Face used for active tweet state metrics."
@@ -182,14 +193,20 @@ Set this to nil or an empty string to disable tweet separators."
 (defun chirp-render--metric-face (label active)
   "Return the face used for metric LABEL.
 
-When ACTIVE is non-nil, prefer the action-specific face for LABEL."
-  (if active
-      (pcase label
-        ('like 'chirp-liked-metric-face)
-        ('retweet 'chirp-retweeted-metric-face)
-        ('bookmark 'chirp-bookmarked-metric-face)
-        (_ 'chirp-active-metric-face))
-    'chirp-meta-face))
+When ACTIVE is non-nil, prefer the action-specific face for LABEL.
+Read-only metrics such as `view' use `chirp-meta-face', whereas
+interactive action buttons use `chirp-action-metric-face'."
+  (cond
+   (active
+    (pcase label
+      ('like 'chirp-liked-metric-face)
+      ('retweet 'chirp-retweeted-metric-face)
+      ('bookmark 'chirp-bookmarked-metric-face)
+      (_ 'chirp-active-metric-face)))
+   ((eq label 'view)
+    'chirp-meta-face)
+   (t
+    'chirp-action-metric-face)))
 
 (defun chirp-render-mark-entry (start end entry)
   "Mark the region from START to END as ENTRY."
@@ -235,6 +252,7 @@ When ACTIVE is non-nil, prefer the action-specific face for LABEL."
      start end
      `(chirp-profile-list-kind ,kind
                                chirp-profile-list-handle ,handle
+                               mouse-face highlight
                                pointer hand
                                help-echo
                                ,(pcase kind
@@ -1118,6 +1136,9 @@ and REPLY-PARENT supplies the preceding parent tweet when available."
     (when created-at
       (insert "  ")
       (insert (chirp-render-timestamp created-at)))
+    (when-let* ((view-count (plist-get tweet :view-count)))
+      (insert (propertize (if created-at " · " "  ") 'face 'chirp-meta-face))
+      (chirp-render--insert-metric 'view view-count))
     (insert "\n")
     (when (and show-reply-context
                (plist-get tweet :reply-to-handle))
@@ -1165,8 +1186,6 @@ and REPLY-PARENT supplies the preceding parent tweet when available."
     (push (cons 'bookmark
                 (chirp-render--insert-state-metric 'bookmark tweet :bookmarked-p :bookmark-count))
           action-regions)
-    (insert "   ")
-    (chirp-render--insert-metric 'view (plist-get tweet :view-count))
     (insert "\n")
     (insert "\n")
     (chirp-render-mark-entry start (point) tweet)
@@ -1275,28 +1294,30 @@ expanded."
                  (plist-get user :viewer-followed-by-p))
         (insert (propertize "  Mutuals" 'face 'chirp-profile-action-secondary-face)))
       (insert "\n"))
-    (insert (propertize (format "Posts %s" (chirp-format-count (plist-get user :posts)))
-                        'face 'chirp-meta-face))
-    (insert (propertize "   " 'face 'chirp-meta-face))
     (let ((following-start (point)))
       (insert (propertize
                (format "Following %s" (chirp-format-count (plist-get user :following)))
-               'face 'chirp-meta-face))
+               'face 'chirp-action-metric-face))
       (chirp-render--mark-profile-list-region
        following-start (point) 'following (plist-get user :handle)))
-    (insert (propertize "   " 'face 'chirp-meta-face))
+    (insert "   ")
     (let ((followers-start (point)))
       (insert (propertize
                (format "Followers %s" (chirp-format-count (plist-get user :followers)))
-               'face 'chirp-meta-face))
+               'face 'chirp-action-metric-face))
       (chirp-render--mark-profile-list-region
        followers-start (point) 'followers (plist-get user :handle)))
     (insert "\n")
+    (insert (propertize (format "Posts %s" (chirp-format-count (plist-get user :posts)))
+                        'face 'chirp-meta-face))
     (when-let* ((joined (plist-get user :joined)))
-      (insert (propertize (format "Joined %s" (condition-case nil
-                                              (format-time-string "%b %Y" (date-to-time joined))
-                                            (error joined))) 'face 'chirp-meta-face))
-      (insert "\n"))
+      (insert (propertize
+               (format " · Joined %s"
+                       (condition-case nil
+                           (format-time-string "%b %Y" (date-to-time joined))
+                         (error joined)))
+               'face 'chirp-meta-face)))
+    (insert "\n")
     (when-let* ((url (plist-get user :profile-url)))
       (let ((start (point)))
         (insert (propertize url 'face 'link))

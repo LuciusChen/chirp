@@ -1527,6 +1527,87 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                 (chirp-normalize-media-list (mapcar #'cdr entities)))))
       (json-parse-error nil))))
 
+(defun chirp--card-binding-map (card)
+  "Return an alist mapping binding keys to value objects for CARD."
+  (let* ((legacy (or (chirp-get card "legacy") card))
+         (bindings (chirp-get legacy "binding_values")))
+    (cl-loop for binding in (if (vectorp bindings)
+                                (append bindings nil)
+                              bindings)
+             for key = (chirp-get binding "key")
+             for value = (chirp-get binding "value")
+             when (and (stringp key) (chirp-object-p value))
+             collect (cons key value))))
+
+(defun chirp--external-link-url-p (url)
+  "Return non-nil when URL points to an external web page."
+  (and (stringp url)
+       (string-match-p "\\`https?://" url)
+       (not (string-match-p
+             "\\`https?://\\(?:x\\.com\\|twitter\\.com\\|t\\.co\\|pbs\\.twimg\\.com\\|video\\.twimg\\.com\\)/"
+             (downcase url)))))
+
+(defun chirp--expand-card-url (raw-url legacy urls)
+  "Resolve card RAW-URL using LEGACY URL entities and filtered URLS."
+  (let* ((entities (chirp-get-in legacy '("entities" "urls")))
+         (matched
+          (and (stringp raw-url)
+               (cl-loop for entry in (if (vectorp entities)
+                                         (append entities nil)
+                                       entities)
+                        when (equal (chirp-get entry "url") raw-url)
+                        return (chirp-first-nonblank
+                                (chirp-get entry "expanded_url" "unwound_url"))))))
+    (cond
+     ((chirp--external-link-url-p matched) matched)
+     ((chirp--external-link-url-p raw-url) raw-url)
+     (t (seq-find #'chirp--external-link-url-p urls)))))
+
+(defun chirp--normalize-link-card (object legacy urls)
+  "Extract an external link card plist from OBJECT's native X card, or nil.
+
+LEGACY supplies URL entity expansions and URLS lists filtered tweet URLs."
+  (when-let* ((card (chirp-get object "card"))
+              (card-legacy (or (chirp-get card "legacy") card))
+              (name (downcase (or (chirp-get card-legacy "name") "")))
+              ((not (string-match-p
+                     "\\`\\(?:poll\\|broadcast\\|audiospace\\|live_event\\|moment\\)"
+                     name)))
+              (bindings (chirp--card-binding-map card)))
+    (cl-flet ((str (key)
+                (chirp-first-nonblank
+                 (chirp-get (cdr (assoc key bindings)) "string_value")))
+              (img (key)
+                (let ((value (chirp-first-nonblank
+                              (chirp-get-in (cdr (assoc key bindings))
+                                            '("image_value" "url")))))
+                  (and (stringp value)
+                       (string-match-p "\\`https?://" value)
+                       value))))
+      (let* ((title (when-let* ((raw (str "title"))) (chirp-clean-text raw)))
+             (description (when-let* ((raw (str "description"))) (chirp-clean-text raw)))
+             (image-url (cl-some #'img
+                                 '("summary_photo_image_large"
+                                   "photo_image_full_size_large"
+                                   "summary_photo_image"
+                                   "photo_image_full_size"
+                                   "summary_photo_image_original"
+                                   "thumbnail_image_large"
+                                   "thumbnail_image"
+                                   "thumbnail_image_original"
+                                   "player_image_large"
+                                   "player_image")))
+             (url (chirp--expand-card-url
+                   (or (str "card_url")
+                       (chirp-first-nonblank (chirp-get card-legacy "url")
+                                             (chirp-get card "rest_id")))
+                   legacy urls)))
+        (when (and url (or image-url title description))
+          (list :url url
+                :title title
+                :description description
+                :image-url image-url))))))
+
 (defun chirp-normalize-media-item (object)
   "Normalize media OBJECT into a plist."
   (let ((type (chirp-first-nonblank (chirp-get object "type")))
@@ -1809,6 +1890,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                            (chirp-strip-short-urls text)
                          text))
          (urls (chirp--filter-display-urls all-urls url-context))
+         (link-card (chirp--normalize-link-card object legacy urls))
          (article-result
           (chirp-get-in object '("article" "article_results" "result")))
          (article-title (when-let* ((title (chirp-first-nonblank
@@ -1873,6 +1955,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                          (chirp-get legacy "created_at"))
             :url url
             :urls urls
+            :link-card link-card
             :conversation-id (chirp-first-nonblank
                               (chirp-get object "conversationId" "conversation_id")
                               (chirp-get legacy "conversation_id_str"))
