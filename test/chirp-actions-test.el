@@ -843,6 +843,28 @@ Return a list of (compose source foreign)."
         (should (equal (plist-get backend :program) "/usr/bin/osascript"))
         (should (equal (plist-get backend :extension) ".png"))))))
 
+(ert-deftest chirp-compose-does-not-send-old-draft-as-another-session ()
+  (save-window-excursion
+    (let ((token "first") (csrf "original") draft sent)
+      (cl-letf (((symbol-function 'chirp-x-credentials)
+                 (lambda () (list :auth-token token :ct0 csrf)))
+                ((symbol-function 'chirp-backend-compose)
+                 (lambda (&rest _) (setq sent t))))
+        (unwind-protect
+            (progn
+              (chirp-compose-post)
+              (setq draft (current-buffer))
+              (insert "Private draft")
+              (setq token "second")
+              (should-error (chirp-compose-send) :type 'user-error)
+              (should-not sent)
+              (should-not buffer-read-only)
+              (should (equal (chirp-compose--body-text) "Private draft"))
+              (setq token "first" csrf "renewed")
+              (chirp-compose-send)
+              (should sent))
+          (when (buffer-live-p draft) (kill-buffer draft)))))))
+
 (provide 'chirp-actions-test)
 
 ;;; chirp-actions-test.el ends here

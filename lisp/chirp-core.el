@@ -13,7 +13,6 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'browse-url)
-(require 'warnings)
 
 (declare-function chirp-backend-envelope-next-cursor "chirp-backend" (envelope))
 (declare-function chirp-backend-tweet "chirp-backend" (tweet-id callback &optional errback))
@@ -214,9 +213,6 @@ commands still work, and displays alt text when X provides it."
 
 (defvar chirp-quoted-tweet-cache (make-hash-table :test #'equal)
   "Map quoted tweet ids to enriched Chirp tweet plists.")
-
-(defvar chirp-quoted-tweet-pending (make-hash-table :test #'equal)
-  "Map quoted tweet ids to pending enrichment callbacks.")
 
 (defconst chirp--quoted-tweet-fetch-failed (make-symbol "chirp-quoted-tweet-fetch-failed")
   "Sentinel value used when quoted tweet enrichment fails.")
@@ -502,15 +498,16 @@ Optional PREFETCH loads media for each new item in BUFFER."
               (with-current-buffer buf
                 (setq-local chirp--rerender-timer nil)
                 (when chirp--rerender-function
-                  (let ((window-state (chirp-capture-window-state buf)))
+                  (let ((states (mapcar #'chirp-capture-window-state
+                                        (get-buffer-window-list buf nil t))))
                     (funcall chirp--rerender-function)
-                    (chirp-restore-window-state window-state))))))
+                    (mapc #'chirp-restore-window-state states))))))
           target))))))
 
 (defun chirp--text-property-at-point (property)
-  "Return PROPERTY at point or immediately before point."
+  "Return PROPERTY at point or before it within the line or at buffer end."
   (or (get-text-property (point) property)
-      (and (> (point) (point-min))
+      (and (> (point) (point-min)) (or (eobp) (not (bolp)))
            (get-text-property (1- (point)) property))))
 
 (defun chirp-author-handle-at-point ()
@@ -624,9 +621,10 @@ Optional PREFETCH loads media for each new item in BUFFER."
              (selected-window))
         (get-buffer-window target t))))
 
-(defun chirp-capture-window-state (&optional buffer)
-  "Return the current window state for BUFFER, or nil when not visible."
-  (when-let* ((window (chirp-buffer-window buffer)))
+(defun chirp-capture-window-state (&optional buffer-or-window)
+  "Capture the state of BUFFER-OR-WINDOW, defaulting to the current buffer."
+  (when-let* ((window (if (windowp buffer-or-window) buffer-or-window
+                        (chirp-buffer-window buffer-or-window))))
     (with-current-buffer (window-buffer window)
       (list :window window
             :point-anchor (save-excursion
@@ -700,12 +698,8 @@ Optional PREFETCH loads media for each new item in BUFFER."
 
 (defun chirp-entry-at-point ()
   "Return the Chirp entry stored at point, or nil."
-  (or (get-text-property (point) 'chirp-subentry-item)
-      (and (> (point) (point-min))
-           (get-text-property (1- (point)) 'chirp-subentry-item))
-      (get-text-property (point) 'chirp-entry-item)
-      (and (> (point) (point-min))
-           (get-text-property (1- (point)) 'chirp-entry-item))))
+  (or (chirp--text-property-at-point 'chirp-subentry-item)
+      (chirp--text-property-at-point 'chirp-entry-item)))
 
 (defun chirp-entry-id-at-point ()
   "Return the current Chirp entry id, or nil."
@@ -806,7 +800,7 @@ Optional PREFETCH loads media for each new item in BUFFER."
      ((eq (plist-get entry :kind) 'activity)
       (if-let* ((id (plist-get entry :tweet-id)))
           (chirp-thread-open id)
-        (message "This activity has no linked post")))
+        (message "This notification has no linked post")))
      ((eq (plist-get entry :kind) 'user)
       (chirp-profile-open (plist-get entry :handle)))
      (t
@@ -831,7 +825,8 @@ Optional PREFETCH loads media for each new item in BUFFER."
   (interactive)
   (let* ((entry (chirp-entry-at-point))
          (handle (or (plist-get entry :author-handle)
-                     (plist-get entry :handle))))
+                     (plist-get entry :handle)
+                     (chirp-author-handle-at-point))))
     (if handle
         (chirp-profile-open handle)
       (user-error "No profile available at point"))))
@@ -1159,21 +1154,6 @@ When MAX-COUNT is non-nil, return at most that many images."
   "Return non-nil when quoted TWEET already carries full fetched detail."
   (plist-get tweet :chirp-enriched-p))
 
-(defun chirp--dispatch-quoted-tweet-callbacks (tweet-id payload)
-  "Run pending callbacks for TWEET-ID with PAYLOAD."
-  (let ((callbacks (prog1 (gethash tweet-id chirp-quoted-tweet-pending)
-                      (remhash tweet-id chirp-quoted-tweet-pending))))
-    (dolist (callback callbacks)
-      (when callback
-        (condition-case err
-            (funcall callback payload)
-          (error
-           (display-warning
-            'chirp-core
-            (format "Quoted-tweet callback failed for %s: %s"
-                    tweet-id (error-message-string err))
-            :warning)))))))
-
 (defun chirp--request-quoted-tweet (tweet-id callback)
   "Fetch quoted tweet TWEET-ID and run CALLBACK with the result."
   (let ((cached (gethash tweet-id chirp-quoted-tweet-cache)))
@@ -1182,20 +1162,16 @@ When MAX-COUNT is non-nil, return at most that many images."
       nil)
      (cached
       (funcall callback cached))
-     ((gethash tweet-id chirp-quoted-tweet-pending)
-      (puthash tweet-id
-               (cons callback (gethash tweet-id chirp-quoted-tweet-pending))
-               chirp-quoted-tweet-pending))
      (t
-      (puthash tweet-id (list callback) chirp-quoted-tweet-pending)
       (chirp-backend-tweet
        tweet-id
        (lambda (tweet _envelope)
+         (setq tweet (plist-put tweet :chirp-enriched-p t))
          (chirp-cache-put tweet-id tweet chirp-quoted-tweet-cache)
-         (chirp--dispatch-quoted-tweet-callbacks tweet-id tweet))
+         (funcall callback tweet))
        (lambda (_message)
-         (chirp-cache-put tweet-id chirp--quoted-tweet-fetch-failed chirp-quoted-tweet-cache)
-         (chirp--dispatch-quoted-tweet-callbacks tweet-id nil)))))))
+         (chirp-cache-put tweet-id chirp--quoted-tweet-fetch-failed
+                          chirp-quoted-tweet-cache)))))))
 
 (defun chirp-enrich-quoted-tweets (tweets buffer)
   "Asynchronously enrich quoted tweets inside TWEETS and rerender BUFFER."
@@ -1206,9 +1182,7 @@ When MAX-COUNT is non-nil, return at most that many images."
       (chirp--request-quoted-tweet
        quoted-id
        (lambda (full-quoted)
-         (when (and full-quoted
-                    (buffer-live-p buffer))
-           (plist-put full-quoted :chirp-enriched-p t)
+         (when (buffer-live-p buffer)
            (plist-put tweet :quoted-tweet full-quoted)
            (chirp-media-prefetch-tweet full-quoted buffer)
            (chirp-request-rerender buffer)))))))

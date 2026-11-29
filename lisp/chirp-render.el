@@ -157,6 +157,11 @@ Set this to nil or an empty string to disable tweet separators."
   "Face used for active tweet state metrics."
   :group 'chirp)
 
+(defface chirp-tweet-action-face
+  '((t :inherit chirp-action-metric-face :underline nil))
+  "Face used for inactive action buttons below a tweet."
+  :group 'chirp)
+
 (defface chirp-liked-metric-face
   '((((class color) (background light))
      :inherit bold
@@ -195,7 +200,7 @@ Set this to nil or an empty string to disable tweet separators."
 
 When ACTIVE is non-nil, prefer the action-specific face for LABEL.
 Read-only metrics such as `view' use `chirp-meta-face', whereas
-interactive action buttons use `chirp-action-metric-face'."
+interactive action buttons use `chirp-tweet-action-face'."
   (cond
    (active
     (pcase label
@@ -206,7 +211,7 @@ interactive action buttons use `chirp-action-metric-face'."
    ((eq label 'view)
     'chirp-meta-face)
    (t
-    'chirp-action-metric-face)))
+    'chirp-tweet-action-face)))
 
 (defun chirp-render-mark-entry (start end entry)
   "Mark the region from START to END as ENTRY."
@@ -643,9 +648,14 @@ Precede each line with PREFIX using PREFIX-FACE when provided."
                       (list :type "photo"
                             :url image-url)))))
     (when thumb
-      (chirp-render--insert-prefix prefix prefix-face)
-      (insert-image thumb "[link preview]")
-      (insert "\n"))
+      (let ((cell (chirp-render--thumbnail-cell
+                   thumb (chirp-render--thumbnail-row-metrics prefix prefix-face)))
+            (width (chirp-render--media-grid-max-width prefix)))
+        (when (and width (> (plist-get cell :width) width))
+          (chirp-render--clip-media-cell cell width))
+        (dolist (row (plist-get cell :rows))
+          (chirp-render--insert-prefix prefix prefix-face)
+          (insert row (propertize "\n" 'line-height t)))))
     (when (and title
                (not (string-empty-p title)))
       (chirp-render--insert-face-text
@@ -764,18 +774,22 @@ Precede the line with PREFIX using PREFIX-FACE when provided."
                   (equal conversation (plist-get candidate :conversation-id))))))
      chain)))
 
-(defun chirp-render--insert-avatar (url &optional handle)
-  "Insert an avatar for URL when possible.
+(defun chirp-render--insert-avatar (url size)
+  "Insert the cached avatar for URL or reserve SIZE pixels until it loads."
+  (if-let* ((image (chirp-media-avatar-image url)))
+      (insert-image image " ")
+    (insert (propertize " " 'display `(space :width (,size))))))
 
-Associate the avatar with HANDLE when provided."
-  (when chirp-show-avatars
-    (let ((start (point)))
-      (if-let* ((image (chirp-media-avatar-image url)))
-          (progn
-            (insert-image image " ")
-            (insert " "))
-        (insert "  "))
-      (chirp-render--mark-author-region start (point) handle))))
+(defun chirp-render-insert-author (name handle avatar-url)
+  "Insert an author header with NAME, HANDLE and AVATAR-URL."
+  (let ((start (point)))
+    (when (and chirp-show-avatars (display-images-p))
+      (chirp-render--insert-avatar avatar-url chirp-avatar-size)
+      (insert " "))
+    (insert (propertize (or name handle "Unknown") 'face 'chirp-author-face))
+    (when handle
+      (insert " " (propertize (concat "@" handle) 'face 'chirp-handle-face)))
+    (chirp-render--mark-author-region start (point) handle)))
 
 (defun chirp-render--rendered-thumbnail-row-metrics
     (text minimum-height window)
@@ -830,12 +844,11 @@ ascent percentage, or nil when final-layout measurement is unavailable."
          text minimum-height window)
         (cons minimum-height nil))))
 
-(defun chirp-render--thumbnail-slices (image row-metrics)
-  "Return (SLICES . WIDTH) for IMAGE using ROW-METRICS.
+(defun chirp-render--thumbnail-cell (image row-metrics)
+  "Return a cell of sliced rows for IMAGE using ROW-METRICS.
 
-SLICES use one-to-one integer pixel coordinates.  WIDTH is the resulting image
-width in pixels.  IMAGE is copied and never mutated.  Geometry errors are not
-caught or converted to fallback values."
+The cell records its rendered pixel width and matching padding.  Its slices
+use one-to-one integer pixel coordinates on a copy of IMAGE."
   (pcase-let* ((`(,display-width . ,display-height) (image-size image t))
                (display-width (max 1 (ceiling display-width)))
                (display-height (max 1 (ceiling display-height)))
@@ -853,7 +866,10 @@ caught or converted to fallback values."
     (when (cdr row-metrics)
       (setq properties (plist-put properties :ascent (cdr row-metrics))))
     (let ((prepared (cons 'image properties)))
-      (cons
+      (list
+       :width target-width
+       :padding (propertize " " 'display `(space :width (,target-width)))
+       :rows
        (cl-loop for row below row-count
                 collect
                 (propertize
@@ -861,8 +877,7 @@ caught or converted to fallback values."
                  'display `((slice 0 ,(* row row-height) 1.0 ,row-height)
                             ,prepared)
                  'line-height t
-                 'rear-nonsticky '(display)))
-       target-width))))
+                 'rear-nonsticky '(display)))))))
 
 (defun chirp-render--media-placeholder-text (media &optional compactp)
   "Return a text placeholder for MEDIA.
@@ -896,14 +911,8 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
   "Return sliced grid data for MEDIA at INDEX using ROW-METRICS."
   (if-let* ((image (or (chirp-media-thumbnail-image media)
                        (chirp-media-thumbnail-placeholder-image media))))
-      (pcase-let ((`(,rows . ,width)
-                   (chirp-render--thumbnail-slices image row-metrics)))
-        (list :media media
-              :index index
-              :width width
-              :rows rows
-              :padding (propertize
-                        " " 'display `(space :width (,width)))))
+      (append (list :media media :index index)
+              (chirp-render--thumbnail-cell image row-metrics))
     (let ((placeholder (chirp-render--media-placeholder-text media t)))
       (list :media media
             :index index
@@ -914,20 +923,42 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
             :padding (make-string (max 1 (string-width placeholder)) ?\s)))))
 
 (defun chirp-render--media-grid-max-width (&optional prefix)
-  "Return available pixel width for one media-grid band with PREFIX, or nil."
-  (when-let* ((window (or (get-buffer-window (current-buffer) t)
-                          (selected-window)))
-              ((display-graphic-p (window-frame window)))
-              (body-width (window-body-width window t))
-              ((> body-width 0)))
-    (let* ((char-width (max 1 (or (ignore-errors
-                                    (window-font-width window 'default))
-                                  (frame-char-width (window-frame window)))))
-           (prefix-width (* (string-width (or prefix "")) char-width)))
-      (max 1 (- body-width prefix-width char-width)))))
+  "Return the pixel width a band with PREFIX can use in every visible window."
+  (cl-loop for window in (or (get-buffer-window-list (current-buffer) nil 'visible)
+                             (list (selected-window)))
+           for frame = (window-frame window)
+           when (display-graphic-p frame)
+           minimize (let ((column (max 1 (or (ignore-errors
+                                               (window-font-width window 'default))
+                                             (frame-char-width frame)))))
+                      (max 1 (- (window-body-width window t)
+                                (* column (1+ (string-width (or prefix "")))))))))
 
 (defconst chirp-render--media-grid-gap 6
   "Horizontal pixel gap between adjacent media thumbnails in one row.")
+
+(defun chirp-render--resize-avatar-strip (window)
+  "Refit avatar strips displayed in WINDOW after a resize."
+  (chirp-request-rerender (window-buffer window)))
+
+(defun chirp-render-insert-avatar-strip (actors &optional prefix)
+  "Insert one row of ACTORS' avatars in order, indented with PREFIX."
+  (when-let* ((actors) (chirp-show-avatars) ((display-images-p))
+              (width (chirp-render--media-grid-max-width prefix)))
+    (add-hook 'window-size-change-functions #'chirp-render--resize-avatar-strip nil t)
+    (let* ((size (max 1 chirp-avatar-size))
+           (gap chirp-render--media-grid-gap)
+           (capacity (/ (+ width gap) (+ size gap)))
+           (space (propertize " " 'display `(space :width (,gap)))))
+      (when (> capacity 0)
+        (chirp-render--insert-prefix prefix)
+        (cl-loop for actor in actors repeat capacity
+                 for first = t then nil
+                 unless first do (insert space)
+                 do (let ((start (point)))
+                      (chirp-render--insert-avatar (plist-get actor :avatar-url) size)
+                      (chirp-render--mark-author-region start (point) (plist-get actor :handle))))
+        (insert "\n")))))
 
 (defconst chirp-render--media-overflow-card-width 48
   "Pixel width of the `+N' overflow badge card at the end of a single-row strip.")
@@ -987,14 +1018,8 @@ ROW-COUNT and ROW-METRICS align the badge card height with the visible strip."
                  chirp-render--media-overflow-card-width
                  target-height)))
     (if badge
-        (pcase-let ((`(,rows . ,width)
-                     (chirp-render--thumbnail-slices badge row-metrics)))
-          (list :media media
-                :index index
-                :width width
-                :rows rows
-                :padding (propertize " " 'display `(space :width (,width)))
-                :overflow-count hidden-count))
+        (append (list :media media :index index :overflow-count hidden-count)
+                (chirp-render--thumbnail-cell badge row-metrics))
       (let ((label (format "+%d" hidden-count)))
         (list :media media
               :index index
@@ -1098,10 +1123,11 @@ Precede each row with PREFIX using PREFIX-FACE when provided."
   "Insert TWEET at point, optionally prefixed for thread rendering.
 
 Use PREFIX and PREFIX-FACE for indentation.  When SHOW-REPLY-CONTEXT is
-non-nil, show the reply target.  ARTICLE-MODE controls full article rendering,
-and REPLY-PARENT supplies the preceding parent tweet when available."
+non-nil, show the reply target.  A string supplies context when no target
+handle is available.  ARTICLE-MODE controls full article rendering, and
+REPLY-PARENT supplies the preceding parent tweet when available."
   (let* ((start (point))
-         (author (or (plist-get tweet :author-name) "Unknown"))
+         (author (plist-get tweet :author-name))
          (handle (plist-get tweet :author-handle))
          (retweeted-by (plist-get tweet :retweeted-by))
          (created-at (plist-get tweet :created-at))
@@ -1126,13 +1152,7 @@ and REPLY-PARENT supplies the preceding parent tweet when available."
       (chirp-render--insert-mention-handle retweeted-by)
       (insert "\n"))
     (chirp-render--insert-prefix prefix prefix-face)
-    (chirp-render--insert-avatar (plist-get tweet :author-avatar-url) handle)
-    (let ((author-start (point)))
-      (insert (propertize author 'face 'chirp-author-face))
-      (when handle
-        (insert " ")
-        (insert (propertize (format "@%s" handle) 'face 'chirp-handle-face)))
-      (chirp-render--mark-author-region author-start (point) handle))
+    (chirp-render-insert-author author handle (plist-get tweet :author-avatar-url))
     (when created-at
       (insert "  ")
       (insert (chirp-render-timestamp created-at)))
@@ -1140,13 +1160,16 @@ and REPLY-PARENT supplies the preceding parent tweet when available."
       (insert (propertize (if created-at " · " "  ") 'face 'chirp-meta-face))
       (chirp-render--insert-metric 'view view-count))
     (insert "\n")
-    (when (and show-reply-context
-               (plist-get tweet :reply-to-handle))
-      (chirp-render--insert-prefix prefix prefix-face)
-      (insert (propertize "replying to "
-                          'face 'chirp-thread-reply-context-face))
-      (chirp-render--insert-mention-handle (plist-get tweet :reply-to-handle))
-      (insert "\n"))
+    (when show-reply-context
+      (if-let* ((target (plist-get tweet :reply-to-handle)))
+          (progn
+            (chirp-render--insert-prefix prefix prefix-face)
+            (insert (propertize "replying to " 'face 'chirp-thread-reply-context-face))
+            (chirp-render--insert-mention-handle target)
+            (insert "\n"))
+        (when (stringp show-reply-context)
+          (chirp-render--insert-face-text show-reply-context 'chirp-thread-reply-context-face
+                                          prefix prefix-face))))
     (when-let* ((text (plist-get tweet :text)))
       (unless (string-empty-p text)
         (chirp-render--insert-filled-text text prefix prefix-face)))
@@ -1195,9 +1218,16 @@ and REPLY-PARENT supplies the preceding parent tweet when available."
          region-start region-end action)))
     (put-text-property meta-start (point) 'rear-nonsticky t)))
 
-(defun chirp-render-insert-tweet (tweet)
-  "Insert TWEET at point."
-  (chirp-render--insert-tweet tweet))
+(defun chirp-render-prepare-tweets (tweets buffer)
+  "Load media and quoted post details for TWEETS displayed in BUFFER."
+  (chirp-media-prefetch-tweets tweets buffer)
+  (chirp-enrich-quoted-tweets tweets buffer))
+
+(defun chirp-render-insert-tweet (tweet &optional notification-context prefix)
+  "Insert TWEET at point.
+Show the reply target or NOTIFICATION-CONTEXT below the author when supplied.
+Indent the card with PREFIX."
+  (chirp-render--insert-tweet tweet prefix nil notification-context))
 
 (defun chirp-render--tweet-separator-line ()
   "Return the tweet separator line, or nil when disabled."
@@ -1209,14 +1239,14 @@ and REPLY-PARENT supplies the preceding parent tweet when available."
 (defun chirp-render-insert-tweet-separator ()
   "Insert the configured separator between tweet list entries."
   (when-let* ((line (chirp-render--tweet-separator-line)))
-    ;; Shrink the blank lines above and below the separator to 1/4 line height.
+    ;; Drop the trailing blank line from the previous tweet so the separator
+    ;; sits directly between entries without extra blank lines above or below.
     (when (and (> (point) (1+ (point-min)))
                (eq (char-before (point)) ?\n)
                (eq (char-before (1- (point))) ?\n))
-      (put-text-property (1- (point)) (point) 'display '((height 0.25))))
+      (delete-char -1))
     (insert (propertize line 'face 'chirp-tweet-separator-face))
-    (insert "\n")
-    (insert (propertize "\n" 'display '((height 0.25))))))
+    (insert "\n")))
 
 (defvar-local chirp-render--reply-chain nil
   "Adjacent reply chain at the end of the last rendered tweet list.")
@@ -1273,13 +1303,8 @@ expanded."
 (defun chirp-render-insert-user-summary (user)
   "Insert USER summary."
   (let ((start (point)))
-    (chirp-render--insert-avatar (plist-get user :avatar-url)
-                                 (plist-get user :handle))
-    (let ((author-start (point)))
-      (insert (propertize (or (plist-get user :name) "Unknown") 'face 'chirp-author-face))
-      (when-let* ((handle (plist-get user :handle)))
-        (insert " " (propertize (format "@%s" handle) 'face 'chirp-handle-face))
-        (chirp-render--mark-author-region author-start (point) handle)))
+    (chirp-render-insert-author (plist-get user :name) (plist-get user :handle)
+                                (plist-get user :avatar-url))
     (insert "\n")
     (when-let* ((bio (plist-get user :bio)))
       (unless (string-empty-p bio)

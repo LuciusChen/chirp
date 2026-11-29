@@ -12,7 +12,6 @@
 (require 'cl-lib)
 (require 'chirp-core)
 (require 'chirp-backend)
-(require 'chirp-media)
 (require 'chirp-render)
 (require 'chirp-thread)
 (require 'chirp-x)
@@ -96,7 +95,7 @@
           (if state (cl-decf new-count) (push tweet merged))
           (puthash key 'current seen))))
     (list :tweets (nreverse merged)
-          :new-count (if current new-count 0))))
+          :new-count new-count)))
 
 (defun chirp-timeline--refresh-message (new-count)
   "Return a status message for NEW-COUNT refreshed tweets."
@@ -157,8 +156,7 @@ is the tail of TWEETS starting with the last previously rendered tweet."
     (chirp-clear-status buffer)
     (when display-p
       (chirp-display-buffer buffer))
-    (chirp-media-prefetch-tweets new-tweets buffer)
-    (chirp-enrich-quoted-tweets new-tweets buffer)))
+    (chirp-render-prepare-tweets new-tweets buffer)))
 
 (defun chirp-timeline--filter-tweets (kind tweets)
   "Apply persistent user mute rules to TWEETS for eligible timeline KIND."
@@ -170,13 +168,13 @@ is the tail of TWEETS starting with the last previously rendered tweet."
 (cl-defun chirp-timeline--handle-feed-success
     (buffer title refresh tweets
             &key kind limit anchor-id loading-more refreshing
-            previous-tweets previous-exhausted-p previous-next-cursor envelope background)
+            previous-tweets previous-next-cursor envelope background)
   "Handle a successful feed response for BUFFER with TITLE and REFRESH.
 
 TWEETS, KIND, LIMIT, and ANCHOR-ID describe the new view.  LOADING-MORE and
-REFRESHING select merge behavior.  PREVIOUS-TWEETS,
-PREVIOUS-EXHAUSTED-P, and PREVIOUS-NEXT-CURSOR describe the old view.  ENVELOPE
-contains pagination metadata.  BACKGROUND keeps the selected window."
+REFRESHING select merge behavior.  PREVIOUS-TWEETS and PREVIOUS-NEXT-CURSOR
+describe the old view.  ENVELOPE contains pagination metadata.  BACKGROUND
+keeps the selected window."
   (with-current-buffer buffer
     (setq-local chirp--request-token nil))
   (setq tweets (chirp-timeline--filter-tweets kind tweets))
@@ -227,10 +225,10 @@ contains pagination metadata.  BACKGROUND keeps the selected window."
              :kind kind
              :limit limit
              :anchor-id (chirp-timeline--refresh-anchor-id new-count anchor-id)
-             :exhausted-p previous-exhausted-p
+             :exhausted-p (null effective-next-cursor)
              :next-cursor effective-next-cursor)
           (with-current-buffer buffer
-            (setq-local chirp--timeline-exhausted-p previous-exhausted-p)
+            (setq-local chirp--timeline-exhausted-p (null effective-next-cursor))
             (setq-local chirp--timeline-next-cursor effective-next-cursor)))
         (chirp-clear-status buffer)
         (message "%s" (chirp-timeline--refresh-message new-count))))
@@ -278,9 +276,6 @@ requests a specific pagination page."
                           (let ((keys (make-hash-table :test #'equal)))
                             (dolist (tweet previous-tweets keys)
                               (puthash (chirp-tweet-key tweet) t keys)))))
-         (previous-exhausted-p (and refreshing
-                                    (with-current-buffer buffer
-                                      chirp--timeline-exhausted-p)))
          (previous-next-cursor (and (or loading-more refreshing)
                                     (with-current-buffer buffer
                                       chirp--timeline-next-cursor)))
@@ -331,7 +326,6 @@ requests a specific pagination page."
                     :refreshing refreshing
                     :previous-tweets previous-tweets
                     :background same-view
-                    :previous-exhausted-p previous-exhausted-p
                     :previous-next-cursor previous-next-cursor
                     :envelope (unless (member next visited) envelope))))))
            (failure (reason)

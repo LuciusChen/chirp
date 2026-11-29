@@ -137,8 +137,7 @@
                        (funcall success (list one two) nil)
                      (funcall success (list one)
                               '(("pagination" . (("nextCursor" . "page2"))))))))
-                ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore)
+                ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
                 ((symbol-function 'chirp-display-buffer) #'ignore))
         (chirp-timeline-open-bookmarks buffer)
         (chirp-next-entry)
@@ -219,8 +218,7 @@
                   ((symbol-function 'chirp-render-insert-tweet-list) #'ignore)
                   ((symbol-function 'chirp-render-insert-empty) #'ignore)
                   ((symbol-function 'chirp-display-buffer) #'ignore)
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (with-current-buffer buffer
             (chirp-view-mode)
             (chirp-set-status buffer "Refreshing timeline..."))
@@ -291,7 +289,6 @@
                :loading-more t
                :refreshing nil
                :previous-tweets (list (list :id "1") (list :id "2"))
-               :previous-exhausted-p nil
                :previous-next-cursor nil
                :envelope nil))
             (should-not render-called)
@@ -322,7 +319,6 @@
        :loading-more nil
        :refreshing t
        :previous-tweets (list (list :id "2") (list :id "1"))
-       :previous-exhausted-p t
        :previous-next-cursor nil
        :envelope nil))
     (should render-args)
@@ -332,6 +328,27 @@
     (should-not (plist-get (nthcdr 4 render-args) :anchor-id))
     (should (eq (plist-get (nthcdr 4 render-args) :exhausted-p) t))
     (should (equal last-message "1 new post."))))
+
+(ert-deftest chirp-timeline-refresh-of-empty-home-loads-older-posts ()
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((view (current-buffer)) requests success notice)
+        (cl-letf (((symbol-function 'chirp-backend-feed)
+                   (lambda (ok _following _err _count cursor)
+                     (push cursor requests)
+                     (setq success ok))))
+          (chirp-timeline--open 'home :buffer view)
+          (funcall success nil nil)
+          (chirp-refresh)
+          (cl-letf (((symbol-function 'message)
+                     (lambda (format &rest args) (setq notice (apply #'format format args)))))
+            (funcall success '((:kind tweet :id "12")) '((nextCursor . "older"))))
+          (chirp-load-more)
+          (should (equal requests '("older" nil nil)))
+          (should (equal notice "1 new post."))
+          (funcall success '((:kind tweet :id "11")) nil)
+          (should (equal (mapcar #'chirp-tweet-key (chirp-timeline--buffer-tweets view))
+                         '("12" "11"))))))))
 
 (ert-deftest chirp-timeline-refresh-reports-no-new-posts ()
   "Refreshing should say when nothing new was added and avoid a rerender."
@@ -361,7 +378,6 @@
                :loading-more nil
                :refreshing t
                :previous-tweets (list (list :id "2") (list :id "1"))
-               :previous-exhausted-p nil
                :previous-next-cursor nil
                :envelope nil))
             (should-not render-called)
@@ -390,7 +406,6 @@
        :loading-more nil
        :refreshing t
        :previous-tweets (list (list :id "2") (list :id "1"))
-       :previous-exhausted-p nil
        :previous-next-cursor nil
        :envelope nil))
     (should render-args)
@@ -430,7 +445,6 @@
                :loading-more nil
                :refreshing t
                :previous-tweets (list (list :id "2") (list :id "1"))
-               :previous-exhausted-p nil
                :previous-next-cursor "cursor-next"
                :envelope nil))
             (should-not render-called)
@@ -458,8 +472,7 @@
                  ((symbol-function 'chirp-display-buffer)
                    (lambda (target)
                      (setq displayed target)))
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-timeline--render
            buffer "For You" #'ignore (list (list :id "1"))
            :kind 'home
@@ -575,8 +588,7 @@
   "Timeline render should retain the next pagination cursor."
   (let ((buffer (generate-new-buffer " *chirp-next-cursor*")))
     (unwind-protect
-        (cl-letf (((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+        (cl-letf (((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-timeline--render
            buffer
            "For You"
@@ -608,8 +620,7 @@
                  ((symbol-function 'chirp-display-buffer)
                    (lambda (target)
                      (setq displayed target)))
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-timeline--render
            buffer "For You" #'ignore (list (list :id "1"))
            :kind 'home

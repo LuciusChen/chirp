@@ -14,7 +14,6 @@
 (require 'url-parse)
 (require 'chirp-core)
 (require 'chirp-backend)
-(require 'chirp-media)
 (require 'chirp-render)
 (require 'chirp-spam-rules)
 
@@ -345,16 +344,6 @@ non-nil, followed accounts may still match explicit user mute rules."
                      (string-remove-prefix "@" focus-handle)
                      (string-remove-prefix "@" (plist-get tweet :author-handle))))))))
 
-(defun chirp-thread--spam-reply-p (tweet &optional rules focus-handle)
-  "Return the matching spam rule label for reply TWEET, or nil.
-
-Use RULES instead of `chirp-thread-spam-keywords' when non-nil.  FOCUS-HANDLE
-protects replies written by the thread's original author."
-  (unless (chirp-thread--reply-exempt-p tweet focus-handle)
-    (chirp-thread--match-compiled-rules
-     tweet
-     (chirp-thread--compile-spam-rules (or rules chirp-thread-spam-keywords)))))
-
 (defun chirp-thread--partition-spam-replies (tweets)
   "Partition TWEETS into `(VISIBLE . HIDDEN-ALIST)' while preserving the focus.
 
@@ -380,10 +369,6 @@ HIDDEN-ALIST holds `(TWEET . MATCHED-RULE)' pairs for filtered replies."
             (push reply kept))))
       (cons (cons focus (nreverse kept))
             (nreverse hidden)))))
-
-(defun chirp-thread--filter-spam-replies (tweets)
-  "Hide keyword-matching replies from TWEETS while preserving the focus."
-  (car (chirp-thread--partition-spam-replies tweets)))
 
 (defun chirp-thread-filter-user-tweets (tweets)
   "Filter TWEETS against persistent user rules in `chirp-thread-spam-rules-file'.
@@ -528,8 +513,7 @@ append filtered replies with their matched rule labels."
            (render-current 'chirp-replies-heading)
            (when show-hidden-p
              (let ((hidden-tweets (mapcar #'car hidden-entries)))
-               (chirp-media-prefetch-tweets hidden-tweets buffer)
-               (chirp-enrich-quoted-tweets hidden-tweets buffer))))
+               (chirp-render-prepare-tweets hidden-tweets buffer))))
          (render-current (&optional anchor-id display-p tail)
            (chirp-thread--render-view
             buffer title refresh saved-ordered anchor-id (and display-p (not shown))
@@ -566,8 +550,7 @@ append filtered replies with their matched rule labels."
                                      (> old-count 0)
                                      (nthcdr (1- old-count) saved-ordered))))
                       (render-current anchor-id nil tail)
-                      (chirp-media-prefetch-tweets (cdr tail) buffer)
-                      (chirp-enrich-quoted-tweets (cdr tail) buffer)))
+                      (chirp-render-prepare-tweets (cdr tail) buffer)))
                   (if next-cursor (chirp-clear-status buffer)
                     (chirp-set-status buffer "End of thread" 'info))))
               (lambda (reason)
@@ -575,12 +558,9 @@ append filtered replies with their matched rule labels."
                   (setq loading-more nil)
                   (chirp-set-status buffer (concat reason " · N retry") 'error)))
               next-cursor)))
-         (prefetch-current ()
-           (chirp-media-prefetch-tweets saved-ordered buffer)
-           (chirp-enrich-quoted-tweets saved-ordered buffer))
          (present-current (&optional anchor-id display-p)
            (render-current anchor-id display-p)
-           (prefetch-current))
+           (chirp-render-prepare-tweets saved-ordered buffer))
          (apply-prefetched-article ()
            (setq saved-ordered
                  (chirp-thread--maybe-apply-article

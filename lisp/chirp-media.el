@@ -83,7 +83,7 @@ Missing files are prefetched in the background instead of blocking first paint."
   :group 'chirp)
 
 (defcustom chirp-link-card-max-per-tweet 1
-  "Maximum number of external link cards rendered for one tweet."
+  "Maximum number of link cards to fetch and display for one tweet."
   :type 'integer
   :group 'chirp)
 
@@ -675,37 +675,26 @@ Use FALLBACK-EXT when URL has no recognizable extension."
              (downcase url)))))
 
 (defun chirp-media-link-card-urls (tweet)
-  "Return external URLs from TWEET that should get a link-card preview."
-  (let ((limit (max 0 chirp-link-card-max-per-tweet))
-        urls)
-    (dolist (url (plist-get tweet :urls) (nreverse urls))
-      (when (and (> limit (length urls))
-                 (chirp-media--link-card-candidate-p url))
-        (push url urls)))))
+  "Return preview URLs for TWEET, giving its native card first priority."
+  (let ((native-url (plist-get (plist-get tweet :link-card) :url)))
+    (seq-take (delete-dups
+               (append (and native-url (list native-url))
+                       (seq-filter #'chirp-media--link-card-candidate-p
+                                   (plist-get tweet :urls))))
+              (max 0 chirp-link-card-max-per-tweet))))
 
 (defun chirp-media-link-cards-for-tweet (tweet)
   "Return native and cached link-card previews for TWEET."
-  (let ((limit (max 0 chirp-link-card-max-per-tweet))
-        (native (plist-get tweet :link-card))
-        cards
-        seen)
-    (when (and (> limit 0) native)
-      (let* ((url (plist-get native :url))
-             (cached (and url (chirp-media-link-card url)))
-             (merged (if (and cached (not (plist-get native :image-url))
-                              (plist-get cached :image-url))
-                         (plist-put (copy-sequence native)
-                                    :image-url (plist-get cached :image-url))
-                       native)))
-        (push merged cards)
-        (when url (push url seen))))
-    (dolist (url (chirp-media-link-card-urls tweet))
-      (when (and (< (length cards) limit)
-                 (not (member url seen)))
-        (when-let* ((card (chirp-media-link-card url)))
-          (push card cards)
-          (push url seen))))
-    (nreverse cards)))
+  (let ((native (plist-get tweet :link-card)))
+    (cl-loop for url in (chirp-media-link-card-urls tweet)
+             for cached = (chirp-media-link-card url)
+             for card = (if (equal url (plist-get native :url))
+                            (if-let* (((not (plist-get native :image-url)))
+                                      (image (plist-get cached :image-url)))
+                                (plist-put (copy-sequence native) :image-url image)
+                              native)
+                          cached)
+             when card collect card)))
 
 (defun chirp-media-prefetch-link-card (url buffer)
   "Prefetch external link-card metadata for URL and rerender BUFFER when ready."
@@ -865,11 +854,11 @@ When FALLBACK is non-nil, call it if remote extraction fails."
   (let* ((native-card (plist-get tweet :link-card))
          (native-url (plist-get native-card :url))
          (native-image (plist-get native-card :image-url)))
-    (when (and chirp-show-tweet-media native-image)
-      (chirp-media-prefetch-file native-image "media" "jpg"
-                                 (chirp-media--prefetch-callback buffer)))
     (dolist (url (chirp-media-link-card-urls tweet))
-      (unless (and native-image (equal url native-url))
+      (if (and native-image (equal url native-url))
+          (when chirp-show-tweet-media
+            (chirp-media-prefetch-file native-image "media" "jpg"
+                                      (chirp-media--prefetch-callback buffer)))
         (chirp-media-prefetch-link-card url buffer))))
   (when-let* ((quoted (plist-get tweet :quoted-tweet)))
     (chirp-media-prefetch-tweet quoted buffer)))

@@ -57,7 +57,7 @@ If you switch away while `M-x chirp-list` is loading, run it again to pick from 
 - `c` / `r` / `Q`: compose a new post, reply to the tweet at point, or quote it.
 - `T`: translate the tweet at point and display the translation underneath.
 - `y`: copy the tweet URL.
-- `i`: open the account activity view.
+- `i`: open Notifications.
 - `m`: open the first media item on the current tweet.
 - `D`: download the media at point, or pick one item from the current tweet (originals for photos, highest-quality variant for videos).
 - `A`: open the author's profile.
@@ -75,11 +75,13 @@ Inside the compose buffer:
 - `C-c C-c`: send the draft in the background and return to browsing; if sending fails, the draft and attachments are restored (`C-c C-o` opens your profile to check before retrying).
 - `C-c C-k`: cancel the draft (asks for confirmation when you have entered text or attached images).
 
-Drafts longer than 280 weighted characters are sent as long-form posts automatically.
+Drafts longer than 280 weighted characters are sent as long-form posts automatically. A draft opened while signed in belongs to that X session. If you switch sessions before posting, Chirp keeps the draft and its attachments. Open a new draft to post from the new session.
 
 ## Notifications
 
-Run `M-x chirp-notifications` (or press `i`) to browse account activity. Use `n` and `p` to move between events, `RET` anywhere on a linked event to open its post, and `N` to load older activity.
+Press `i` or run `M-x chirp-notifications` to open Notifications. Replies, mentions, and quotes use the same post layout as the timeline, including media, quoted posts, and the reply, repost, like, quote, and bookmark buttons. Use `n` and `p` to move between notifications, `RET` on a reply to open its thread at that reply, and `N` to load older notifications.
+
+Replies show the recipient on a separate line below the author. In graphical Emacs, the author has a clickable avatar. Likes and other group notifications show the avatars X supplied, in order, up to the width of the window. Press `RET` or `A` on an avatar to open that profile. On a linked activity, `o` opens the post in your browser. The notification text gives the total when X includes it. When several windows show the same buffer, the avatar row fits the narrowest window.
 
 To enable periodic desktop notifications:
 
@@ -87,7 +89,7 @@ To enable periodic desktop notifications:
 (chirp-notifications-mode 1)
 ```
 
-The first check records a baseline without notifying on old items; subsequent checks run every five minutes by default (freedesktop notifications over D-Bus on Linux, AppleScript on macOS).
+The first check after enabling notifications or signing in records existing activity silently. Later checks notify once for each new event and run every five minutes by default (freedesktop notifications over D-Bus on Linux, AppleScript on macOS).
 
 ```elisp
 (setq chirp-notifications-interval 300
@@ -133,7 +135,9 @@ Refresh an open thread with `g` after changing `chirp-thread-spam-keywords` or e
 
 ## Appearance
 
-Independent posts in list views are separated by a divider line (adjacent reply chains stay grouped without a divider between them). To customize or disable the separator:
+Tweet actions appear below the post without underlines and highlight on mouseover. Likes, reposts, and bookmarks use distinct colors when active.
+
+Independent posts in list views are separated by a divider line (adjacent reply chains stay grouped without a divider between them). Notifications use the same divider between entries and align group activity with post notifications. To customize or disable the separator:
 
 ```elisp
 (setq chirp-tweet-separator "- - - - - - - - - - - -"
@@ -159,6 +163,7 @@ When thumbnails are hidden, Chirp shows compact text placeholders (including alt
 
 - Tweet permalinks and raw image/video URLs are hidden from the link list; external links stay visible and highlight on hover.
 - Photo and video/GIF thumbnails are sliced by text row so point moves smoothly row by row, and the strip fits the available window width. In narrow windows the first preview is center-cropped. A clickable `+N` shows how many items are hidden when space permits.
+- External link previews, including GitHub repository cards, also scroll by text row. Press `RET` or click the preview image to open the page. `chirp-link-card-max-per-tweet` limits both fetching and display (default 1, set to 0 to disable). A preview supplied by X takes the first slot.
 - List views display cached avatars and thumbnails immediately and prefetch missing ones in the background (video/GIF covers use upstream previews or `ffmpeg` when available).
 - Press `RET` on a thumbnail to open a photo in `image-mode`, or play a video through `mpv` (falling back to the browser when `mpv` is unavailable).
 - Inside the media viewer, press `n` / `p` to switch items, `c` or `w` to copy the current photo to the clipboard, `D` to download, `o` to open in a browser, and `q` to close.

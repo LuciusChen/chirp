@@ -12,8 +12,10 @@
 
 (require 'cl-lib)
 (require 'seq)
+(require 'parse-time)
 (require 'subr-x)
 (require 'ucs-normalize)
+(require 'warnings)
 (require 'chirp-core)
 (require 'chirp-x)
 
@@ -232,12 +234,6 @@ When zero or negative, the in-memory read cache is disabled."
   (when session-change
     (clrhash chirp-backend--pending-read-requests)))
 
-(defun chirp-backend--clone-data (value)
-  "Return VALUE copied deeply enough for safe cache reuse."
-  (if (consp value)
-      (copy-tree value)
-    value))
-
 (defun chirp-backend--normalize-handle (handle)
   "Return HANDLE normalized for cache lookup."
   (downcase (string-remove-prefix "@" (format "%s" handle))))
@@ -339,20 +335,18 @@ When zero or negative, the in-memory read cache is disabled."
       nil)
      (t nil))))
 
-(defun chirp-backend--dispatch-read-success (requesters value envelope)
-  "Invoke REQUESTERS with VALUE and ENVELOPE."
+(defun chirp-backend--dispatch-read (requesters outcome &rest args)
+  "Notify REQUESTERS of OUTCOME (`success' or `error') with ARGS."
   (dolist (requester requesters)
-    (funcall (car requester)
-             (chirp-backend--clone-data value)
-             (chirp-backend--clone-data envelope))))
-
-(defun chirp-backend--dispatch-read-error (requesters message)
-  "Invoke REQUESTERS with MESSAGE."
-  (dolist (requester requesters)
-    (funcall (or (cdr requester)
-                 (lambda (text)
-                   (message "%s" text)))
-             message)))
+    (condition-case err
+        (if-let* ((callback (if (eq outcome 'success)
+                                (car requester)
+                              (cdr requester))))
+            (apply callback (copy-tree args))
+          (message "%s" (car args)))
+      (error
+       (display-warning 'chirp-backend
+                        (format "Read callback failed: %s" (error-message-string err)))))))
 
 (defun chirp-backend--cached-read (key fetcher callback &optional errback)
   "Fetch KEY via FETCHER and serve CALLBACK from the short-lived read cache.
@@ -360,8 +354,8 @@ When zero or negative, the in-memory read cache is disabled."
 ERRBACK handles failures.  FETCHER is called with success and error callbacks."
   (if-let* ((entry (chirp-backend--cached-result key)))
       (funcall callback
-               (chirp-backend--clone-data (plist-get entry :value))
-               (chirp-backend--clone-data (plist-get entry :envelope)))
+               (copy-tree (plist-get entry :value))
+               (copy-tree (plist-get entry :envelope)))
     (let ((pending (gethash key chirp-backend--pending-read-requests))
           (waiters (list (cons callback errback))))
       (if pending
@@ -373,7 +367,7 @@ ERRBACK handles failures.  FETCHER is called with success and error callbacks."
                  (remhash key chirp-backend--pending-read-requests)
                  waiters))
              (fail (reason)
-               (chirp-backend--dispatch-read-error (take-waiters) reason)))
+               (chirp-backend--dispatch-read (take-waiters) 'error reason)))
           (condition-case err
               (funcall
                fetcher
@@ -381,12 +375,12 @@ ERRBACK handles failures.  FETCHER is called with success and error callbacks."
                  (when (take-waiters)
                    (when (> chirp-backend-read-cache-ttl 0)
                      (chirp-cache-put key
-                                      (list :value (chirp-backend--clone-data value)
-                                            :envelope (chirp-backend--clone-data envelope)
+                                      (list :value (copy-tree value)
+                                            :envelope (copy-tree envelope)
                                             :expires-at (+ (float-time)
                                                            chirp-backend-read-cache-ttl))
                                       chirp-backend--read-cache))
-                   (chirp-backend--dispatch-read-success waiters value envelope)))
+                   (chirp-backend--dispatch-read waiters 'success value envelope)))
                #'fail)
             (error (fail (error-message-string err)))))))))
 
@@ -562,19 +556,22 @@ TARGET-HANDLE formats quote attachment URLs with the author's handle."
       (push '("disallowed_reply_options" . nil) variables))
     variables))
 
-(defun chirp-backend--upload-compose-media
-    (files callback errback &optional media-ids)
+(defun chirp-backend--upload-compose-media (files callback errback)
   "Upload FILES sequentially and call CALLBACK with their media IDs.
 
-ERRBACK receives the first failure.  MEDIA-IDS carries recursive state."
-  (if (null files)
-      (funcall callback (nreverse media-ids))
-    (chirp-x-upload-media
-     (car files)
-     (lambda (media-id)
-       (chirp-backend--upload-compose-media
-        (cdr files) callback errback (cons media-id media-ids)))
-     :errback errback)))
+ERRBACK receives the first failure, including a session change during upload."
+  (let ((session (and files (chirp-x-session-key))))
+    (cl-labels ((upload (remaining ids)
+                  (if (null remaining)
+                      (funcall callback (nreverse ids))
+                    (chirp-x-upload-media
+                     (car remaining)
+                     (lambda (id)
+                       (if (equal session (chirp-x-session-key))
+                           (upload (cdr remaining) (cons id ids))
+                         (funcall errback "X session changed during media upload")))
+                     :errback errback))))
+      (upload files nil))))
 
 (cl-defun chirp-backend-compose
     (&key kind text target-id target-handle attachments callback errback)
@@ -872,25 +869,68 @@ pagination."
            for tweet = (and result (chirp-normalize-tweet result))
            when tweet return (plist-get tweet :id)))
 
-(defun chirp-backend--normalize-notification (entry)
-  "Normalize one X notification timeline ENTRY, or return nil."
-  (when-let* ((item (chirp-get-in entry '("content" "itemContent")))
-              (id (chirp-first-nonblank
-                   (chirp-get item "id")
-                   (chirp-get entry "entryId"))))
-    (let* ((icon (chirp-get item "notification_icon"))
-           (kind (or (cdr (assoc-string icon
-                                        chirp-backend--notification-kinds))
-                     "unknown"))
-           (message (chirp-first-nonblank
-                     (chirp-get-in item '("rich_message" "text"))))
-           (tweet-id (chirp-backend--notification-tweet-id item))
-           (timestamp (chirp-get item "timestamp_ms")))
-      (append `(("id" . ,id)
-                ("type" . ,kind))
-              (when message `(("message" . ,message)))
-              (when timestamp `(("timestampMs" . ,timestamp)))
-              (when tweet-id `(("tweetId" . ,tweet-id)))))))
+(defun chirp-backend--notification-time-ms (stamp)
+  "Return epoch milliseconds for an X notification or tweet STAMP."
+  (let ((ms (cond ((integerp stamp) stamp)
+                  ((not (stringp stamp)) nil)
+                  ((string-match-p "\\`[0-9]+\\'" stamp) (string-to-number stamp))
+                  (t (when-let* ((time (ignore-errors (parse-iso8601-time-string stamp t))))
+                       (car (time-convert time 1000)))))))
+    (and ms (> ms 0) ms)))
+
+(defun chirp-backend--notification-tweet (result)
+  "Normalize tweet RESULT with its automatic reply recipients removed."
+  (let* ((legacy (chirp-get result "legacy"))
+         (full (chirp-get legacy "full_text"))
+         (start (car (chirp-get legacy "display_text_range"))))
+    ;; The offset belongs to full_text, before URL cleanup or Note Tweet selection.
+    (when (and (stringp full) (integerp start) (<= 1 start (length full)))
+      (push (cons "full_text" (substring full start)) legacy)
+      (push (cons "legacy" legacy) result))
+    (chirp-normalize-tweet result)))
+
+(defun chirp-backend--post-notification (result viewer-id)
+  "Return the notification for tweet RESULT in VIEWER-ID's activity feed."
+  (when-let* ((tweet (chirp-backend--notification-tweet result))
+              (id (plist-get tweet :id)))
+    (let* ((handle (plist-get tweet :author-handle))
+           (name (plist-get tweet :author-name))
+           (legacy (chirp-get result "legacy"))
+           (body (chirp-first-nonblank (plist-get tweet :text) (plist-get tweet :raw-text)))
+           (kind (cond ((or (plist-get tweet :reply-to-id)
+                            (plist-get tweet :reply-to-handle)) "reply")
+                       ((or (plist-get tweet :quoted-tweet)
+                            (chirp-get legacy "quoted_status_id_str")
+                            (chirp-boolean-value (chirp-get legacy "is_quote_status")))
+                        "quote")
+                       (t "mention"))))
+      (when (or name handle body)
+        `(("id" . ,id) ("tweetId" . ,id) ("type" . ,kind)
+          ("tweet" . ,tweet)
+          ("replyToViewer" . ,(and viewer-id
+                                   (equal viewer-id (chirp-get legacy "in_reply_to_user_id_str"))))
+          ("message" . ,(string-join (delq nil (list (if handle (concat "@" handle) name) body)) "  "))
+          ("timestampMs" . ,(chirp-backend--notification-time-ms
+                             (plist-get tweet :created-at))))))))
+
+(defun chirp-backend--entry-notifications (entry viewer-id)
+  "Return activity cards or posts from timeline ENTRY for VIEWER-ID."
+  (let ((item (chirp-get-in entry '("content" "itemContent"))))
+    (if-let* ((message (chirp-first-nonblank (chirp-get-in item '("rich_message" "text"))))
+              (id (chirp-first-nonblank (chirp-get item "id") (chirp-get entry "entryId"))))
+        (let ((kind (cdr (assoc-string (chirp-get item "notification_icon")
+                                       chirp-backend--notification-kinds))))
+          (list `(("id" . ,id) ("type" . ,(or kind "unknown"))
+                  ("message" . ,(chirp-clean-text message))
+                  ("actors" . ,(cl-loop for source in (chirp-get-in item '("template" "from_users"))
+                                        for user = (chirp-normalize-user
+                                                    (chirp-get-in source '("user_results" "result")))
+                                        when user collect user))
+                  ("tweetId" . ,(chirp-backend--notification-tweet-id item))
+                  ("timestampMs" . ,(chirp-backend--notification-time-ms
+                                     (chirp-get item "timestamp_ms"))))))
+      (delq nil (mapcar (lambda (result) (chirp-backend--post-notification result viewer-id))
+                        (chirp-backend--timeline-entry-tweets entry))))))
 
 (defun chirp-backend-notifications (callback &optional errback max-results cursor)
   "Fetch account activity notifications and call CALLBACK.
@@ -906,16 +946,14 @@ ERRBACK handles failures, MAX-RESULTS limits the page, and CURSOR continues it."
          ("count" . ,limit)
          ,@(when cursor `(("cursor" . ,cursor))))
        (lambda (payload)
-         (if-let* ((timeline
-                    (chirp-get-in
-                     payload
-                     '("data" "viewer_v2" "user_results" "result"
-                       "notification_timeline" "timeline")))
+         (if-let* ((viewer (chirp-get-in payload '("data" "viewer_v2" "user_results" "result")))
+                   (timeline (chirp-get-in viewer '("notification_timeline" "timeline")))
                    (instructions (assoc-string "instructions" timeline)))
-             (let* ((entries (chirp-backend--timeline-entries (cdr instructions)))
-                    (notifications
-                     (delq nil (mapcar #'chirp-backend--normalize-notification
-                                       entries)))
+             (let* ((viewer-id (chirp-get viewer "rest_id"))
+                    (entries (chirp-backend--timeline-entries (cdr instructions)))
+                    (notifications (cl-mapcan (lambda (entry)
+                                                (chirp-backend--entry-notifications entry viewer-id))
+                                              entries))
                     (next-cursor (chirp-backend--timeline-next-cursor entries)))
                (chirp-backend--deliver-page
                 notifications (unless (equal next-cursor cursor) next-cursor) limit callback))

@@ -61,6 +61,9 @@ cancelled, the attachment is removed, or the send completes."
 (defvar-local chirp-compose-source-buffer nil
   "Source Chirp view buffer that opened the current compose buffer.")
 
+(defvar-local chirp-compose--session nil
+  "Credential session that opened this draft, if already signed in.")
+
 (defvar-local chirp-compose-attachments nil
   "Attached image paths for the current compose buffer.")
 
@@ -830,6 +833,9 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
   "Send this draft and release its attachments after confirmed success."
   (interactive)
   (when chirp-compose-sending (user-error "Draft is already sending"))
+  (when (and chirp-compose--session
+             (not (equal chirp-compose--session (chirp-x-session-key))))
+    (user-error "X session changed.  Open a new draft or restore the original session"))
   (let ((draft (current-buffer))
         (source chirp-compose-source-buffer)
         (kind chirp-compose-kind)
@@ -942,6 +948,7 @@ When TWEET is non-nil, use it as the reply or quote target."
     (pop-to-buffer buffer)
     (with-current-buffer buffer
       (chirp-compose-mode)
+      (setq-local chirp-compose--session (chirp-x-session-key))
       (setq-local chirp-compose-kind kind)
       (setq-local chirp-compose-target-id (plist-get tweet :id))
       (setq-local chirp-compose-target-handle (plist-get tweet :author-handle))
@@ -1044,7 +1051,7 @@ When TWEET is non-nil, use it as the reply or quote target."
     ("L" "Liked" chirp-likes)
     ("s" "List" chirp-list)
     ("/" "Search" chirp-search)
-    ("i" "Activity" chirp-notifications)
+    ("i" "Notifications" chirp-notifications)
     ("I" "Sign in" chirp-login)]
    ["Compose"
     ("c" "Post" chirp-compose-post)

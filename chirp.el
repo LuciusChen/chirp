@@ -39,6 +39,7 @@
 (defun chirp--clear-session-state ()
   "Clear Chirp's in-memory caches and optimistic state."
   (chirp-backend-clear-cache t)
+  (chirp-notifications-reset)
   (clrhash chirp-quoted-tweet-cache)
   (clrhash chirp-tweet-state-overrides)
   (setq chirp-pending-tweet-states (make-hash-table :test #'equal)))
@@ -226,7 +227,7 @@ for the source of the imported session."
 
 ;;;###autoload
 (defun chirp-notifications ()
-  "Show recent account activity."
+  "Open Notifications, including replies, mentions, and account activity."
   (interactive)
   (chirp--open #'chirp-notifications-open))
 

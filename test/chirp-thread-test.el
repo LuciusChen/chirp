@@ -23,8 +23,7 @@
                 ((symbol-function 'chirp-thread--render-view)
                  (lambda (_buffer _title _refresh tweets &rest _args)
                    (setq rendered (mapcar #'chirp-tweet-key tweets))))
-                ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore)
+                ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
                 ((symbol-function 'chirp-display-buffer) #'ignore))
         (chirp-thread-open "1" "1" buffer)
         (funcall success (list focus)
@@ -58,8 +57,7 @@
                   ((symbol-function 'chirp-thread--render-view)
                    (lambda (_buffer _title _refresh ordered &rest _options)
                      (push ordered renders)))
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore)
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
                   ((symbol-function 'chirp-display-buffer) #'ignore))
           (chirp-thread-open
            '(:kind tweet
@@ -103,8 +101,7 @@
                   ((symbol-function 'chirp-thread--render-view)
                    (lambda (_buffer _title _refresh ordered &rest _options)
                      (setq rendered ordered)))
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore)
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
                   ((symbol-function 'chirp-display-buffer) #'ignore))
           (chirp-thread-open
            '(:kind tweet
@@ -158,8 +155,7 @@
                    (lambda (_buffer _title _refresh ordered
                             &rest _options)
                      (setq rendered ordered)))
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore)
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
                   ((symbol-function 'chirp-display-buffer) #'ignore))
           (chirp-thread-open
            '(:kind tweet :id "123" :text "DM me is quoted in the focus")
@@ -206,15 +202,15 @@
            (equal
             (mapcar
              (lambda (tweet) (plist-get tweet :id))
-             (chirp-thread--filter-spam-replies
-              (list '(:id "focus" :text "built-in phrase")
-                    '(:id "built-in" :text "contains BUILT-IN PHRASE")
-                    '(:id "text" :text "contains LOCAL PHRASE")
-                    '(:id "name" :text "ordinary" :author-name "Promo Name 01")
-                    '(:id "handle" :text "ordinary" :author-handle "Spam_Handle_01")
-                    '(:id "related" :text "local phrase"
-                      :timeline-context related)
-                    '(:id "legit" :text "ordinary" :author-name "Alice"))))
+             (car (chirp-thread--partition-spam-replies
+                   (list '(:id "focus" :text "built-in phrase")
+                         '(:id "built-in" :text "contains BUILT-IN PHRASE")
+                         '(:id "text" :text "contains LOCAL PHRASE")
+                         '(:id "name" :text "ordinary" :author-name "Promo Name 01")
+                         '(:id "handle" :text "ordinary" :author-handle "Spam_Handle_01")
+                         '(:id "related" :text "local phrase"
+                           :timeline-context related)
+                         '(:id "legit" :text "ordinary" :author-name "Alice")))))
             '("focus" "related" "legit"))))
       (delete-file file))))
 
@@ -228,7 +224,7 @@
                             '(:id "reply" :text "local phrase"))))
           (with-temp-file file
             (insert "local phrase\n"))
-          (should (eq (chirp-thread--filter-spam-replies tweets) tweets)))
+          (should (equal (chirp-thread--partition-spam-replies tweets) (cons tweets nil))))
       (delete-file file))))
 
 (ert-deftest chirp-thread-add-spam-rule-persists-and-avoids-duplicates ()
@@ -381,6 +377,11 @@
                        (rule-subsumes-p other (car tail))))
                  (cdr tail)))))))
 
+(defun chirp-thread-test--matched-rule (reply)
+  "Return the rule that hides REPLY in a thread with a neutral focus post."
+  (let ((chirp-thread-spam-rules-file nil))
+    (cdadr (chirp-thread--partition-spam-replies (list '(:id "focus") reply)))))
+
 (ert-deftest chirp-thread-default-spam-rules-match-collected-variants ()
   "Default spam rules should match collected evasive variants."
   (dolist (text '("线下sao货没人pK比她sao😂👌 y7N"
@@ -389,11 +390,11 @@
                   "我果然太涩了🌜🤲有人想锐评一下我的福嘛"
                   "FoxLink🚀银狐全球高速连接"
                   "体制内幼师🌻📣sao的很Q1"))
-    (should (chirp-thread--spam-reply-p (list :text text))))
+    (should (chirp-thread-test--matched-rule (list :text text))))
   (dolist (text '("我是一名体制内幼师"
                   "空投详情现已公布"
                   "更多详情请查看公告"))
-    (should-not (chirp-thread--spam-reply-p (list :text text)))))
+    (should-not (chirp-thread-test--matched-rule (list :text text)))))
 
 (ert-deftest chirp-thread-default-spam-rules-match-collected-author-variants ()
   "Default spam rules should match collected author-name templates."
@@ -405,11 +406,11 @@
                   "返佣85·Gate｜Visa卡免费"
                   "👈催情💊春💊男用💊听话 🧳 🎌 🍀"))
     (should
-     (chirp-thread--spam-reply-p
+     (chirp-thread-test--matched-rule
       (list :text "普通回复" :author-name name))))
   (dolist (text '("只入身体🌱🪐不入生活。"
                   "只入身体🍁🍁不入生活。"))
-    (should (chirp-thread--spam-reply-p (list :text text))))
+    (should (chirp-thread-test--matched-rule (list :text text))))
   (dolist (name '("FoxLink 服务"
                   "银狐读书会"
                   "Deepcoin 使用体验"
@@ -418,34 +419,34 @@
                   "同城生活"
                   "请勿轻信催情药"))
     (should-not
-     (chirp-thread--spam-reply-p
+     (chirp-thread-test--matched-rule
       (list :text "普通回复" :author-name name)))))
 
 (ert-deftest chirp-thread-spam-keyword-groups-require-every-fragment ()
   "Grouped spam rules should require every configured fragment."
   (let ((chirp-thread-spam-keywords '(("体制内幼师" "sao的很"))))
     (should
-     (chirp-thread--spam-reply-p
+     (chirp-thread-test--matched-rule
       '(:text "体制内幼师🌻📣sao的很Q1")))
     (should-not
-     (chirp-thread--spam-reply-p '(:text "体制内幼师的日常")))
+     (chirp-thread-test--matched-rule '(:text "体制内幼师的日常")))
     (should-not
-     (chirp-thread--spam-reply-p '(:text "这个说法 sao的很")))))
+     (chirp-thread-test--matched-rule '(:text "这个说法 sao的很")))))
 
 (ert-deftest chirp-thread-spam-keywords-match-author-nickname-and-handle ()
   "Spam rules should inspect reply author display names and handles."
   (let ((chirp-thread-spam-keywords '("推广昵称" "spam_handle")))
     (should
-     (chirp-thread--spam-reply-p
+     (chirp-thread-test--matched-rule
       '(:text "普通回复" :author-name "这是推广昵称" :author-handle "alice")))
     (should
-     (chirp-thread--spam-reply-p
+     (chirp-thread-test--matched-rule
       '(:text "普通回复" :author-name "Alice" :author-handle "Spam_Handle_01")))
     (should-not
-     (chirp-thread--spam-reply-p
+     (chirp-thread-test--matched-rule
       '(:text "普通回复" :author-name "Alice" :author-handle "alice")))
     (should-not
-     (chirp-thread--spam-reply-p
+     (chirp-thread-test--matched-rule
       '(:text "推广昵称" :author-name "推广昵称" :author-handle "spam_handle"
         :timeline-context related)))))
 
@@ -472,16 +473,16 @@
   (let ((chirp-thread-spam-keywords '("返佣" ("体制内幼师" "sao的很")))
         (chirp-thread-spam-rules-file nil))
     ;; Spam hidden in author bio behind an innocent reply.
-    (should (equal (chirp-thread--spam-reply-p
+    (should (equal (chirp-thread-test--matched-rule
                     '(:text "确实不错" :author-handle "bot1" :author-bio "大户返佣私信"))
                    "返佣"))
     ;; Spam hidden inside a quoted tweet.
-    (should (equal (chirp-thread--spam-reply-p
+    (should (equal (chirp-thread-test--matched-rule
                     '(:text "看这个" :author-handle "bot2"
                       :quoted-tweet (:text "高额返佣渠道" :author-handle "promo")))
                    "返佣"))
     ;; Zero-width spaces, newline splits, and fullwidth ASCII should not bypass rules.
-    (should (chirp-thread--spam-reply-p
+    (should (chirp-thread-test--matched-rule
              (list :text (concat "体\u200b制内幼师\nｓａｏ\ufeff的很"))))))
 
 (ert-deftest chirp-thread-spam-filter-supports-handle-host-and-regexp-rules ()
@@ -494,25 +495,25 @@
            "/[invalid-regex/"))
         (chirp-thread-spam-rules-file nil))
     ;; Exact @handle match.
-    (should (equal (chirp-thread--spam-reply-p
+    (should (equal (chirp-thread-test--matched-rule
                     '(:text "hi" :author-handle "SPAM_BOT"))
                    "@spam_bot"))
-    (should-not (chirp-thread--spam-reply-p
+    (should-not (chirp-thread-test--matched-rule
                  '(:text "talking about spam_bot" :author-handle "spam_bot_fan")))
     ;; URL host match (exact and subdomain only).
-    (should (equal (chirp-thread--spam-reply-p
+    (should (equal (chirp-thread-test--matched-rule
                     '(:text "join" :urls ("https://sub.t.me/channel")))
                    "host:t.me"))
-    (should-not (chirp-thread--spam-reply-p
+    (should-not (chirp-thread-test--matched-rule
                  '(:text "mentioning t.me" :urls ("https://example.com/?q=t.me"))))
     ;; String AND rule.
-    (should (equal (chirp-thread--spam-reply-p
+    (should (equal (chirp-thread-test--matched-rule
                     '(:text "找炮友 请点主页"))
                    "找炮友 && 点主页"))
-    (should-not (chirp-thread--spam-reply-p
+    (should-not (chirp-thread-test--matched-rule
                  '(:text "点主页看看")))
     ;; Regexp rule matching variants.
-    (should (equal (chirp-thread--spam-reply-p
+    (should (equal (chirp-thread-test--matched-rule
                     '(:text "应该没人比她玩得更开"))
                    "/应该没人比[我她]玩得?更?开/"))))
 
@@ -532,8 +533,7 @@
                   ((symbol-function 'chirp-backend-article) #'ignore)
                   ((symbol-function 'chirp-media-avatar-image) (lambda (&rest _) nil))
                   ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _) nil))
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore)
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
                   ((symbol-function 'chirp-display-buffer) #'ignore))
           (chirp-thread-open '(:kind tweet :id "1" :text "Focus") "1" buffer)
           (funcall thread-callback

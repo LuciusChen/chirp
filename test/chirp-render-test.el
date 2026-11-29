@@ -566,18 +566,20 @@
       (should (search-forward chirp-tweet-separator nil t))
       (let* ((pos (match-beginning 0))
              (sep-bol (save-excursion (goto-char pos) (line-beginning-position)))
-             (sep-eol (save-excursion (goto-char pos) (line-end-position)))
-             (above-nl (1- sep-bol))
-             (below-nl (1+ sep-eol)))
+             (sep-eol (save-excursion (goto-char pos) (line-end-position))))
         (should (chirp-test--face-member-p
                  'chirp-tweet-separator-face
                  (get-text-property pos 'face)))
         (should-not (get-text-property pos 'chirp-entry-item))
-        ;; Blank lines directly above and below the separator use 1/4 line height.
-        (should (eq (char-after above-nl) ?\n))
-        (should (equal (get-text-property above-nl 'display) '((height 0.25))))
-        (should (eq (char-after below-nl) ?\n))
-        (should (equal (get-text-property below-nl 'display) '((height 0.25))))))))
+        (goto-char sep-bol)
+        (should-not (chirp-entry-at-point))
+        (should-error (call-interactively (key-binding (kbd "l"))) :type 'user-error)
+        ;; No blank lines directly above or below the separator.
+        (should (eq (char-before sep-bol) ?\n))
+        (should-not (eq (char-before (1- sep-bol)) ?\n))
+        (should (eq (char-after sep-eol) ?\n))
+        (should-not (eq (char-after (1+ sep-eol)) ?\n))
+        (should (get-text-property (1+ sep-eol) 'chirp-entry-start))))))
 
 (ert-deftest chirp-render-insert-tweet-list-indents-separator-from-left ()
   "List separators should use a stable left indent."
@@ -618,7 +620,7 @@
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet-list tweets)))
       (should-not (string-match-p "- - - -" (buffer-string)))
-      (should-not (text-property-any (point-min) (point-max) 'display '((height 0.25)))))))
+      (should (string-match-p "\n\n[^\n]*Bob" (buffer-string))))))
 
 (ert-deftest chirp-render-insert-thread-focus-tweet-renders-full-article-body ()
   "Thread focus rendering should include the full article text."
@@ -675,6 +677,34 @@
         (should (string-match-p "Research and development agent" rendered))
         (should (string-match-p "https://github.com/example/project" rendered))))))
 
+(ert-deftest chirp-render-link-preview-slices-open-the-page ()
+  (let* ((github "https://github.com/example/project")
+         (page "https://example.org/story")
+         (chirp-media-link-card-cache (make-hash-table :test #'equal))
+         (tweet (list :kind 'tweet :id "1" :urls (list github)
+                      :quoted-tweet (list :kind 'tweet :id "2"
+                                          :link-card (list :url page :image-url "cover"))))
+         opened)
+    (puthash github (list :url github :image-url "repo-cover") chirp-media-link-card-cache)
+    (with-temp-buffer
+      (chirp-view-mode)
+      (cl-letf (((symbol-function 'chirp-media-thumbnail-image) (lambda (_) '(image :type png)))
+                ((symbol-function 'image-size) (lambda (&rest _) '(160 . 60)))
+                ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(20 . 75)))
+                ((symbol-function 'chirp-render--media-grid-max-width)
+                 (lambda (prefix) (if prefix 120 200)))
+                ((symbol-function 'browse-url) (lambda (url &rest _) (push url opened))))
+        (let ((inhibit-read-only t)) (chirp-render-insert-tweet tweet))
+        (dolist (slice (chirp-test--slice-displays))
+          (goto-char (car slice))
+          (let ((quoted (equal (get-text-property (point) 'chirp-link-url) page)))
+            (should (= (current-column) (if quoted 2 0)))
+            (should (equal (nth 3 (cadr slice)) (if quoted 120 1.0)))
+            (should (eq (get-text-property (line-end-position) 'line-height) t))
+            (should (eq (get-text-property (point) 'pointer) 'hand))
+            (call-interactively (key-binding (kbd "RET")))))
+        (should (equal (nreverse opened) (list page page page github github github)))))))
+
 (ert-deftest chirp-render-metric-string-uses-action-specific-active-faces ()
   "Liked, bookmarked, and retweeted metrics should use distinct active faces."
   (should (eq (get-text-property 0 'face
@@ -688,7 +718,7 @@
               'chirp-retweeted-metric-face))
   (should (eq (get-text-property 0 'face
                                  (chirp-render--metric-string 'reply 1 nil))
-              'chirp-action-metric-face))
+              'chirp-tweet-action-face))
   (should (eq (get-text-property 0 'face
                                  (chirp-render--metric-string 'view 99 nil))
               'chirp-meta-face)))
@@ -738,7 +768,7 @@
                        action-data))
             (should (eq face
                         (pcase action
-                          ((or 'reply 'quote) 'chirp-action-metric-face)
+                          ((or 'reply 'quote) 'chirp-tweet-action-face)
                           ('retweet 'chirp-retweeted-metric-face)
                           ('like 'chirp-liked-metric-face)
                           ('bookmark 'chirp-bookmarked-metric-face))))
@@ -868,9 +898,9 @@
   (let ((source '(image :type png :file "/tmp/fake.png")))
     (cl-letf (((symbol-function 'image-size)
                (lambda (&rest _args) '(64 . 45))))
-      (pcase-let* ((`(,slices . ,width)
-                    (chirp-render--thumbnail-slices source '(20 . 80))))
-        (should (= width 85))
+      (let* ((cell (chirp-render--thumbnail-cell source '(20 . 80)))
+             (slices (plist-get cell :rows)))
+        (should (= (plist-get cell :width) 85))
         (should (= (length slices) 3))
         (cl-loop for slice in slices
                  for offset in '(0 20 40)
@@ -1246,7 +1276,6 @@
 (ert-deftest chirp-enrich-quoted-tweets-upgrades-preview-and-prefetches-media ()
   "Quoted tweet enrichment should replace the preview and kick media prefetch."
   (let ((chirp-quoted-tweet-cache (make-hash-table :test #'equal))
-        (chirp-quoted-tweet-pending (make-hash-table :test #'equal))
         (tweet (chirp-test--sample-quoted-tweet))
         rerendered-buffer
         prefetched-media-url)
@@ -1283,27 +1312,6 @@
       (dolist (name '(" *chirp-quote-enrich-test*"))
         (when-let* ((buffer (get-buffer name)))
           (kill-buffer buffer))))))
-
-(ert-deftest chirp-quoted-tweet-callback-errors-are-reported-and-isolated ()
-  "A failed quoted-tweet callback should not block later pending callbacks."
-  (let ((chirp-quoted-tweet-pending (make-hash-table :test #'equal))
-        warning
-        later-payload)
-    (puthash "456"
-             (list (lambda (_payload)
-                     (error "quoted-tweet callback failed"))
-                   (lambda (payload)
-                     (setq later-payload payload)))
-             chirp-quoted-tweet-pending)
-    (cl-letf (((symbol-function 'display-warning)
-               (lambda (type message &rest _args)
-                 (setq warning (list type message)))))
-      (chirp--dispatch-quoted-tweet-callbacks "456" :payload))
-    (should (eq later-payload :payload))
-    (should-not (gethash "456" chirp-quoted-tweet-pending))
-    (should (eq (car warning) 'chirp-core))
-    (should (string-match-p "Quoted-tweet callback failed for 456"
-                            (cadr warning)))))
 
 (ert-deftest chirp-entry-navigation-jumps-between-top-level-tweets ()
   "Entry navigation should move between top-level tweets from nested regions."

@@ -188,8 +188,7 @@ the tail starting with the last previously displayed tweet."
               :timeline-ready t
               :next-cursor next-cursor)
              (chirp-clear-status buffer)
-             (chirp-media-prefetch-tweets added buffer)
-             (chirp-enrich-quoted-tweets added buffer)
+             (chirp-render-prepare-tweets added buffer)
              (unless added
                (message "No older %s." mode-label)))))
        (lambda (message)
@@ -311,8 +310,7 @@ MODE selects the active profile subview and defaults to `posts'."
                       (not content-prefetched))
              (setq content-prefetched t)
              (when saved-tweets
-               (chirp-media-prefetch-tweets saved-tweets buffer)
-               (chirp-enrich-quoted-tweets saved-tweets buffer)))
+               (chirp-render-prepare-tweets saved-tweets buffer)))
            (when (and user-ready timeline-ready whoami-ready)
              (with-current-buffer buffer
                (setq-local chirp--request-token nil))))

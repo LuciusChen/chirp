@@ -241,12 +241,10 @@ Lookup order is environment variables (`TWITTER_AUTH_TOKEN' and `TWITTER_CT0'),
                               chirp-x-bearer-token)))))
 
 (defun chirp-x-session-key ()
-  "Return a hashed identity for the active X credentials, or nil."
+  "Return a hash of the active login cookie, or nil when signed out.
+The CSRF token can change independently of the login cookie."
   (when-let* ((creds (chirp-x-credentials)))
-    (secure-hash 'sha256
-                 (concat (plist-get creds :auth-token)
-                         "\0"
-                         (plist-get creds :ct0)))))
+    (secure-hash 'sha256 (plist-get creds :auth-token))))
 
 (defun chirp-x--operation-query-id (operation)
   "Return the effective GraphQL query ID for OPERATION."
@@ -665,7 +663,7 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
 
 (cl-defun chirp-x--signed-request
     (url method callback &key data content-type errback allow-empty query-p credentials required)
-  "Sign URL with `X-Client-Transaction-Id' and dispatch `chirp-x--request'.
+  "Request URL with HTTP METHOD and deliver the response to CALLBACK.
 
 DATA, CONTENT-TYPE, ERRBACK, ALLOW-EMPTY, QUERY-P, and CREDENTIALS are
 forwarded to `chirp-x--request'.  When REQUIRED is non-nil (for write
@@ -873,7 +871,8 @@ mutation is retried automatically."
       (error "X media upload error callback is not callable"))
     (condition-case err
         (progn
-          (let* ((media-type (chirp-x-image-type file))
+          (let* ((credentials (chirp-x-credentials))
+                 (media-type (chirp-x-image-type file))
                  (bytes (chirp-x--file-bytes file))
                  (file-size (length bytes))
                  (segments (chirp-x--upload-segments bytes))
@@ -902,7 +901,7 @@ mutation is retried automatically."
                         'get
                         (lambda (payload)
                           (handle-processing media-id payload (1+ attempt)))
-                        :errback #'fail)))
+                        :credentials credentials :errback #'fail)))
                    (schedule-status
                      (media-id attempt delay)
                      (run-at-time delay nil (lambda () (check-status media-id attempt))))
@@ -938,7 +937,7 @@ mutation is retried automatically."
                              `(("command" . "FINALIZE")
                                ("media_id" . ,media-id)))
                       :content-type "application/x-www-form-urlencoded"
-                      :errback #'fail
+                      :credentials credentials :errback #'fail
                       :required t))
                    (append-segment
                      (media-id remaining segment-index)
@@ -955,7 +954,7 @@ mutation is retried automatically."
                           :data body
                           :content-type content-type
                           :allow-empty t
-                          :errback #'fail
+                          :credentials credentials :errback #'fail
                           :required t)))))
                 (chirp-x--signed-request
                  upload-url 'post
@@ -971,7 +970,7 @@ mutation is retried automatically."
                          (when (equal media-type "image/gif")
                            '(("media_category" . "tweet_gif")))))
                  :content-type "application/x-www-form-urlencoded"
-                 :errback #'fail
+                 :credentials credentials :errback #'fail
                  :required t)))))
       (error
        (funcall error-fn (chirp-x--sanitize-error (error-message-string err)))

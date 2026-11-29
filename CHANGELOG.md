@@ -21,20 +21,23 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Weighted character count, header-line shortcut hints, shaded reply/quote context cards, on-demand attachment previews, discard confirmation on non-empty drafts, native macOS AppKit clipboard paste, and asynchronous `@handle` completion while composing.
 - Inline tweet translation (`T` or `x T`).
 - Pagination with `N` (or moving past the last entry with `n`) across timelines, bookmarks, searches, lists, profiles, threads, notifications, and follower lists.
-- Gapless row-sliced image and video/GIF cover thumbnails.
+- Gapless row-sliced thumbnails for photos, video/GIF covers, and external link previews, including previews inside quoted posts.
 - Upgraded spam and mute filtering (`S` / `C-u S` / `~/.emacs.d/chirp/spam-rules.txt`) with OP/self/following exemptions, author bio and quoted-tweet matching, zero-width and fullwidth anti-evasion normalization, `@handle`, `host:domain`, `A && B`, and `/regexp/` rule syntax, clickable expansion of hidden thread replies with rule labels, and personal mute rule application across Home, Following, Search, and List views.
 
 ### Fixed
 
 - Sign all X API requests (GraphQL reads/writes, REST endpoints including follow/unfollow, and media uploads) with `X-Client-Transaction-Id`, failing closed on writes and falling back cleanly on reads.
-- Separate read-only metrics from clickable action buttons onto distinct lines with distinct faces (`chirp-action-metric-face` vs `chirp-meta-face`): move tweet view counts into the header metadata line and split profile `Posts`/`Joined` from clickable `Following`/`Followers`.
-- Fix GitHub and external link-card preview images by extracting native X GraphQL card metadata when present, propagating buffer rerender callbacks when card images finish downloading, detecting real MIME types from image headers (`image-type-from-file-header`), validating downloaded image files, and retrying transient fetch failures after a short cooldown.
-- Continue sign-in to clipboard or masked paste after all browser profiles fail verification. Verify the environment-selected account when configured, and discard stale login and cached-read callbacks across account changes.
+- Show tweet actions below the post without underlines and view counts in the header. Separate profile `Posts`/`Joined` from clickable `Following`/`Followers`.
+- Display GitHub and other link previews as their images finish downloading. Detect the image format from its contents and retry transient fetch failures after a cooldown. Native X cards take priority and share the per-post fetch limit with other links.
+- Continue sign-in to clipboard or masked paste after all browser profiles fail verification. Verify the environment-selected account when configured. Ignore stale login and cached-read callbacks across session changes, restart quoted-post lookups, and establish a fresh desktop notification baseline.
+- Keep drafts tied to the session that opened them and stop publication if the session changes during attachment upload.
+- Load older posts after a refresh brings the first posts into an empty Home or Following timeline.
+- Keep other views of the same post up to date when one view fails to process a shared response.
+- Display replies, mentions, and quotes in Notifications as timeline posts with the same action buttons, counts, and media. Display notification dates in local time and skip non-notification timeline items.
+- Show who replied to whom in Notifications and omit automatic recipient mentions from the reply body. Group notifications display the avatars supplied by X in a single row that fits the window. Group activity and reply cards share a left margin in graphical and terminal Emacs. The timeline separator between notifications is outside both entries. Avatar rows fit split windows, and linked activity supports opening the post in a browser.
 - Decrypt supported Chromium cookies inside Emacs so the key stays out of subprocess arguments.
 - Recognize a confirmed post ID when X also reports an optional field error, preserving the successful outcome for posts, replies, and quotes.
 - Retain excess activity notifications for the next page and fit oversized media previews inside narrow windows.
-
-- Sign GraphQL write mutations (including posts, replies, and quotes) with pure-Elisp `X-Client-Transaction-Id` headers, browser `User-Agent` / `X-Client-UUID` headers, and canonical quote `attachment_url` paths to prevent X error 226 rejections, and unify authentication across GUI, terminal, and SSH Emacs by removing the separate WebKit session stack.
 - Show the quota and retry headers X supplies with posting restrictions and rate-limit errors.
 - Update the X operation used to publish standard posts, replies, and quotes to match the current web client.
 - Keep pagination on the selected search ordering while switching between Top and Latest.

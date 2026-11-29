@@ -89,8 +89,7 @@
                      (setq posts-callback callback)))
                   ((symbol-function 'chirp-display-buffer) #'ignore)
                   ((symbol-function 'chirp-media-prefetch-user) #'ignore)
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-profile-open "alice" buffer)
           (funcall user-callback
                    '(:kind user :handle "alice" :name "Alice" :bio "" :posts 12 :following 3 :followers 4)
@@ -135,8 +134,7 @@
                      (setq posts-callback callback)))
                   ((symbol-function 'chirp-display-buffer) #'ignore)
                   ((symbol-function 'chirp-media-prefetch-user) #'ignore)
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-profile-open "alice" buffer)
           (with-current-buffer buffer
             (should (equal chirp--status-text "Loading profile...")))
@@ -177,8 +175,7 @@
                    (lambda (_buffer token)
                      (eq token 'profile-token)))
                   ((symbol-function 'chirp-display-buffer) #'ignore)
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-profile--render
            buffer "@alice" #'ignore user first-page 'posts '(posts)
            :timeline-ready t
@@ -214,8 +211,7 @@
                    (lambda (_buffer token)
                      (eq token 'profile-token)))
                   ((symbol-function 'chirp-display-buffer) #'ignore)
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-profile--render
            buffer "@alice · Replies" #'ignore user first-page 'replies
            '(posts replies highlights media)
@@ -255,8 +251,7 @@
                      (setq posts-callback callback)))
                   ((symbol-function 'chirp-display-buffer) #'ignore)
                   ((symbol-function 'chirp-media-prefetch-user) #'ignore)
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-profile-open "alice" buffer)
           (funcall user-callback
                    '(:kind user :handle "alice" :name "Alice" :bio "" :posts 12 :following 3 :followers 4)
@@ -299,8 +294,7 @@
                      (setq posts-callback callback)))
                   ((symbol-function 'chirp-display-buffer) #'ignore)
                   ((symbol-function 'chirp-media-prefetch-user) #'ignore)
-                  ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
-                  ((symbol-function 'chirp-enrich-quoted-tweets) #'ignore))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-profile-open "lucius_chen" buffer)
           (funcall user-callback
                    '(:kind user :handle "lucius_chen" :name "Lucius" :bio "" :posts 12 :following 3 :followers 4)
