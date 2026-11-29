@@ -556,7 +556,6 @@ A QUOTED card opens its post so the parent remains in view."
            (inset (concat prefix "  "))
            (preview (chirp-tweet-article-preview tweet))
            (expand (and (not quoted) (plist-get tweet :article-text) (plist-get tweet :id))))
-      (add-hook 'window-size-change-functions #'chirp-render--refit-window nil t)
       (if (and width chirp-show-tweet-media
                (when-let* ((url (plist-get tweet :article-cover-url)))
                  (chirp-render--insert-card-image url prefix prefix-face width)))
@@ -922,11 +921,33 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
                                     'face 'chirp-media-placeholder-face))
             :padding (make-string (max 1 (string-width placeholder)) ?\s)))))
 
+(defvar-local chirp-render--layout-width nil
+  "Narrowest window body width used to lay out cards and media strips.")
+
+(defun chirp-render--narrowest-window-width (windows)
+  "Return the narrowest graphical body width in WINDOWS, or the TTY width."
+  (cl-loop for window in windows
+           for width = (window-body-width window t)
+           if (display-graphic-p (window-frame window)) minimize width into pixels
+           else minimize width into columns
+           finally return (or pixels columns)))
+
+(defun chirp-render--refit-window ()
+  "Refit this buffer when its narrowest visible window changes width."
+  (let ((width (chirp-render--narrowest-window-width
+                (get-buffer-window-list (current-buffer) nil 'visible))))
+    (when (and width (not (equal width chirp-render--layout-width)))
+      (setq chirp-render--layout-width width)
+      (chirp-request-rerender (current-buffer) 0))))
+
 (defun chirp-render--media-grid-max-width (&optional prefix)
-  "Return the pixel width a band with PREFIX can use in every visible window."
+  "Measure space for a band with PREFIX and refit it on window changes."
   (let ((windows (or (get-buffer-window-list (current-buffer) nil 'visible)
                      (list (selected-window))))
         (remapping face-remapping-alist))
+    (unless chirp-render--layout-width
+      (setq chirp-render--layout-width (chirp-render--narrowest-window-width windows))
+      (add-hook 'window-configuration-change-hook #'chirp-render--refit-window nil t))
     (with-temp-buffer
       (setq-local face-remapping-alist remapping
                   truncate-lines t)
@@ -940,15 +961,10 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
 (defconst chirp-render--media-grid-gap 6
   "Horizontal pixel gap between adjacent media thumbnails in one row.")
 
-(defun chirp-render--refit-window (window)
-  "Refit cards and avatar strips displayed in WINDOW after a resize."
-  (chirp-request-rerender (window-buffer window)))
-
 (defun chirp-render-insert-avatar-strip (actors &optional prefix)
   "Insert one row of ACTORS' avatars in order, indented with PREFIX."
   (when-let* ((actors) (chirp-show-avatars) ((display-images-p))
               (width (chirp-render--media-grid-max-width prefix)))
-    (add-hook 'window-size-change-functions #'chirp-render--refit-window nil t)
     (let* ((size (max 1 chirp-avatar-size))
            (gap chirp-render--media-grid-gap)
            (capacity (/ (+ width gap) (+ size gap)))

@@ -183,7 +183,7 @@ When thumbnails are hidden, Chirp shows compact text placeholders (including alt
 ## Media
 
 - Links appear where the author placed them. Press `RET` or click a link to open its full destination. Attached media and quoted posts take the place of their short links.
-- Photo and video/GIF thumbnails are sliced by text row so point moves smoothly row by row, and the strip fits the available window width. In narrow windows the first preview is center-cropped. A clickable `+N` shows how many items are hidden when space permits.
+- Photo and video/GIF thumbnails are sliced by text row so point moves smoothly row by row, and the strip refits when you resize or split a window. If several windows show the same timeline, the strip fits the narrowest one. The first preview is center-cropped when necessary. A clickable `+N` shows how many items are hidden when space permits.
 - X article cards show the publisher’s cover above the title and excerpt. Click the card or press `RET` to read the article. The full text expands in place when available. Preview-only and quoted cards open the article in its thread. Body illustrations load when you read the full text.
 - Posts with attached photos, videos, or GIFs show the media. For other posts Chirp displays the website card supplied by X, if any. Card images scroll by text row. Press `RET` or click the card to open its page. Set `chirp-link-card-max-per-tweet` to 0 to show only inline links.
 - List views display cached avatars and thumbnails immediately and prefetch missing ones in the background (video/GIF covers use upstream previews or `ffmpeg` when available).

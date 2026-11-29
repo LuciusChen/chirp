@@ -532,7 +532,8 @@ KIND identifies the view."
       (load-page))))
 
 (defun chirp-request-rerender (&optional buffer delay)
-  "Schedule a lightweight rerender of BUFFER after DELAY seconds."
+  "Schedule a cached redraw of BUFFER after DELAY seconds of idle time.
+DELAY defaults to `chirp-rerender-idle-delay'.  Zero queues an immediate redraw."
   (let ((target (or buffer (current-buffer)))
         (wait (or delay chirp-rerender-idle-delay)))
     (when (buffer-live-p target)
@@ -541,18 +542,18 @@ KIND identifies the view."
           (cancel-timer chirp--rerender-timer))
         (setq-local
          chirp--rerender-timer
-         (run-with-idle-timer
-          wait nil
-          (lambda (buf)
-            (when (buffer-live-p buf)
-              (with-current-buffer buf
-                (setq-local chirp--rerender-timer nil)
-                (when chirp--rerender-function
-                  (let ((states (mapcar #'chirp-capture-window-state
-                                        (get-buffer-window-list buf nil t))))
-                    (funcall chirp--rerender-function)
-                    (mapc #'chirp-restore-window-state states))))))
-          target))))))
+         (funcall (if (zerop wait) #'run-at-time #'run-with-idle-timer)
+           wait nil
+           (lambda (buf)
+             (when (buffer-live-p buf)
+               (with-current-buffer buf
+                 (setq-local chirp--rerender-timer nil)
+                 (when chirp--rerender-function
+                   (let ((states (mapcar #'chirp-capture-window-state
+                                         (get-buffer-window-list buf nil t))))
+                     (funcall chirp--rerender-function)
+                     (mapc #'chirp-restore-window-state states))))))
+           target))))))
 
 (defun chirp--text-property-at-point (property)
   "Return PROPERTY at point or before it within the line or at buffer end."
