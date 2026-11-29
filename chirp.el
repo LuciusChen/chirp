@@ -33,9 +33,12 @@
 (require 'chirp-profile)
 (require 'chirp-timeline)
 
+(defvar chirp--login-attempt nil
+  "Identity of the current asynchronous login attempt.")
+
 (defun chirp--clear-session-state ()
   "Clear Chirp's in-memory caches and optimistic state."
-  (chirp-backend-clear-cache)
+  (chirp-backend-clear-cache t)
   (clrhash chirp-quoted-tweet-cache)
   (clrhash chirp-tweet-state-overrides)
   (setq chirp-pending-tweet-states (make-hash-table :test #'equal)))
@@ -71,12 +74,12 @@ Optional PROMPT overrides the first prompt string."
 Optional DIAGNOSTIC explains why automatic browser import did not succeed."
   (let ((clip (chirp--clipboard-cookies)))
     (if (and clip
-             (y-or-n-p (format "%sFound X cookies in clipboard (cURL/Cookie). Use them? "
+             (y-or-n-p (format "%sFound X cookies in clipboard (cURL/Cookie).  Use them? "
                                (if diagnostic (concat diagnostic ". ") ""))))
         (list :auth-token (car clip) :ct0 (cdr clip) :browser "clipboard")
       (let ((prompt (if diagnostic
-                        (format "%s. Paste Cookie header or auth_token: " diagnostic)
-                      "No local browser X session found. Paste Cookie header or auth_token: ")))
+                        (format "%s.  Paste Cookie header or auth_token: " diagnostic)
+                      "No local browser X session found.  Paste Cookie header or auth_token: ")))
         (pcase-let ((`(,auth . ,ct0) (chirp--read-login-cookies prompt)))
           (list :auth-token auth :ct0 ct0))))))
 
@@ -116,7 +119,8 @@ Optional DIAGNOSTIC explains why automatic browser import did not succeed."
   "Verify ACQUIRED X session, save it, and invoke COMMAND with ARGS.
 
 Optional ON-FAILURE receives the failure reason string."
-  (let* ((auth-token (plist-get acquired :auth-token))
+  (let* ((attempt chirp--login-attempt)
+         (auth-token (plist-get acquired :auth-token))
          (ct0 (plist-get acquired :ct0))
          (browser (plist-get acquired :browser))
          (credentials (chirp-x-make-credentials auth-token ct0)))
@@ -127,53 +131,60 @@ Optional ON-FAILURE receives the failure reason string."
     (chirp-backend-verify-credentials
      credentials
      (lambda (user _envelope)
-       (chirp-x-save-credentials auth-token ct0)
-       (chirp--clear-session-state)
-       (message "Signed in%s%s."
-                (if-let* ((handle (plist-get user :handle)))
-                    (format " as @%s" handle)
-                  " to X")
-                (if browser (format " (imported from %s)" browser) ""))
-       (apply command args))
+       (when (eq attempt chirp--login-attempt)
+         (setq chirp--login-attempt nil)
+         (let ((env (chirp-x-environment-cookies)))
+           (if (and (or env (plist-get acquired :environment))
+                    (not (equal env (cons auth-token ct0))))
+               (message "Environment credentials changed during sign-in.  Run M-x chirp-login again.")
+             (unless env (chirp-x-save-credentials auth-token ct0))
+             (chirp--clear-session-state)
+             (message "Signed in%s%s."
+                      (if-let* ((handle (plist-get user :handle)))
+                          (format " as @%s" handle)
+                        " to X")
+                      (if browser (format " (imported from %s)" browser) ""))
+             (apply command args)))))
      (lambda (reason)
-       (if on-failure
-           (funcall on-failure reason)
-         (message "%s"
-                  (if browser
-                      (format "Imported %s session failed (%s). Run C-u M-x chirp-login to choose another source."
-                              browser reason)
-                    (format "X sign-in failed: %s" reason))))))))
+       (when (eq attempt chirp--login-attempt)
+         (if on-failure
+             (funcall on-failure reason)
+           (setq chirp--login-attempt nil)
+           (message "X sign-in failed: %s" reason)))))))
 
 (defun chirp--sign-in (command args &optional choose-source-p)
-  "Acquire X session cookies, verify and save them, then run COMMAND with ARGS.
-
-When CHOOSE-SOURCE-P is non-nil, prompt to pick a browser profile, clipboard
-import, or manual entry.  Otherwise, automatically try local browser profiles
-in priority order and fall back to clipboard or manual entry when none exist."
-  (if choose-source-p
-      (chirp--verify-and-open (chirp--select-chosen-login-cookies) command args)
-    (let ((next-candidate (chirp-x-cookies-make-iterator))
-          attempts)
-      (cl-labels
-          ((try-next ()
-             (if-let* ((cand (funcall next-candidate)))
-                 (chirp--verify-and-open
-                  cand command args
-                  (lambda (reason)
-                    (push (cons (plist-get cand :browser) reason) attempts)
-                    (try-next)))
-               (if attempts
-                   (let ((summary (mapconcat
-                                   (lambda (entry)
-                                     (format "%s: %s" (car entry) (cdr entry)))
-                                   (nreverse attempts)
-                                   "; ")))
-                     (message "Local browser X session failed (%s). Run C-u M-x chirp-login to choose another source or import from clipboard."
-                              summary))
-                 (chirp--verify-and-open
-                  (chirp--acquire-fallback-cookies (chirp-x-cookies-last-diagnostic))
-                  command args)))))
-        (try-next)))))
+  "Acquire and verify an X session, then run COMMAND with ARGS.
+With CHOOSE-SOURCE-P, prompt for the source.  Otherwise try local browser
+profiles in turn before offering clipboard or manual entry."
+  (setq chirp--login-attempt (gensym))
+  (let ((env (chirp-x-environment-cookies)))
+    (cond
+     (env
+      (when choose-source-p
+        (user-error "Unset TWITTER_AUTH_TOKEN and TWITTER_CT0 to select another account"))
+      (chirp--verify-and-open
+       (list :auth-token (car env) :ct0 (cdr env) :environment t) command args))
+     (choose-source-p
+      (chirp--verify-and-open (chirp--select-chosen-login-cookies) command args))
+     (t
+      (let ((next-candidate (chirp-x-cookies-make-iterator)))
+        (cl-labels
+            ((try-next (last-error)
+               (if-let* ((cand (funcall next-candidate)))
+                   (chirp--verify-and-open
+                    cand command args
+                    (lambda (reason)
+                      (try-next (format "%s: %s" (plist-get cand :browser) reason))))
+                 (let ((diagnostic (or last-error (chirp-x-cookies-last-diagnostic))))
+                   (if (active-minibuffer-window)
+                       (progn
+                         (setq chirp--login-attempt nil)
+                         (message "X sign-in failed%s.  Run C-u M-x chirp-login to sign in."
+                                  (if diagnostic (format " (%s)" diagnostic) "")))
+                     (chirp--verify-and-open
+                      (chirp--acquire-fallback-cookies diagnostic)
+                      command args))))))
+          (try-next nil)))))))
 
 (defun chirp--open (command &rest args)
   "Call COMMAND with ARGS after obtaining an X session."
@@ -183,10 +194,10 @@ in priority order and fall back to clipboard or manual entry when none exist."
 
 ;;;###autoload
 (defun chirp-login (&optional choose-source)
-  "Import or enter X session cookies, save to `chirp-x-auth-file', and open Home.
-
-With prefix argument CHOOSE-SOURCE, prompt to select a browser or paste
-cookies manually."
+  "Verify the X session and open Home.
+Use environment credentials when configured, otherwise import and save a
+session to `chirp-x-auth-file'.  With prefix argument CHOOSE-SOURCE, prompt
+for the source of the imported session."
   (interactive "P")
   (chirp--sign-in #'chirp-timeline-open-home nil choose-source))
 
@@ -194,6 +205,7 @@ cookies manually."
 (defun chirp-logout ()
   "Remove Chirp's saved X session file and clear in-memory caches."
   (interactive)
+  (setq chirp--login-attempt nil)
   (chirp-x-clear-credentials)
   (chirp--clear-session-state)
   (if (chirp-x-credentials)

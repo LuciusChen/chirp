@@ -9,10 +9,11 @@
 ;;; Code:
 
 (require 'ert)
+(require 'hex-util)
 (require 'cl-lib)
 (require 'chirp-backend)
 (require 'chirp-x-cookies)
-(require 'chirp-timeline)
+(require 'chirp)
 
 (defun chirp-backend-test--timeline-entry (tweet &optional promoted-p)
   "Return one HomeTimeline entry carrying raw TWEET.
@@ -377,15 +378,20 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
        (lambda (items envelope)
          (setq tweets items
                next-cursor (chirp-backend-envelope-next-cursor envelope)))
-       nil 15 "cursor-prev"))
+       nil 15 "cursor-prev")
+      (should (equal (chirp-get variables "cursor") "cursor-prev"))
+      (should (equal next-cursor "cursor-next"))
+      ;; A repeated remote cursor still delivers this page, then ends pagination.
+      (chirp-backend-user-posts
+       "@Alice" (lambda (items envelope)
+                  (should (equal (mapcar #'chirp-tweet-key items) '("1")))
+                  (should-not (chirp-backend-envelope-next-cursor envelope)))
+       nil 15 next-cursor))
     (should (equal (plist-get operation :name) "UserTweets"))
     (should (equal (alist-get "userId" variables nil nil #'string=) "42"))
     (should (equal (alist-get "count" variables nil nil #'string=) 15))
-    (should (equal (alist-get "cursor" variables nil nil #'string=)
-                   "cursor-prev"))
     (should (equal (mapcar (lambda (tweet) (plist-get tweet :id)) tweets)
-                   '("1")))
-    (should (equal next-cursor "cursor-next"))))
+                   '("1")))))
 
 (ert-deftest chirp-backend-lists-merge-direct-collections-and-use-cache ()
   "Accessible lists should merge direct REST collections and reuse the cache."
@@ -1115,6 +1121,62 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
       (insert body)
       (should (equal (chirp-x--decode-response nil nil 'post) (list :error expected))))))
 
+(ert-deftest chirp-backend-account-change-isolates-pending-viewer-reads ()
+  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
+        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
+        (chirp-backend-read-cache-ttl 60)
+        replies received)
+    (cl-letf (((symbol-function 'chirp-x-clear-credentials) #'ignore)
+              ((symbol-function 'chirp-x-credentials) #'ignore)
+              ((symbol-function 'chirp-backend--viewer-request)
+               (lambda (ok fail) (push (cons ok fail) replies))))
+      (chirp-backend-whoami #'ert-fail #'ert-fail)
+      (chirp-logout)
+      (cl-flet ((receive (user _) (push user received)))
+        (chirp-backend-whoami #'receive #'ert-fail)
+        (should (= (length replies) 2))
+        (funcall (car (cadr replies)) "old" nil)
+        (chirp-backend-whoami #'receive #'ert-fail)
+        (funcall (caar replies) "new" nil)
+        (chirp-backend-whoami #'receive #'ert-fail)
+        (should (equal received '("new" "new" "new")))
+        (should (= (length replies) 2))))))
+
+(ert-deftest chirp-x-recognizes-created-post-in-partial-response ()
+  (dolist (case '((200 "123" :success) (403 "123" :error)
+                  (200 nil :error) (200 "invalid" :error)))
+    (pcase-let ((`(,status ,id ,outcome) case))
+      (with-temp-buffer
+        (setq-local url-http-response-status status)
+        (insert (json-encode
+                 `((data . ((create_tweet . ((tweet_results . ((result . ((rest_id . ,id)))))))))
+                   (errors . [((message . "Optional field unavailable")
+                               (path . ["create_tweet" "tweet_results" "result" "card"]))]))))
+        (should (eq (car (chirp-x--decode-response nil nil 'post)) outcome))))))
+
+(ert-deftest chirp-backend-notifications-retains-overflow-before-remote-cursor ()
+  (let* ((entries (mapcar (lambda (id) `((content . ((itemContent . ((id . ,id)))))))
+                          '("1" "2" "3")))
+         (payload (chirp-backend-test--payload-at-path
+                   '("data" "viewer_v2" "user_results" "result" "notification_timeline" "timeline")
+                   `((instructions . (((entries . ,(append entries
+                                                          (list (chirp-backend-test--bottom-cursor "end"))))))))))
+         calls next pages)
+    (cl-letf (((symbol-function 'chirp-x-graphql-request)
+               (lambda (_op variables ok &rest _)
+                 (push (chirp-get variables "cursor") calls)
+                 (funcall ok payload))))
+      (cl-flet ((receive (items env)
+                  (push (mapcar (lambda (item) (chirp-get item "id")) items) pages)
+                  (setq next (chirp-backend-envelope-next-cursor env))))
+        (chirp-backend-notifications #'receive #'ert-fail 2)
+        (chirp-backend-notifications #'receive #'ert-fail 2 next)
+        (should (equal pages '(("3") ("1" "2"))))
+        (should (equal calls '(nil)))
+        (should (equal next "end"))
+        (chirp-backend-notifications #'receive #'ert-fail 2 next)
+        (should (equal calls '("end" nil)))))))
+
 (ert-deftest chirp-thread-paginates-after-locating-the-focus ()
   (let ((chirp-thread-max-results 2)
         (chirp-backend-read-cache-ttl 0)
@@ -1343,38 +1405,26 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 (ert-deftest chirp-x-cookies-pbkdf2-and-chromium-decryption-round-trip ()
   "PBKDF2-SHA1 and Chromium cookie decryption should handle legacy and v24+ blobs."
   ;; RFC 6070 standard PBKDF2-HMAC-SHA1 vectors.
-  (should (equal (chirp-x-cookies--bytes-to-hex
+  (should (equal (encode-hex-string
                   (chirp-x-cookies--pbkdf2-sha1 "password" "salt" 1 20))
                  "0c60c80f961f0e71f3a9b524af6012062fe037a6"))
-  (should (equal (chirp-x-cookies--bytes-to-hex
+  (should (equal (encode-hex-string
                   (chirp-x-cookies--pbkdf2-sha1 "password" "salt" 2 20))
                  "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957"))
-  (let* ((openssl (or (and (file-executable-p "/usr/bin/openssl") "/usr/bin/openssl")
-                      (executable-find "openssl")))
-         (key-hex (chirp-x-cookies--bytes-to-hex
-                   (chirp-x-cookies--pbkdf2-sha1 "peanuts" "saltysalt" 1 16))))
-    (when openssl
-      (cl-flet ((encrypt (plain)
-                  (let ((coding-system-for-read 'binary)
-                        (coding-system-for-write 'binary))
-                    (with-temp-buffer
-                      (set-buffer-multibyte nil)
-                      (insert plain)
-                      (should (zerop (call-process-region
-                                      (point-min) (point-max) openssl t t nil
-                                      "enc" "-aes-128-cbc"
-                                      "-K" key-hex
-                                      "-iv" chirp-x-cookies--chromium-iv)))
-                      (concat "v10" (buffer-string))))))
-        (let ((legacy (encrypt "tok-legacy-123"))
-              (v24 (encrypt (concat (secure-hash 'sha256 ".x.com" nil nil t)
-                                    "tok-v24-456"))))
-          (should (equal (chirp-x-cookies--decrypt-chromium-value
-                          legacy ".x.com" "peanuts" 1)
-                         "tok-legacy-123"))
-          (should (equal (chirp-x-cookies--decrypt-chromium-value
-                          v24 ".x.com" "peanuts" 1)
-                         "tok-v24-456")))))))
+  ;; Fixed ciphertext from an independent implementation, using synthetic data.
+  (skip-unless (and (fboundp 'gnutls-ciphers) (assq 'AES-128-CBC (gnutls-ciphers))))
+  (cl-letf (((symbol-function 'call-process-region)
+             (lambda (&rest _) (ert-fail "Decryption started an external process"))))
+    (dolist (sample '(("c9c67cb09644de24b5e44e493895db8b" . "tok-legacy-123")
+                      ("10a2e44aa79cd3f87d2ce620638938cb0eacfcae5d4f96ebedbb2697f221877094ff4b3409f26615428052f17065e4e4" . "tok-v24-456")
+                      ("c9c67cb09644de24b5e44e493895db8a" . nil)))
+      (should (equal (chirp-x-cookies--decrypt-chromium-value
+                      (concat "v10" (decode-hex-string (car sample))) ".x.com" "peanuts" 1)
+                     (cdr sample))))
+    (cl-letf (((symbol-function 'gnutls-symmetric-decrypt)
+               (lambda (&rest _) (error "Decryption failed"))))
+      (should-not (chirp-x-cookies--decrypt-chromium-value
+                   (concat "v10" (make-string 16 ?a)) ".x.com" "peanuts" 1)))))
 
 (ert-deftest chirp-x-cookies-import-reads-sqlite-and-prefers-newest-browser ()
   "Importer should read unexpired SQLite cookies and compare epochs accurately."

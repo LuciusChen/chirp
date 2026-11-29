@@ -26,6 +26,11 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
+- Continue sign-in to clipboard or masked paste after all browser profiles fail verification. Verify the environment-selected account when configured, and discard stale login and cached-read callbacks across account changes.
+- Decrypt supported Chromium cookies inside Emacs so the key stays out of subprocess arguments.
+- Recognize a confirmed post ID when X also reports an optional field error, preserving the successful outcome for posts, replies, and quotes.
+- Retain excess activity notifications for the next page and fit oversized media previews inside narrow windows.
+
 - Sign GraphQL write mutations (including posts, replies, and quotes) with pure-Elisp `X-Client-Transaction-Id` headers, browser `User-Agent` / `X-Client-UUID` headers, and canonical quote `attachment_url` paths to prevent X error 226 rejections, and unify authentication across GUI, terminal, and SSH Emacs by removing the separate WebKit session stack.
 - Show the quota and retry headers X supplies with posting restrictions and rate-limit errors.
 - Update the X operation used to publish standard posts, replies, and quotes to match the current web client.

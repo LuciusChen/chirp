@@ -215,15 +215,19 @@ Each entry has the form `(OPERATION-NAME . QUERY-ID)', for example
       (delete-file file)))
   (chirp-x-transaction-clear-cache))
 
+(defun chirp-x-environment-cookies ()
+  "Return the X cookie pair supplied by the environment, or nil."
+  (let ((auth (chirp-x--environment-value "TWITTER_AUTH_TOKEN"))
+        (ct0 (chirp-x--environment-value "TWITTER_CT0")))
+    (and auth ct0 (cons auth ct0))))
+
 (defun chirp-x-credentials ()
   "Return configured X credentials across GUI and terminal Emacs, or nil.
 
 Lookup order is environment variables (`TWITTER_AUTH_TOKEN' and `TWITTER_CT0'),
 `chirp-x-auth-file', and finally `auth-source' entries for `x.com'."
   (let* ((pair
-          (or (let ((auth (chirp-x--environment-value "TWITTER_AUTH_TOKEN"))
-                    (ct0 (chirp-x--environment-value "TWITTER_CT0")))
-                (and auth ct0 (cons auth ct0)))
+          (or (chirp-x-environment-cookies)
               (chirp-x--read-auth-file)
               (let ((auth (auth-source-pick-first-password
                            :host "x.com" :user "auth_token"))
@@ -510,6 +514,15 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
    "X write outcome is unknown; the request may have succeeded. "
    "Check X before trying again. " message))
 
+(defun chirp-x-created-tweet-id (payload)
+  "Return the confirmed post ID in a create mutation's PAYLOAD, or nil."
+  (cl-loop for field in '("create_tweet" "notetweet_create" "create_note_tweet")
+           for id = (chirp-get-in payload
+                                  (list "data" field "tweet_results" "result" "rest_id"))
+           when (and (or (integerp id) (stringp id))
+                     (string-match-p "\\`[1-9][0-9]*\\'" (format "%s" id)))
+           return (format "%s" id)))
+
 (defun chirp-x--decode-response (request-status &optional allow-empty method)
   "Decode the current X response buffer for REQUEST-STATUS.
 
@@ -535,6 +548,9 @@ Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
                     (chirp-x--graphql-errors payload))
       (chirp-x-transaction-clear-cache))
     (cond
+     ((and (eq method 'post) http-status (<= 200 http-status 299)
+           (chirp-x-created-tweet-id payload))
+      (list :success payload))
      ((or (eq http-status 401)
           (and (memq http-status '(200 403))
                (seq-some (lambda (item) (memq (chirp-get item "code") '(32 89 353)))

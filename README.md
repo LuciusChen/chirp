@@ -4,11 +4,15 @@
 
 ## Quick Start
 
-Chirp requires GNU Emacs 29.1 or newer with built-in libxml HTML support (and built-in SQLite for automatic browser cookie import). Authentication works identically in graphical Emacs, terminal Emacs (`emacs -nw`), and remote SSH sessions.
+Chirp requires GNU Emacs 29.1 or newer with built-in libxml HTML support. GUI Emacs and `emacs -nw` use the same login flow.
 
-Run `M-x chirp` (or `M-x chirp-login`): Chirp automatically imports your existing `x.com` session cookies from a local browser — checking currently running browsers and your system default browser first, filtering expired cookies, and failing over across browser profiles if a stored session is stale (Firefox, Zen, LibreWolf, Dia, Arc, Chrome, Brave, Edge, Chromium, or Vivaldi — using only Emacs's built-in SQLite plus standard OS crypto tools, with no external CLI or third-party dependencies), verifies them against X, and saves them to `~/.emacs.d/chirp/auth.json` (`0600` permissions; customizable via `chirp-x-auth-file`). On headless machines, Windows, Safari, or when no local browser session is available, `M-x chirp-login` accepts `Copy as cURL` or `Cookie` headers directly from the clipboard or masked manual entry. Use `C-u M-x chirp-login` to pick a specific browser profile, clipboard import, or manual paste, set `chirp-x-cookie-browser` to pin your default browser, set `chirp-x-query-id-overrides` if X rotates a GraphQL query ID, and run `M-x chirp-logout` to remove the saved file.
+Run `M-x chirp` to open Home. On first use, Chirp checks local browser profiles, starting with running browsers and the system default. It supports Firefox, Zen, LibreWolf, Dia, Arc, Chrome, Brave, Edge, Chromium, and Vivaldi on macOS and Linux. Browser import uses Emacs SQLite support. Encrypted Chromium cookies also require GnuTLS AES-128-CBC in Emacs and the system keychain where applicable.
 
-You can also provide credentials through environment variables (`TWITTER_AUTH_TOKEN` and `TWITTER_CT0`) or `auth-source` (`host x.com`, users `auth_token` and `ct0`). Lookup order is environment variables, then `chirp-x-auth-file`, then `auth-source`.
+If no profile provides a working session, the same login offers clipboard import or masked paste. On a desktop, either accepts a copied X request as cURL or its Cookie header containing the session cookies. Over SSH, paste into the terminal when the remote Emacs cannot see the desktop clipboard. Use `C-u M-x chirp-login` to choose a source explicitly, or `chirp-x-cookie-browser` to set a preferred browser.
+
+Chirp saves a verified import to `~/.emacs.d/chirp/auth.json` with mode `0600`. Set `chirp-x-auth-file` to change the path or run `M-x chirp-logout` to remove the file. Credentials take precedence in this order: the environment pair `TWITTER_AUTH_TOKEN` and `TWITTER_CT0`, the saved file, then `auth-source` (host `x.com`, users `auth_token` and `ct0`). When the environment supplies the account, `M-x chirp-login` verifies it without saving a copy. Unset both variables to select a different account.
+
+Set `chirp-x-query-id-overrides` if X rotates a GraphQL query ID.
 
 ### Load Chirp
 
@@ -154,7 +158,7 @@ When thumbnails are hidden, Chirp shows compact text placeholders (including alt
 ## Media
 
 - Tweet permalinks and raw image/video URLs are hidden from the link list; external links stay visible and highlight on hover.
-- Photo and video/GIF thumbnails are sliced by text row so point moves smoothly row by row, and multi-photo grids wrap cleanly within the window width.
+- Photo and video/GIF thumbnails are sliced by text row so point moves smoothly row by row, and the strip fits the available window width. In narrow windows the first preview is center-cropped. A clickable `+N` shows how many items are hidden when space permits.
 - List views display cached avatars and thumbnails immediately and prefetch missing ones in the background (video/GIF covers use upstream previews or `ffmpeg` when available).
 - Press `RET` on a thumbnail to open a photo in `image-mode`, or play a video through `mpv` (falling back to the browser when `mpv` is unavailable).
 - Inside the media viewer, press `n` / `p` to switch items, `c` or `w` to copy the current photo to the clipboard, `D` to download, `o` to open in a browser, and `q` to close.

@@ -7,8 +7,8 @@
 
 ;; Read X's `auth_token' and `ct0' cookies from local Firefox and Chromium
 ;; browser profiles using Emacs's built-in SQLite support plus standard OS
-;; crypto utilities (`openssl', macOS `security', or Linux `secret-tool').
-;; No third-party Emacs packages, Python libraries, or CLI tools are required.
+;; keychain utilities (macOS `security' or Linux `secret-tool').  Encrypted
+;; Chromium cookies require Emacs with GnuTLS AES-128-CBC support.
 
 ;;; Code:
 
@@ -40,9 +40,6 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
 
 (defconst chirp-x-cookies--chromium-epoch-offset 11644473600000000
   "Microseconds between Windows FILETIME (1601) and Unix (1970) epochs.")
-
-(defconst chirp-x-cookies--chromium-iv "20202020202020202020202020202020"
-  "Hex-encoded 16-space IV used by Chromium AES-128-CBC cookie encryption.")
 
 (defconst chirp-x-cookies--browsers-darwin
   '((firefox  :label "Firefox"  :engine firefox
@@ -213,31 +210,21 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
         (aset acc i (logxor (aref acc i) (aref u i)))))
     (substring acc 0 dk-len)))
 
-(defun chirp-x-cookies--bytes-to-hex (bytes)
-  "Encode unibyte BYTES as a lowercase hexadecimal string."
-  (mapconcat (lambda (byte) (format "%02x" byte)) bytes ""))
-
 (defun chirp-x-cookies--aes-128-cbc-decrypt (ciphertext key-bytes)
-  "Decrypt unibyte CIPHERTEXT with 16-byte KEY-BYTES via `openssl'."
-  (let ((openssl (or (and (file-executable-p "/usr/bin/openssl") "/usr/bin/openssl")
-                     (executable-find "openssl"))))
-    (if (not openssl)
-        (progn
-          (chirp-x-cookies--record-issue :missing-tools "openssl")
-          nil)
-      (let ((coding-system-for-read 'binary)
-            (coding-system-for-write 'binary))
-        (with-temp-buffer
-          (set-buffer-multibyte nil)
-          (insert ciphertext)
-          (let ((status (call-process-region
-                         (point-min) (point-max)
-                         openssl t t nil
-                         "enc" "-aes-128-cbc" "-d"
-                         "-K" (chirp-x-cookies--bytes-to-hex key-bytes)
-                         "-iv" chirp-x-cookies--chromium-iv)))
-            (when (and (numberp status) (zerop status))
-              (buffer-string))))))))
+  "Decrypt CIPHERTEXT with KEY-BYTES in Emacs and remove PKCS#7 padding."
+  (if (not (and (fboundp 'gnutls-ciphers)
+                (assq 'AES-128-CBC (gnutls-ciphers))))
+      (progn (chirp-x-cookies--record-issue :missing-tools "GnuTLS AES-128-CBC")
+             nil)
+    (when (and (> (length ciphertext) 0) (zerop (% (length ciphertext) 16)))
+      (when-let* ((plain (car (ignore-errors
+                                (gnutls-symmetric-decrypt
+                                 'AES-128-CBC key-bytes (make-string 16 32) ciphertext))))
+                  ((> (length plain) 0))
+                  (pad (aref plain (1- (length plain))))
+                  ((<= 1 pad 16))
+                  ((string-suffix-p (make-string pad pad) plain)))
+        (substring plain 0 (- pad))))))
 
 (defun chirp-x-cookies--strip-host-prefix (plaintext host-key)
   "Strip Chromium v24+ SHA-256 HOST-KEY prefix from unibyte PLAINTEXT if present."

@@ -914,45 +914,50 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
 (defconst chirp-render--media-overflow-card-width 48
   "Pixel width of the `+N' overflow badge card at the end of a single-row strip.")
 
-(defun chirp-render--media-row-fits-p (cells max-width)
-  "Return non-nil when all CELLS fit on one row within MAX-WIDTH pixels."
-  (or (null cells)
-      (not (and (numberp max-width) (> max-width 0)))
-      (let ((total 0))
-        (cl-loop for cell in cells
-                 for index from 0
-                 do (setq total (+ total
-                                   (if (> index 0) chirp-render--media-grid-gap 0)
-                                   (max 1 (or (plist-get cell :width) 1)))))
-        (<= total max-width))))
+(defun chirp-render--clip-media-cell (cell width)
+  "Center-crop the slices of CELL to WIDTH pixels, or shorten its text."
+  (let* ((left (/ (- (plist-get cell :width) width) 2))
+         (padding (propertize " " 'display `(space :width (,width)))))
+    (plist-put cell :rows
+               (cl-loop for row in (plist-get cell :rows)
+                        for display = (get-text-property 0 'display row)
+                        collect
+                        (if display
+                            (pcase-let ((`((slice ,_ ,y ,_ ,h) ,image) display))
+                              (propertize " " 'display `((slice ,left ,y ,width ,h) ,image)
+                                          'line-height t 'rear-nonsticky '(display)))
+                          (let ((text (truncate-string-to-width
+                                       row (/ width (max 1 (frame-char-width))))))
+                            (if (string-empty-p text) padding text)))))
+    (plist-put cell :padding padding)
+    (plist-put cell :width width)))
 
 (defun chirp-render--fit-media-single-row (cells max-width)
-  "Fit CELLS onto one horizontal row within MAX-WIDTH pixels.
-
-Return `(VISIBLE . HIDDEN-COUNT)' where VISIBLE always keeps at least the first
-cell and reserves space for an overflow `+N' card whenever items are omitted."
-  (if (chirp-render--media-row-fits-p cells max-width)
-      (cons cells 0)
-    (let* ((budget (max 1 (- max-width
-                             chirp-render--media-grid-gap
-                             chirp-render--media-overflow-card-width)))
-           (remaining cells)
-           visible
-           (used 0)
-           (keep-going t))
-      (while (and remaining keep-going)
-        (let* ((cell (car remaining))
-               (width (max 1 (or (plist-get cell :width) 1)))
-               (gap (if visible chirp-render--media-grid-gap 0)))
-          (if (or (null visible)
-                  (<= (+ used gap width) budget))
-              (progn
-                (push cell visible)
-                (setq used (+ used gap width)
-                      remaining (cdr remaining)))
-            (setq keep-going nil))))
-      (setq visible (nreverse visible))
-      (cons visible (length remaining)))))
+  "Return (VISIBLE . HIDDEN-COUNT) for CELLS fitting within MAX-WIDTH pixels.
+When even a badge and a slice cannot fit together, show the first item alone.
+Every item opens the full gallery."
+  (let ((gap chirp-render--media-grid-gap))
+    (if (or (null max-width)
+            (<= (+ (cl-loop for cell in cells sum (plist-get cell :width))
+                   (* gap (1- (length cells))))
+                max-width))
+        (cons cells 0)
+      (let* ((badge-p (and (cdr cells)
+                           (> max-width (+ gap chirp-render--media-overflow-card-width))))
+             (budget (if badge-p (- max-width gap chirp-render--media-overflow-card-width)
+                       max-width))
+             (first (car cells))
+             (width (plist-get first :width)))
+        (when (> width budget)
+          (chirp-render--clip-media-cell first budget))
+        (let ((used (plist-get first :width))
+              (remaining (cdr cells))
+              (visible (list first)))
+          (while (and remaining
+                      (<= (+ used gap (plist-get (car remaining) :width)) budget))
+            (setq used (+ used gap (plist-get (car remaining) :width)))
+            (push (pop remaining) visible))
+          (cons (nreverse visible) (if badge-p (length remaining) 0)))))))
 
 (defun chirp-render--media-overflow-cell (media index hidden-count row-count row-metrics)
   "Return a `+HIDDEN-COUNT' overflow cell targeting MEDIA at INDEX.
