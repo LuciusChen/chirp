@@ -37,6 +37,7 @@ M-x chirp-me
 M-x chirp-list      ;; choose from your lists in the minibuffer
 M-x chirp-search
 M-x chirp-thread
+M-x chirp-open-url
 M-x chirp-profile
 M-x chirp-profile-followers
 M-x chirp-profile-following-users
@@ -44,7 +45,15 @@ M-x chirp-profile-following-users
 
 If you switch away while `M-x chirp-list` is loading, run it again to pick from the cached lists.
 
+Use `M-x chirp-open-url` to open a post, profile, list, or search from a copied X link. Twitter and common shared-link domains such as `fxtwitter.com` and `fixupx.com` also work. To open supported links from other Emacs buffers in Chirp, add this after loading Chirp. Other links use your usual browser, and `o` in Chirp still opens the current item in that browser.
+
+```elisp
+(add-to-list 'browse-url-handlers '(chirp-url-target . chirp-open-url))
+```
+
 ## Keys
+
+Scrolling near the bottom of a paginated view loads older entries and keeps your reading position. The timeline’s mode line shows the loading status even as avatars and previews appear. The default threshold is 160 characters from the end of the buffer. Set `chirp-auto-load-distance` to `0` to wait for the very bottom or to `nil` for manual paging with `N`. After switching accounts, press `g` in an old view to load the current account’s first page.
 
 - `g`: refresh the current view (on Home and Following, newer posts are merged at the top without clearing the buffer).
 - `TAB`: switch between Home and Following, toggle between `Top` and `Latest` in search buffers, or cycle profile tabs (`Posts`, `Replies`, `Highlights`, `Media`, `Likes`).
@@ -54,6 +63,7 @@ If you switch away while `M-x chirp-list` is loading, run it again to pick from 
 - `RET`: open the item at point (a tweet's thread, a profile, a large media view, a link, or inline `Show more` expansion for article previews).
 - `/`: search X (with minibuffer history; press `TAB` in search results to toggle `Top` and `Latest`).
 - `l` / `R` / `B`: toggle like, repost, or bookmark on the tweet at point; open views preview the new count and revert together if the request fails.
+- In Likes, including the Likes tab on your profile, `l` or `x l` removes your like from the listed post even when point is inside its quoted post. The row disappears when X confirms.
 - `c` / `r` / `Q`: compose a new post, reply to the tweet at point, or quote it.
 - `T`: translate the tweet at point and display the translation underneath.
 - `y`: copy the tweet URL.
@@ -61,7 +71,8 @@ If you switch away while `M-x chirp-list` is loading, run it again to pick from 
 - `m`: open the first media item on the current tweet.
 - `D`: download the media at point, or pick one item from the current tweet (originals for photos, highest-quality variant for videos).
 - `A`: open the author's profile.
-- `S`: add a spam filter phrase from the active region or current tweet text (`C-u S` starts from the author's display name).
+- `k` or `x k`: toggle the author’s X block. The menu shows Block or Unblock when the relationship is known.
+- `S` or `x S`: add a local content rule. Selected text or a link domain at point prefills the prompt. On ordinary text the prompt starts empty. Use `x F` to edit or remove saved rules.
 - `x`: open the transient actions menu.
 - `o`: open the current item in a browser.
 - Mouse: clicking post text (including quoted text) places point; clicking handles, hashtags, quote headings, links, thumbnails, profile tabs, or tweet action metrics activates that target.
@@ -79,7 +90,7 @@ Drafts longer than 280 weighted characters are sent as long-form posts automatic
 
 ## Notifications
 
-Press `i` or run `M-x chirp-notifications` to open Notifications. Replies, mentions, and quotes use the same post layout as the timeline, including media, quoted posts, and the reply, repost, like, quote, and bookmark buttons. Use `n` and `p` to move between notifications, `RET` on a reply to open its thread at that reply, and `N` to load older notifications.
+Press `i` or run `M-x chirp-notifications` to open Notifications. Replies, mentions, and quotes use the same post layout as the timeline, including media, quoted posts, and the reply, repost, like, quote, and bookmark buttons. Use `n` and `p` to move between notifications. Press `RET` on a reply to open its thread with point on that reply. Earlier posts returned by X appear above it, oldest first, and subsequent replies appear below it. The thread uses the timeline’s reply indentation and separators. When X identifies automatic recipients, they appear in the reply context and the body keeps mentions written by the author. Press `RET` on a `↳ replying to … above` line to jump to the parent post.
 
 Replies show the recipient on a separate line below the author. In graphical Emacs, the author has a clickable avatar. Likes and other group notifications show the avatars X supplied, in order, up to the width of the window. Press `RET` or `A` on an avatar to open that profile. On a linked activity, `o` opens the post in your browser. The notification text gives the total when X includes it. When several windows show the same buffer, the avatar row fits the narrowest window.
 
@@ -108,12 +119,11 @@ Tweet translation (`T` or `x T`) defaults to Chinese. Change the target language
 
 Chirp filters spam replies in thread views and applies your personal mute rules across Home, Following, Search, List, and Thread views. Built-in spam defaults apply only to thread replies and automatically exempt the focus tweet, the thread author's own replies, `Related tweet` entries, your own posts, and accounts you follow. Matching inspects text, author bio, display name, handle, expanded links, and quoted tweets after stripping zero-width characters and normalizing whitespace and fullwidth ASCII.
 
-When replies are hidden in a thread, press `RET` or click the `── Conversation · N shown · M hidden (RET to show) ──` heading to toggle showing them with their matched rule labels.
+Threads display the reply chain continuously. When a rule hides replies, use `Show N filtered replies` after the visible posts to reveal them and their matched rules. Press `RET` or click the same control to collapse them again.
 
-Press `S` on a post to save a rule to `~/.emacs.d/chirp/spam-rules.txt` (one rule per line; `#` comments and blank lines ignored) and refresh immediately. Use `C-u S` to prefill `@handle` for the current author, or run `M-x chirp-thread-edit-spam-rules` to edit the file directly. Supported rule forms:
+Press `S` on a post to save a content rule and refresh the view. Use `x F` to list saved rules. Press `a` to add, `RET` to edit, or `d` to delete the rule on the current line. Each change is saved immediately. Press `q` to return to the view. Rules are stored in `~/.emacs.d/chirp/spam-rules.txt`, one per line. Blank lines and lines starting with `#` are ignored. Likes and Bookmarks always bypass local filters. To block an account on X, press `k` on its post or profile. Existing `@handle` rules remain local.
 
 - `phrase`: case-insensitive literal substring
-- `@handle`: exact author handle mute
 - `host:t.me`: link hostname filter (matches exact host and subdomains)
 - `phrase1 && phrase2`: combined rule requiring every fragment
 - `/regexp/`: regular expression match
@@ -161,9 +171,9 @@ When thumbnails are hidden, Chirp shows compact text placeholders (including alt
 
 ## Media
 
-- Tweet permalinks and raw image/video URLs are hidden from the link list; external links stay visible and highlight on hover.
+- Links appear where the author placed them. Press `RET` or click a link to open its full destination. Attached media and quoted posts take the place of their short links.
 - Photo and video/GIF thumbnails are sliced by text row so point moves smoothly row by row, and the strip fits the available window width. In narrow windows the first preview is center-cropped. A clickable `+N` shows how many items are hidden when space permits.
-- External link previews, including GitHub repository cards, also scroll by text row. Press `RET` or click the preview image to open the page. `chirp-link-card-max-per-tweet` limits both fetching and display (default 1, set to 0 to disable). A preview supplied by X takes the first slot.
+- Posts with attached photos, videos, or GIFs show the media. For other posts Chirp displays the website card supplied by X, if any. Card images scroll by text row. Press `RET` or click the card to open its page. Set `chirp-link-card-max-per-tweet` to 0 to show only inline links.
 - List views display cached avatars and thumbnails immediately and prefetch missing ones in the background (video/GIF covers use upstream previews or `ffmpeg` when available).
 - Press `RET` on a thumbnail to open a photo in `image-mode`, or play a video through `mpv` (falling back to the browser when `mpv` is unavailable).
 - Inside the media viewer, press `n` / `p` to switch items, `c` or `w` to copy the current photo to the clipboard, `D` to download, `o` to open in a browser, and `q` to close.

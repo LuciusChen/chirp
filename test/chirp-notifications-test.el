@@ -61,6 +61,48 @@
     (should (equal captured '("Chirp · Reply" "hello")))
     (should-not (text-properties-at 0 (cadr captured)))))
 
+(ert-deftest chirp-notification-ret-opens-the-reply-between-its-parents-and-children ()
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((notification (current-buffer))
+            (root '(:kind tweet :id "1" :text "Root post" :author-handle "bob"))
+            (parent '(:kind tweet :id "2" :text "My question" :author-handle "me" :reply-to-id "1"))
+            (reply '(:kind tweet :id "3" :text "Their answer" :author-handle "alice"
+                           :reply-to-id "2" :reply-to-handle "me"))
+            (child '(:kind tweet :id "4" :text "Later reply" :reply-to-id "3"))
+            (chirp-thread-spam-rules-file nil)
+            (chirp-thread-spam-keywords '("root post"))
+            complete)
+        (with-temp-buffer
+          (let ((thread (current-buffer)))
+            (cl-letf (((symbol-function 'chirp-buffer) (lambda () thread))
+                      ((symbol-function 'chirp-backend-notifications)
+                       (lambda (ok &rest _)
+                         (funcall ok (list `((id . "n") (type . "reply") (tweet . ,reply))) nil)))
+                      ((symbol-function 'chirp-backend-thread)
+                       (lambda (_target ok &rest _) (setq complete ok)))
+                      ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+              (chirp-notifications-open notification)
+              (with-current-buffer (window-buffer)
+                (search-forward "Their answer")
+                (call-interactively (key-binding (kbd "RET"))))
+              (funcall complete (list reply child root parent) nil)
+              (should (eq (window-buffer) thread))
+              (should (equal (chirp-entry-id-at-point) "3"))
+              (should (= (overlay-start chirp--current-entry-overlay) (line-beginning-position)))
+              (should (< (chirp-entry-position-by-id "1") (chirp-entry-position-by-id "2")
+                         (point) (chirp-entry-position-by-id "4")))
+              (let ((context (buffer-string)))
+                (with-temp-buffer
+                  (chirp-render-insert-tweet-list (list root parent reply child))
+                  (should (equal-including-properties context (buffer-string)))))
+              (search-forward "↳ replying to @me above")
+              (backward-char)
+              (call-interactively (key-binding (kbd "RET")))
+              (should (equal (chirp-entry-id-at-point) "2"))
+              (with-current-buffer notification
+                (should-not (chirp-entry-position-by-id "2"))))))))))
+
 (ert-deftest chirp-notifications-unifies-events-and-opens-the-reply-itself ()
   (save-window-excursion
     (with-temp-buffer
@@ -133,6 +175,11 @@
                    (in_reply_to_user_id_str . "22")
                    (in_reply_to_screen_name . "bob")))
          (result `((rest_id . "42") (legacy . ,legacy))))
+    (let ((tweet (chirp-normalize-tweet result)))
+      (should (equal (plist-get tweet :text) "Good point, @alice"))
+      (with-temp-buffer
+        (chirp-render-insert-tweet-list (list tweet))
+        (should (string-match-p "replying to @bob\nGood point, @alice" (buffer-string)))))
     (with-temp-buffer
       (chirp-notifications--insert-row (chirp-backend--post-notification result "77"))
       (should (string-match-p "replying to @bob\n *Good point, @alice" (buffer-string))))

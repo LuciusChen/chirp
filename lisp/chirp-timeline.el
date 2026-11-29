@@ -16,10 +16,6 @@
 (require 'chirp-thread)
 (require 'chirp-x)
 
-(defvar-local chirp-timeline--session nil
-  "Hashed credential session identity that requested this timeline.")
-(put 'chirp-timeline--session 'permanent-local t)
-
 (defun chirp-timeline--set-kind (buffer kind)
   "Record timeline KIND in BUFFER."
   (with-current-buffer buffer
@@ -66,7 +62,8 @@
      :limit (or chirp--timeline-limit chirp-default-max-results)
      :anchor-id (chirp-capture-point-anchor)
      :buffer buffer
-     :refreshing (memq kind '(home following)))))
+     :refreshing (and (memq kind '(home following))
+                      (equal chirp-view-session (chirp-x-session-key))))))
 
 (defun chirp-timeline--buffer-tweets (buffer)
   "Return distinct tweets currently visible in BUFFER."
@@ -120,43 +117,43 @@ newly inserted posts at the top.  Otherwise preserve ANCHOR-ID."
 KIND and LIMIT describe the timeline.  ANCHOR-ID restores point.  EXHAUSTED-P,
 DISPLAY-P, and NEXT-CURSOR control pagination and presentation.  APPEND-AFTER
 is the tail of TWEETS starting with the last previously rendered tweet."
-  (let ((new-tweets (if append-after (cdr append-after) tweets)))
-    (if append-after
-        (with-current-buffer buffer
-          (let ((inhibit-read-only t))
-            (save-excursion
-              (goto-char (point-max))
-              (chirp-render-insert-tweet-list new-tweets (car append-after)))))
-      (chirp-render-into-buffer
-       buffer title refresh
-       (lambda ()
-         (if tweets
-             (chirp-render-insert-tweet-list tweets)
-           (chirp-render-insert-empty
-            (if (eq kind 'bookmarks) "No saved bookmarks.  x actions · g refresh"
-              "No posts returned.  x actions · g refresh"))))))
-    (with-current-buffer buffer
-      (setq chirp--timeline-kind kind
-            chirp--timeline-limit limit
-            chirp--timeline-next-cursor next-cursor
-            chirp--timeline-load-more-function (and kind #'chirp-timeline--load-more)
-            chirp--timeline-exhausted-p exhausted-p)
-      (setq-local chirp--rerender-function
-                  (lambda ()
-                    (chirp-timeline--render
-                     buffer title refresh tweets
-                     :kind kind
-                     :limit limit
-                     :anchor-id (chirp-capture-point-anchor)
-                     :exhausted-p chirp--timeline-exhausted-p
-                     :next-cursor chirp--timeline-next-cursor)))
-      (or (and anchor-id
-               (chirp-restore-point-anchor anchor-id))
-          (chirp-move-point-to-first-entry)))
-    (chirp-clear-status buffer)
-    (when display-p
-      (chirp-display-buffer buffer))
-    (chirp-render-prepare-tweets new-tweets buffer)))
+  (when (eq (car-safe kind) 'likes)
+    (setq tweets (chirp-visible-liked-tweets tweets)
+          append-after (and append-after (memq (car append-after) tweets))))
+  (if append-after
+      (with-current-buffer buffer
+        (let ((inhibit-read-only t))
+          (save-excursion
+            (goto-char (point-max))
+            (chirp-render-insert-tweet-list (cdr append-after) (car append-after)))))
+    (chirp-render-into-buffer
+     buffer title refresh
+     (lambda ()
+       (if tweets
+           (chirp-render-insert-tweet-list tweets)
+         (chirp-render-insert-empty
+          (if (eq kind 'bookmarks) "No saved bookmarks.  x actions · g refresh"
+            "No posts returned.  x actions · g refresh"))))))
+  (with-current-buffer buffer
+    (setq chirp--timeline-kind kind
+          chirp--timeline-limit limit
+          chirp--timeline-next-cursor next-cursor
+          chirp--timeline-load-more-function (and kind #'chirp-timeline--load-more)
+          chirp--timeline-exhausted-p exhausted-p)
+    (setq-local chirp--rerender-function
+                (lambda ()
+                  (chirp-timeline--render
+                   buffer title refresh tweets
+                   :kind kind
+                   :limit limit
+                   :anchor-id (chirp-capture-point-anchor)
+                   :exhausted-p chirp--timeline-exhausted-p
+                   :next-cursor chirp--timeline-next-cursor)))
+    (or (and anchor-id
+             (chirp-restore-point-anchor anchor-id))
+        (chirp-move-point-to-first-entry)))
+  (when display-p
+    (chirp-display-buffer buffer)))
 
 (defun chirp-timeline--filter-tweets (kind tweets)
   "Apply persistent user mute rules to TWEETS for eligible timeline KIND."
@@ -178,7 +175,8 @@ keeps the selected window."
   (with-current-buffer buffer
     (setq-local chirp--request-token nil))
   (setq tweets (chirp-timeline--filter-tweets kind tweets))
-  (let ((next-cursor (chirp-backend-envelope-next-cursor envelope)))
+  (let ((next-cursor (chirp-backend-envelope-next-cursor envelope))
+        (to-prepare tweets))
     (when (and loading-more (equal next-cursor previous-next-cursor))
       (setq next-cursor nil))
     (cond
@@ -192,6 +190,7 @@ keeps the selected window."
         (with-current-buffer buffer
           (setq-local chirp--timeline-exhausted-p exhausted-p)
           (setq-local chirp--timeline-next-cursor next-cursor))
+        (setq to-prepare additions)
         (if additions
             (chirp-timeline--render
              buffer
@@ -200,7 +199,7 @@ keeps the selected window."
              merged-tweets
              :kind kind
              :limit limit
-             :anchor-id anchor-id
+             :anchor-id (chirp-page-anchor buffer anchor-id)
              :exhausted-p exhausted-p
              :append-after boundary
              :next-cursor next-cursor)
@@ -216,6 +215,7 @@ keeps the selected window."
              (effective-next-cursor
               (if previous-tweets previous-next-cursor next-cursor))
              (render-needed (not (equal previous-tweets merged-tweets))))
+        (setq to-prepare (and render-needed merged-tweets))
         (if render-needed
             (chirp-timeline--render
              buffer
@@ -244,7 +244,10 @@ keeps the selected window."
        :exhausted-p (and kind
                          (not next-cursor))
        :display-p (not background)
-       :next-cursor next-cursor)))))
+       :next-cursor next-cursor)
+      (chirp-clear-status buffer)))
+    (when to-prepare
+      (chirp-render-prepare-tweets to-prepare buffer))))
 
 (cl-defun chirp-timeline--open
     (kind &key limit anchor-id buffer loading-more refreshing cursor)
@@ -345,18 +348,29 @@ requests a specific pagination page."
                (chirp-timeline--set-kind buffer kind))))
         (fetch cursor)))))
 
+(defun chirp-timeline-reload-primary ()
+  "Reload open Home and Following feeds after an account relationship changes."
+  (let ((session (chirp-x-session-key)))
+    (dolist (buffer (buffer-list))
+      (with-current-buffer buffer
+        (when (and (memq chirp--timeline-kind '(home following))
+                   chirp--timeline-limit
+                   (equal chirp-view-session session))
+          (chirp-timeline--open chirp--timeline-kind :buffer buffer
+                                :limit chirp--timeline-limit
+                                :anchor-id (chirp-capture-point-anchor)))))))
+
 (defun chirp-timeline--open-primary (kind)
   "Revisit the persistent timeline for KIND, or load it."
   (let* ((session (chirp-x-session-key))
          (buffer (seq-find (lambda (buf)
                              (with-current-buffer buf
                                (and (eq chirp--timeline-kind kind)
-                                    (equal chirp-timeline--session session))))
+                                    (equal chirp-view-session session))))
                            (buffer-list))))
     (if (and buffer (with-current-buffer buffer (or chirp--timeline-limit chirp--request-token)))
         (chirp-display-buffer buffer)
       (setq buffer (or buffer (chirp-buffer)))
-      (with-current-buffer buffer (setq chirp-timeline--session session))
       (chirp-timeline--open kind :buffer buffer))))
 
 (defun chirp-timeline-open-home ()

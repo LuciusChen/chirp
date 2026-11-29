@@ -142,10 +142,10 @@
      ("author" . (("screenName" . "alice")
                   ("name" . "Alice"))))))
 
-(ert-deftest chirp-normalize-tweet-strips-short-urls-and-keeps-article-fields ()
-  "Short links should be removed from display text while article data survives."
+(ert-deftest chirp-normalize-tweet-expands-short-urls-and-keeps-article-fields ()
+  "Short links should resolve in the display text while article data survives."
   (let ((tweet (chirp-test--sample-article-tweet)))
-    (should (equal (plist-get tweet :text) "Read this"))
+    (should (equal (plist-get tweet :text) "Read this https://example.com/article"))
     (should (equal (plist-get tweet :raw-text) "Read this https://t.co/demo"))
     (should (equal (plist-get tweet :urls) '("https://example.com/article")))
     (should (equal (plist-get tweet :article-title) "Longform title"))
@@ -239,7 +239,7 @@
                      ("media" . (,media))
                      ("author" . (("screenName" . "alice")
                                   ("name" . "Alice")))))))
-      (should (equal (plist-get tweet :text) "External Media"))
+      (should (equal (plist-get tweet :text) "External https://example.com/article Media"))
       (should (equal (plist-get tweet :urls)
                      '("https://example.com/article"))))))
 
@@ -269,7 +269,7 @@
 (ert-deftest chirp-normalize-tweet-extracts-multiple-note-tweet-links ()
   "Expanded URLs should survive even when they only appear in note-tweet entities."
   (let ((tweet (chirp-test--sample-note-tweet-with-entity-links)))
-    (should (equal (plist-get tweet :text) "GitHub仓库\n在线阅读"))
+    (should (equal (plist-get tweet :text) "GitHub仓库 https://github.com/example/project\n在线阅读 https://example.com/read"))
     (should (equal (plist-get tweet :urls)
                    '("https://github.com/example/project"
                      "https://example.com/read")))))
@@ -278,7 +278,7 @@
   "Display text should keep `t.co` placeholders when expansion coverage is incomplete."
   (let ((tweet (chirp-test--sample-tweet-with-incomplete-expanded-urls)))
     (should (equal (plist-get tweet :text)
-                   "GitHub仓库 https://t.co/repo 在线阅读 https://t.co/read"))
+                   "GitHub仓库 https://t.co/repo 在线阅读 https://t.co/read\nhttps://github.com/example/project"))
     (should (equal (plist-get tweet :urls)
                    '("https://github.com/example/project")))))
 
@@ -537,18 +537,27 @@
           (should-not opened-thread))))))
 
 (ert-deftest chirp-render-insert-tweet-list-links-replies-via-handle-fallback ()
-  "List rendering should also catch replies linked by handle and conversation."
+  "Resolve a handle to its latest post in the adjacent conversation only."
   (pcase-let ((`(,parent ,reply) (chirp-test--sample-adjacent-reply-tweets-with-handle-fallback)))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list (list parent reply))))
-      (goto-char (point-min))
-      (should (search-forward "↳ replying to @dingyi above" nil t))
-      (should (equal (get-text-property (match-beginning 0) 'chirp-reply-parent-id)
-                     "200")))))
+      (let* ((inhibit-read-only t)
+             (repeat-author '(:kind tweet :id "202" :author-handle "DingYi"
+                                    :reply-to-id "201" :conversation-id "200"))
+             (latest-reply (plist-put (copy-sequence reply) :id "203"))
+             (unrelated '(:id "300" :kind tweet))
+             (detached (plist-put (copy-sequence reply) :id "204")))
+        (chirp-render-insert-tweet-list (list parent reply repeat-author))
+        (chirp-render-insert-tweet-list (list latest-reply unrelated detached) repeat-author)
+        (goto-char (chirp-entry-position-by-id (plist-get reply :id)))
+        (back-to-indentation)
+        (should (equal (get-text-property (point) 'chirp-reply-parent-id) "200"))
+        (goto-char (chirp-entry-position-by-id "203"))
+        (back-to-indentation)
+        (should (equal (get-text-property (point) 'chirp-reply-parent-id) "202"))
+        (goto-char (chirp-entry-position-by-id "204"))
+        (back-to-indentation)
+        (should-not (get-text-property (point) 'chirp-reply-parent-id))))))
 
 (ert-deftest chirp-render-insert-tweet-list-inserts-customizable-separator ()
   "List rendering should place a non-entry separator between tweets."
@@ -622,7 +631,7 @@
       (should-not (string-match-p "- - - -" (buffer-string)))
       (should (string-match-p "\n\n[^\n]*Bob" (buffer-string))))))
 
-(ert-deftest chirp-render-insert-thread-focus-tweet-renders-full-article-body ()
+(ert-deftest chirp-render-thread-focus-renders-full-article-body ()
   "Thread focus rendering should include the full article text."
   (let ((tweet (chirp-test--sample-article-tweet)))
     (with-temp-buffer
@@ -630,13 +639,13 @@
       (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
                 ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
         (let ((inhibit-read-only t))
-          (chirp-render-insert-thread-focus-tweet tweet)))
+          (chirp-render-insert-tweet-list (list tweet) nil (plist-get tweet :id))))
       (let ((rendered (buffer-string)))
         (should (string-match-p "Longform title" rendered))
         (should (string-match-p "First paragraph with details" rendered))
         (should (string-match-p "Second paragraph\\." rendered))))))
 
-(ert-deftest chirp-render-insert-thread-focus-tweet-renders-article-images ()
+(ert-deftest chirp-render-thread-focus-renders-article-images ()
   "Thread focus rendering should show inline article images instead of raw Markdown."
   (let ((tweet (chirp-test--sample-article-tweet-with-image)))
     (with-temp-buffer
@@ -644,48 +653,71 @@
       (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
                 ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
         (let ((inhibit-read-only t))
-          (chirp-render-insert-thread-focus-tweet tweet)))
+          (chirp-render-insert-tweet-list (list tweet) nil (plist-get tweet :id))))
       (let ((rendered (buffer-string)))
         (should (string-match-p "First paragraph\\." rendered))
         (should (string-match-p "Second paragraph\\." rendered))
         (should (string-match-p "\\[image\\]" rendered))
         (should-not (string-match-p "!\\[Cover\\]" rendered))))))
 
-(ert-deftest chirp-render-insert-tweet-renders-link-card-preview ()
-  "Tweet rendering should include cached external link-card previews."
-  (let ((tweet
-         (chirp-normalize-tweet
-          '(("id" . "125")
-            ("text" . "Repo https://t.co/repo")
-            ("urls" . ("https://github.com/example/project"))
-            ("author" . (("screenName" . "alice")
-                         ("name" . "Alice")))))))
+(ert-deftest chirp-render-media-post-keeps-two-inline-links-before-its-quote ()
+  (let* ((raw '((rest_id . "100")
+                (legacy . ((full_text . "优惠 https://t.co/deals\n\nVPS https://t.co/vps https://t.co/photo https://t.co/quote")
+                           (entities . ((urls . (((url . "https://t.co/vps") (display_url . "vps.ding.one")
+                                                  (expanded_url . "https://vps.ding.one/"))
+                                                 ((url . "https://t.co/deals") (display_url . "bfdeals.here")
+                                                  (expanded_url . "https://bfdeals.here/"))))))
+                           (extended_entities . ((media . (((type . "photo") (url . "https://t.co/photo")
+                                                            (media_url_https . "https://pbs.twimg.com/media/1"))))))
+                           (quoted_status_permalink . ((url . "https://t.co/quote")
+                                                       (expanded . "https://x.com/dingyi/status/99")))))
+                (quoted_status_result . ((result . ((rest_id . "99")
+                                                    (legacy . ((full_text . "Quoted video")))))))))
+         (tweet (chirp-normalize-tweet raw))
+         (chirp-show-tweet-media nil))
     (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-link-cards-for-tweet)
-                 (lambda (_tweet)
-                   (list '(:url "https://github.com/example/project"
-                           :title "microsoft/RD-Agent"
-                           :description "Research and development agent"
-                           :image-url "https://opengraph.githubassets.com/demo")))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
-      (let ((rendered (buffer-string)))
-        (should (string-match-p "microsoft/RD-Agent" rendered))
-        (should (string-match-p "Research and development agent" rendered))
-        (should (string-match-p "https://github.com/example/project" rendered))))))
+      (chirp-render-insert-tweet tweet)
+      (goto-char (point-min))
+      (search-forward "优惠 bfdeals.here\n\nVPS vps.ding.one")
+      (should (equal (get-text-property (1- (point)) 'chirp-link-url) "https://vps.ding.one/"))
+      (search-forward "[image]")
+      (search-forward "Quoted video")
+      (goto-char (point-min))
+      (should (= (how-many "bfdeals.here") 1))
+      (should (= (how-many "vps.ding.one") 1))
+      (should-not (search-forward "t.co/" nil t)))))
+
+(ert-deftest chirp-render-shows-the-card-selected-by-x ()
+  (let* ((raw '((rest_id . "125")
+                (note_tweet . ((text . "First https://t.co/a and second https://t.co/b")
+                               (entity_set . ((urls . (((url . "https://t.co/a")
+                                                        (expanded_url . "https://first.example/"))
+                                                       ((url . "https://t.co/b")
+                                                        (expanded_url . "https://v.ps/cloud"))))))))
+                (card . ((legacy . ((name . "summary") (url . "https://t.co/b")
+                                    (binding_values . (((key . "title")
+                                                        (value . ((string_value . "Cloud KVM VPS"))))))))))))
+         (tweet (chirp-normalize-tweet raw)))
+    (dolist (limit '(0 1 2))
+      (let ((chirp-link-card-max-per-tweet limit))
+        (with-temp-buffer
+          (chirp-render-insert-tweet tweet)
+          (goto-char (point-min))
+          (search-forward "First https://first.example/ and second")
+          (if (zerop limit)
+              (progn (search-forward " https://v.ps/cloud")
+                     (should-not (search-forward "Cloud KVM VPS" nil t)))
+            (search-forward "\nCloud KVM VPS\nv.ps")
+            (should (equal (get-text-property (1- (point)) 'chirp-link-url) "https://v.ps/cloud"))
+            (should-not (string-search "https://v.ps/cloud" (buffer-string)))))))))
 
 (ert-deftest chirp-render-link-preview-slices-open-the-page ()
   (let* ((github "https://github.com/example/project")
          (page "https://example.org/story")
-         (chirp-media-link-card-cache (make-hash-table :test #'equal))
-         (tweet (list :kind 'tweet :id "1" :urls (list github)
+         (tweet (list :kind 'tweet :id "1" :link-card (list :url github :image-url "repo-cover")
                       :quoted-tweet (list :kind 'tweet :id "2"
                                           :link-card (list :url page :image-url "cover"))))
          opened)
-    (puthash github (list :url github :image-url "repo-cover") chirp-media-link-card-cache)
     (with-temp-buffer
       (chirp-view-mode)
       (cl-letf (((symbol-function 'chirp-media-thumbnail-image) (lambda (_) '(image :type png)))
@@ -703,7 +735,7 @@
             (should (eq (get-text-property (line-end-position) 'line-height) t))
             (should (eq (get-text-property (point) 'pointer) 'hand))
             (call-interactively (key-binding (kbd "RET")))))
-        (should (equal (nreverse opened) (list page page page github github github)))))))
+        (should (equal (nreverse opened) (list github github github page page page)))))))
 
 (ert-deftest chirp-render-metric-string-uses-action-specific-active-faces ()
   "Liked, bookmarked, and retweeted metrics should use distinct active faces."
@@ -810,7 +842,7 @@
       (should (equal (chirp-entry-url-at-point) "https://x.com/bob/status/456"))
       (should (equal (plist-get (chirp-entry-at-point) :id) "456")))))
 
-(ert-deftest chirp-render-insert-thread-reply-labels-related-tweet ()
+(ert-deftest chirp-render-thread-reply-labels-related-tweet ()
   "Thread replies should visibly distinguish related timeline items."
   (let ((tweet
          (chirp-normalize-tweet
@@ -824,7 +856,7 @@
       (cl-letf (((symbol-function 'chirp-media-avatar-image)
                  (lambda (&rest _args) nil)))
         (let ((inhibit-read-only t))
-          (chirp-render-insert-thread-reply tweet)))
+          (chirp-render-insert-tweet-list (list tweet) nil "focus")))
       (goto-char (point-min))
       (search-forward "Related tweet")
       (let ((label-position (match-beginning 0)))
@@ -834,7 +866,7 @@
         (search-forward "Alice @alice")
         (should (< label-position (match-beginning 0)))))))
 
-(ert-deftest chirp-render-insert-thread-reply-highlights-reply-handle ()
+(ert-deftest chirp-render-thread-reply-highlights-reply-handle ()
   "Thread reply context should highlight only the target handle."
   (let ((tweet '(:kind tweet
                  :id "reply-1"
@@ -847,7 +879,7 @@
       (cl-letf (((symbol-function 'chirp-media-avatar-image)
                  (lambda (&rest _args) nil)))
         (let ((inhibit-read-only t))
-          (chirp-render-insert-thread-reply tweet)))
+          (chirp-render-insert-tweet-list (list tweet) nil "focus")))
       (goto-char (point-min))
       (search-forward "replying to ")
       (should (eq (get-text-property (match-beginning 0) 'face)
@@ -1335,9 +1367,9 @@
 (ert-deftest chirp-thread-article-fetch-needed-for-link-only-or-preview-tweets ()
   "Thread views should enrich article-like tweets when body text is missing."
   (should (chirp-thread--article-fetch-needed-p
-           '(:id "123"
-             :text ""
-             :urls ("https://example.com/article"))))
+           (chirp-normalize-tweet
+            '((rest_id . "123") (text . "https://t.co/article")
+              (urls . ("https://x.com/i/article/123"))))))
   (should (chirp-thread--article-fetch-needed-p
            '(:id "123"
              :text "Read this"
@@ -1374,7 +1406,7 @@
          (tweet (chirp-normalize-tweet
                  `((id . "99") (articleText . ,body) (articleTitle . "A &amp;amp; B")))))
     (with-temp-buffer
-      (chirp-render-insert-thread-focus-tweet tweet)
+      (chirp-render-insert-tweet-list (list tweet) nil (plist-get tweet :id))
       (goto-char (point-min))
       (search-forward "A &amp; B")
       (search-forward label)
@@ -1437,7 +1469,7 @@
                 ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet retweeted)
-          (chirp-render-insert-thread-reply reply)))
+          (chirp-render-insert-tweet-list (list reply) nil "focus")))
       (goto-char (point-min))
       (search-forward "@dotey")
       (should (equal (get-text-property (1- (point)) 'chirp-mention) "@dotey"))

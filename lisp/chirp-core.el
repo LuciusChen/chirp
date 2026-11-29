@@ -11,22 +11,27 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
 (require 'subr-x)
 (require 'browse-url)
 
+(autoload 'chirp-x-session-key "chirp-x")
+
+(declare-function chirp-open-url "chirp" (url &optional new-window))
 (declare-function chirp-backend-envelope-next-cursor "chirp-backend" (envelope))
 (declare-function chirp-backend-tweet "chirp-backend" (tweet-id callback &optional errback))
 (declare-function chirp-profile-open "chirp-profile" (handle &optional buffer mode))
 (declare-function chirp-profile-followers "chirp" (handle))
 (declare-function chirp-profile-following-users "chirp" (handle))
 (declare-function chirp-thread-open "chirp-thread" (tweet-or-url &optional focus-id buffer))
-(declare-function chirp-thread-add-spam-rule "chirp-thread" (&optional authorp))
+(declare-function chirp-thread-add-spam-rule "chirp-thread" ())
 (declare-function chirp-dispatch "chirp-actions" ())
 (declare-function chirp--dispatch-mouse-action "chirp-actions" (event))
 (declare-function chirp-compose-post "chirp-actions" ())
 (declare-function chirp-reply-at-point "chirp-actions" ())
 (declare-function chirp-quote-at-point "chirp-actions" ())
 (declare-function chirp-toggle-retweet-at-point "chirp-actions" ())
+(declare-function chirp-toggle-block-at-point "chirp-actions" ())
 (declare-function chirp-toggle-like-at-point "chirp-actions" ())
 (declare-function chirp-toggle-bookmark-at-point "chirp-actions" ())
 (declare-function chirp-translate-at-point "chirp-actions" ())
@@ -69,7 +74,7 @@ Set it to nil to refresh using the current timeline size instead."
 (defcustom chirp-rerender-idle-delay 0.2
   "Seconds Chirp waits for Emacs to go idle before background rerenders.
 
-This applies to lightweight redraws triggered by async media, link-card, and
+This applies to lightweight redraws triggered by async media and
 quoted-tweet enrichment.  Using an idle timer keeps cursor and mouse movement
 smoother while background data arrives."
   :type 'number
@@ -78,6 +83,13 @@ smoother while background data arrives."
 (defcustom chirp-timeline-load-more-step 20
   "Number of additional posts fetched when loading more timeline items."
   :type 'integer
+  :group 'chirp)
+
+(defcustom chirp-auto-load-distance 160
+  "Load older entries within this many characters of the visible bottom.
+The distance is measured from the end of the window to the end of the
+buffer.  Set this to zero to wait for the bottom or nil for manual paging."
+  :type '(choice (const :tag "Manual paging only" nil) natnum)
   :group 'chirp)
 
 (defcustom chirp-profile-post-limit 15
@@ -144,6 +156,14 @@ commands still work, and displays alt text when X provides it."
 
 (defvar-local chirp--timeline-exhausted-p nil
   "Non-nil when the active timeline has no more older posts to fetch.")
+
+(defvar-local chirp-view-session nil
+  "Login session that supplied the current view.")
+(put 'chirp-view-session 'permanent-local t)
+
+(defvar-local chirp--auto-page-attempt nil
+  "Cursor and buffer end at the last automatic page request.")
+(put 'chirp--auto-page-attempt 'permanent-local t)
 
 (defvar-local chirp--rerender-function nil
   "Function used to redraw the current Chirp view without refetching data.")
@@ -239,6 +259,7 @@ commands still work, and displays alt text when X provides it."
     (define-key map (kbd "r") #'chirp-reply-at-point)
     (define-key map (kbd "Q") #'chirp-quote-at-point)
     (define-key map (kbd "R") #'chirp-toggle-retweet-at-point)
+    (define-key map (kbd "k") #'chirp-toggle-block-at-point)
     (define-key map (kbd "l") #'chirp-toggle-like-at-point)
     (define-key map (kbd "B") #'chirp-toggle-bookmark-at-point)
     (define-key map (kbd "T") #'chirp-translate-at-point)
@@ -282,6 +303,7 @@ commands still work, and displays alt text when X provides it."
   (setq-local mode-line-process
               '((:eval (chirp--mode-line-status-string))))
   (add-hook 'post-command-hook #'chirp--update-current-entry-overlay nil t)
+  (add-hook 'window-scroll-functions #'chirp--observe-scroll nil t)
   (visual-line-mode 1))
 
 (defun chirp--mode-line-status-string ()
@@ -383,6 +405,12 @@ revisited later."
 
 (defun chirp-begin-background-request (buffer title)
   "Start an async request for BUFFER titled TITLE without displaying it yet."
+  (with-current-buffer buffer
+    (let ((session (chirp-x-session-key)))
+      (when (and (derived-mode-p 'chirp-view-mode) (not (equal chirp-view-session session)))
+        (chirp-render-into-buffer buffer title chirp--refresh-function #'ignore))
+      (setq chirp--auto-page-attempt nil
+            chirp-view-session session)))
   (chirp-set-status buffer (format "Loading %s..." title))
   (chirp-begin-request buffer))
 
@@ -561,16 +589,11 @@ Optional PREFETCH loads media for each new item in BUFFER."
 
 (defun chirp--entry-position-backward (start)
   "Return the previous entry start before START."
-  (let ((search-end (max (point-min) start))
-        (probe (text-property-any (point-min) (max (point-min) start)
-                                  'chirp-entry-start t))
-        last)
-    (while probe
-      (setq last probe
-            probe (text-property-any (min (point-max) (1+ probe))
-                                     search-end
-                                     'chirp-entry-start t)))
-    last))
+  (when (> start (point-min))
+    (if (get-text-property (1- start) 'chirp-entry-start)
+        (1- start)
+      (when-let* ((end (previous-single-property-change start 'chirp-entry-start)))
+        (1- end)))))
 
 (defun chirp--current-entry-start ()
   "Return the top-level entry start that contains point, or nil."
@@ -580,16 +603,20 @@ Optional PREFETCH loads media for each new item in BUFFER."
 
 (defun chirp-capture-point-anchor ()
   "Return a stable anchor describing the current point location."
-  (if-let* ((entry-start (chirp--current-entry-start))
-            (entry (get-text-property entry-start 'chirp-entry-item)))
-      (list :entry-id (plist-get entry :id)
-            :offset (- (point) entry-start))
-    (list :position (point))))
+  (if (get-text-property (point) 'chirp-replies-heading)
+      'chirp-replies-heading
+    (if-let* ((entry-start (chirp--current-entry-start))
+              (entry (get-text-property entry-start 'chirp-entry-item)))
+        (list :entry-id (plist-get entry :id)
+              :offset (- (point) entry-start))
+      (list :position (point)))))
 
 (defun chirp-point-position-from-anchor (anchor)
   "Return a buffer position for ANCHOR, or nil when it cannot be restored."
   (cond
    ((null anchor) nil)
+   ((eq anchor 'chirp-replies-heading)
+    (text-property-any (point-min) (point-max) 'chirp-replies-heading t))
    ((and (listp anchor)
          (plist-member anchor :position))
     (max (point-min)
@@ -612,6 +639,7 @@ Optional PREFETCH loads media for each new item in BUFFER."
   "Restore point from ANCHOR, returning non-nil on success."
   (when-let* ((pos (chirp-point-position-from-anchor anchor)))
     (goto-char pos)
+    (chirp--update-current-entry-overlay)
     t))
 
 (defun chirp-buffer-window (&optional buffer)
@@ -655,10 +683,45 @@ Optional PREFETCH loads media for each new item in BUFFER."
   (interactive)
   (cond
    (chirp--timeline-load-more-function
-    (funcall chirp--timeline-load-more-function
-             (or anchor-id (chirp-capture-point-anchor))))
+    (if (equal chirp-view-session (chirp-x-session-key))
+        (progn
+          (when (eq anchor-id :scroll)
+            (setq chirp--auto-page-attempt (cons chirp--timeline-next-cursor (point-max))))
+          (funcall chirp--timeline-load-more-function
+                   (or anchor-id (chirp-capture-point-anchor))))
+      (unless (eq anchor-id :scroll)
+        (user-error "Account changed; refresh this view first"))))
    (chirp--timeline-exhausted-p (message "No older posts."))
    (t (user-error "Current view does not support loading more posts"))))
+
+(defun chirp--observe-scroll (window _start)
+  "Check WINDOW for older entries after redisplay computes its visible end."
+  (when (and chirp-auto-load-distance chirp--timeline-load-more-function
+             chirp--timeline-next-cursor
+             (not (equal chirp--timeline-next-cursor (car chirp--auto-page-attempt))))
+    (run-at-time 0 nil #'chirp--load-visible-page window (current-buffer)
+                 chirp--timeline-next-cursor)))
+
+(defun chirp--load-visible-page (window buffer cursor)
+  "Load CURSOR if WINDOW still shows BUFFER near its end."
+  (when (and (window-live-p window) (eq (window-buffer window) buffer))
+    (with-current-buffer buffer
+      (when (and chirp-auto-load-distance chirp--timeline-load-more-function
+                 (equal cursor chirp--timeline-next-cursor)
+                 (not chirp--timeline-exhausted-p)
+                 (not (memq chirp--status-kind '(loading error)))
+                 (not (equal cursor (car chirp--auto-page-attempt)))
+                 (not (eq (point-max) (cdr chirp--auto-page-attempt)))
+                 (when-let* ((end (window-end window t)))
+                   (<= (- (point-max) end) chirp-auto-load-distance)))
+        (chirp-load-more :scroll)))))
+
+(defun chirp-page-anchor (buffer anchor)
+  "Resolve ANCHOR for a page about to be rendered in BUFFER.
+Automatic scrolling follows the reader's current position during the request."
+  (if (eq anchor :scroll)
+      (with-current-buffer buffer (chirp-capture-point-anchor))
+    anchor))
 
 (defun chirp-next-entry ()
   "Move to the next entry."
@@ -673,7 +736,7 @@ Optional PREFETCH loads media for each new item in BUFFER."
      (goto-char pos))
      ((and chirp--timeline-load-more-function
            (chirp-entry-at-point))
-      (funcall chirp--timeline-load-more-function (chirp-entry-id-at-point)))
+      (chirp-load-more (chirp-entry-id-at-point)))
      ((not chirp--entry-wrap-navigation)
       (user-error "Already at last entry"))
      ((setq pos (chirp--entry-position-forward (point-min)))
@@ -842,8 +905,13 @@ Optional PREFETCH loads media for each new item in BUFFER."
                   (plist-get entry :url)
                   (plist-get entry :profile-url))))
     (if url
-        (browse-url url)
+        (chirp-browse-externally url)
       (user-error "No URL available at point"))))
+
+(defun chirp-browse-externally (url)
+  "Open URL with the user's browser configuration, skipping Chirp's handler."
+  (let ((browse-url-handlers (cl-remove #'chirp-open-url browse-url-handlers :key #'cdr)))
+    (browse-url url)))
 
 (defun chirp-object-p (value)
   "Return non-nil when VALUE looks like an alist-style JSON object."
@@ -951,28 +1019,6 @@ Optional PREFETCH loads media for each new item in BUFFER."
                 "shortUrl")))
    (t nil)))
 
-(defun chirp-normalize-url-list (&rest values)
-  "Normalize URL VALUES into a de-duplicated list of expanded strings."
-  (let ((seen (make-hash-table :test #'equal))
-        items)
-    (dolist (value values (nreverse items))
-      (when (listp value)
-        (dolist (item value)
-          (when-let* ((url (chirp-normalize-url-item item)))
-            (unless (gethash url seen)
-              (puthash url t seen)
-              (push url items))))))))
-
-(defun chirp-extract-tweet-urls (object &optional legacy)
-  "Extract expanded URLs for tweet OBJECT and optional LEGACY payload."
-  (chirp-normalize-url-list
-   (chirp-get object "urls")
-   (chirp-get-in object '("note_tweet" "note_tweet_results" "result" "entity_set" "urls"))
-   (chirp-get-in object '("note_tweet" "entity_set" "urls"))
-   (chirp-get-in object '("entities" "urls"))
-   (and legacy
-        (chirp-get-in legacy '("entities" "urls")))))
-
 (defun chirp-tweet-candidate-urls (tweet)
   "Return likely canonical URLs for TWEET."
   (let ((id (plist-get tweet :id))
@@ -985,20 +1031,6 @@ Optional PREFETCH loads media for each new item in BUFFER."
       (when handle
         (push (format "https://x.com/%s/status/%s" handle id) urls)))
     (delete-dups (delq nil urls))))
-
-(defun chirp-tweet-preview-text (tweet &optional max-length)
-  "Return a short one-paragraph preview for TWEET.
-
-Limit the result to MAX-LENGTH characters when that argument is non-nil."
-  (let* ((limit (or max-length 160))
-         (text (or (plist-get tweet :text)
-                   (chirp-tweet-article-preview tweet limit)
-                   ""))
-         (cleaned (replace-regexp-in-string "[ \t\n\r]+" " " (chirp-clean-text text) t)))
-    (if (<= (length cleaned) limit)
-        cleaned
-      (concat (string-trim-right (substring cleaned 0 (max 0 (- limit 3))))
-              "..."))))
 
 (defun chirp--tweet-permalink-p (url tweet)
   "Return non-nil when URL is a permalink for TWEET."
@@ -1042,25 +1074,67 @@ CONTEXT is a plist containing the current tweet, quoted tweet, and media."
                     tweets)))
      urls)))
 
-(defun chirp-short-url-count (text)
-  "Return how many `t.co` placeholders appear in TEXT."
-  (let ((start 0)
-        (count 0)
-        (value (or text "")))
-    (while (string-match chirp--short-url-regexp value start)
-      (setq count (1+ count)
-            start (match-end 0)))
-    count))
+(defun chirp--flat-link-replacements (text loose replacements media)
+  "Pair short URLs in TEXT with ordered LOOSE URLs from older payloads.
+REPLACEMENTS contains known URL labels.  MEDIA indicates an attached file
+whose short URL was omitted from the payload."
+  (let ((pos 0) missing)
+    (while (string-match chirp--short-url-regexp text pos)
+      (setq pos (match-end 0))
+      (let ((short (match-string 0 text)))
+        (unless (assoc short replacements)
+          (push short missing))))
+    (when (and media (= (length missing) (1+ (length loose)))
+               (string-suffix-p (car missing) text))
+      (push (cons (pop missing) "") replacements))
+    (when (= (length missing) (length loose))
+      (cl-mapc (lambda (short url)
+                 (push (cons short (cdr (assoc url replacements))) replacements))
+               (nreverse missing) loose))
+    replacements))
 
-(defun chirp-strip-short-urls (text)
-  "Remove `t.co` placeholders from TEXT while keeping paragraph structure."
-  (let ((cleaned (or text "")))
-    (setq cleaned (replace-regexp-in-string chirp--short-url-regexp "" cleaned t t))
-    (setq cleaned (replace-regexp-in-string "[ \t]+\\(\n\\)" "\\1" cleaned t))
-    (setq cleaned (replace-regexp-in-string "\\(\n\\)[ \t]+" "\\1" cleaned t))
-    (setq cleaned (replace-regexp-in-string "[ \t]\\{2,\\}" " " cleaned t))
-    (setq cleaned (replace-regexp-in-string "\n\\{3,\\}" "\n\n" cleaned t))
-    (string-trim cleaned)))
+(defun chirp--tweet-link-text (text entities urls media-entities)
+  "Expand links in TEXT using ENTITIES, visible URLS and MEDIA-ENTITIES."
+  (let ((case-fold-search nil) replacements loose used media-shorts)
+    (dolist (entity entities)
+      (when-let* ((url (chirp-normalize-url-item entity)))
+        (let* ((short (chirp-get entity "url" "shortUrl"))
+               (display (chirp-first-nonblank (chirp-get entity "display_url" "displayUrl")))
+               (label (if (member url urls)
+                          (propertize (or display url) 'chirp-link-url url)
+                        "")))
+          (push (cons url label) replacements)
+          (if short
+              (push (cons short label) replacements)
+            (cl-pushnew url loose :test #'equal)))))
+    (dolist (item media-entities)
+      (when-let* ((short (chirp-get item "url"))
+                  ((string-match-p chirp--short-url-regexp short)))
+        (push (cons short "") media-shorts)))
+    (setq replacements (append media-shorts (nreverse replacements))
+          loose (cl-remove-if (lambda (url) (string-search url text)) (nreverse loose)))
+    (when (or loose (and media-entities (not media-shorts)))
+      (setq replacements (chirp--flat-link-replacements
+                          text loose replacements (and media-entities (not media-shorts)))))
+    (let* ((pattern (if replacements
+                        (concat chirp--short-url-regexp "\\|"
+                                (regexp-opt (mapcar #'car replacements)))
+                      chirp--short-url-regexp))
+           (body (replace-regexp-in-string
+                  pattern
+                  (lambda (match)
+                    (let ((label (or (cdr (assoc match replacements))
+                                     (propertize match 'chirp-link-url match))))
+                      (when (and loose (not (string-empty-p label)))
+                        (push (get-text-property 0 'chirp-link-url label) used))
+                      label))
+                  text t t)))
+      (string-join
+       (delq nil (cons (chirp-first-nonblank (string-trim body))
+                       (cl-loop for url in loose
+                                when (and (member url urls) (not (member url used)))
+                                collect (cdr (assoc url replacements)))))
+       "\n"))))
 
 (defun chirp--normalize-markdown-summary (text)
   "Flatten markdown-ish TEXT into a readable single paragraph."
@@ -1230,6 +1304,27 @@ When MAX-COUNT is non-nil, return at most that many images."
       (plist-get tweet :url)
       (plist-get tweet :text)))
 
+(defun chirp-thread-context (focus tweets)
+  "Split TWEETS into (ANCESTORS . OTHERS) relative to FOCUS.
+Follow available parent IDs and return the ancestors oldest first."
+  (if-let* ((parent-id (plist-get focus :reply-to-id)))
+      (let ((by-id (make-hash-table :test #'equal))
+            (in-chain (make-hash-table :test #'eq))
+            ancestors)
+        (dolist (tweet tweets)
+          (let ((id (plist-get tweet :id)))
+            (unless (gethash id by-id)
+              (puthash id tweet by-id))))
+        (while-let ((parent (and parent-id (gethash parent-id by-id)))
+                    ((not (gethash parent in-chain))))
+          (push parent ancestors)
+          (puthash parent t in-chain)
+          (setq parent-id (plist-get parent :reply-to-id)))
+        (cons ancestors (if ancestors
+                            (cl-remove-if (lambda (post) (gethash post in-chain)) tweets)
+                          tweets)))
+    (cons nil tweets)))
+
 (defun chirp-append-unique-tweets (current fetched)
   "Append unique FETCHED tweets to CURRENT and return the merged list."
   (let ((seen (make-hash-table :test #'equal))
@@ -1248,6 +1343,13 @@ When MAX-COUNT is non-nil, return at most that many images."
   (if (plist-member plist prop)
       (plist-get plist prop)
     fallback))
+
+(defun chirp-visible-liked-tweets (tweets)
+  "Return TWEETS from a Likes page, omitting locally confirmed removals."
+  (seq-filter (lambda (tweet)
+                (chirp-plist-override
+                 (gethash (plist-get tweet :id) chirp-tweet-state-overrides) :liked-p t))
+              tweets))
 
 (defun chirp-set-tweet-state-override (tweet-id prop value)
   "Store VALUE as local PROP override for TWEET-ID."
@@ -1373,15 +1475,15 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
      ((chirp-user-like-p direct) direct)
      (t (chirp-find-first-object object #'chirp-user-like-p)))))
 
-(defun chirp--user-relationship (user field viewer-key)
-  "Read boolean FIELD from USER, including its flattened VIEWER-KEY."
+(defun chirp--user-relationship (user field viewer-key &optional missing)
+  "Read boolean FIELD from USER or its flattened VIEWER-KEY, defaulting to MISSING."
   (if-let* ((cell (or (assoc-string viewer-key user)
                       (assoc-string (concat "viewer_" field) user)
                       (assoc-string field (chirp-get user "relationship_perspectives"))
                       (assoc-string field (chirp-get user "legacy")))))
       (chirp-boolean-value (cdr cell))
     ;; A flattened profile may use the same name for a numeric friend count.
-    (eq (chirp-get user field) t)))
+    (if-let* ((flat (assoc-string field user))) (eq (cdr flat) t) missing)))
 
 (defun chirp-normalize-user (object)
   "Normalize OBJECT into a user plist."
@@ -1433,6 +1535,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                   (chirp-get user "created_at")
                   (chirp-get-in user '("core" "created_at"))
                   (chirp-get legacy "created_at")))
+         (blocking (chirp--user-relationship user "blocking" "viewerBlocking" :unknown))
          (avatar-url (chirp-first-nonblank
                       (chirp-get user "profileImageUrl")
                       (chirp-get user "profile_image_url_https")
@@ -1450,7 +1553,8 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
             :following following
             :viewer-following-p (chirp--user-relationship user "following" "viewerFollowing")
             :viewer-followed-by-p (chirp--user-relationship user "followed_by" "viewerFollowedBy")
-            :viewer-blocking-p (chirp--user-relationship user "blocking" "viewerBlocking")
+            :viewer-blocking-p (eq blocking t)
+            :block-state (pcase blocking ('t 'blocked) ('nil 'unblocked))
             :viewer-muting-p (chirp--user-relationship user "muting" "viewerMuting")
             :posts posts
             :joined joined
@@ -1521,26 +1625,19 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
              "\\`https?://\\(?:x\\.com\\|twitter\\.com\\|t\\.co\\|pbs\\.twimg\\.com\\|video\\.twimg\\.com\\)/"
              (downcase url)))))
 
-(defun chirp--expand-card-url (raw-url legacy urls)
-  "Resolve card RAW-URL using LEGACY URL entities and filtered URLS."
-  (let* ((entities (chirp-get-in legacy '("entities" "urls")))
-         (matched
-          (and (stringp raw-url)
-               (cl-loop for entry in (if (vectorp entities)
-                                         (append entities nil)
-                                       entities)
-                        when (equal (chirp-get entry "url") raw-url)
-                        return (chirp-first-nonblank
-                                (chirp-get entry "expanded_url" "unwound_url"))))))
-    (cond
-     ((chirp--external-link-url-p matched) matched)
-     ((chirp--external-link-url-p raw-url) raw-url)
-     (t (seq-find #'chirp--external-link-url-p urls)))))
+(defun chirp--expand-card-url (raw-url entities urls)
+  "Resolve card RAW-URL from ENTITIES and the post's visible URLS."
+  (or (and (chirp--external-link-url-p raw-url) raw-url)
+      (cl-loop for entity in entities
+               for url = (chirp-normalize-url-item entity)
+               when (and raw-url (equal (chirp-get entity "url") raw-url)
+                         (chirp--external-link-url-p url))
+               return url)
+      (and (length= urls 1) (chirp--external-link-url-p (car urls)) (car urls))
+      (and (stringp raw-url) (string-match-p chirp--short-url-regexp raw-url) raw-url)))
 
-(defun chirp--normalize-link-card (object legacy urls)
-  "Extract an external link card plist from OBJECT's native X card, or nil.
-
-LEGACY supplies URL entity expansions and URLS lists filtered tweet URLs."
+(defun chirp--normalize-link-card (object entities urls)
+  "Extract the website card from OBJECT using URL ENTITIES and visible URLS."
   (when-let* ((card (chirp-get object "card"))
               (card-legacy (or (chirp-get card "legacy") card))
               (name (downcase (or (chirp-get card-legacy "name") "")))
@@ -1575,7 +1672,7 @@ LEGACY supplies URL entity expansions and URLS lists filtered tweet URLs."
                    (or (str "card_url")
                        (chirp-first-nonblank (chirp-get card-legacy "url")
                                              (chirp-get card "rest_id")))
-                   legacy urls)))
+                   entities urls)))
         (when (and url (or image-url title description))
           (list :url url
                 :title title
@@ -1827,44 +1924,41 @@ LEGACY supplies URL entity expansions and URLS lists filtered tweet URLs."
                     (format "https://x.com/%s/status/%s" author-handle id))
                (and id (format "https://x.com/i/status/%s" id))))
          (tweet-identity (list :id id :url url :author-handle author-handle))
+         (note (or (chirp-get-in object '("note_tweet" "note_tweet_results" "result"))
+                   (chirp-get object "note_tweet")))
+         (full-text (chirp-get legacy "full_text"))
+         (start (car (chirp-get legacy "display_text_range")))
          (text (chirp-clean-text
                 (chirp-first-nonblank
-                 (chirp-get-in object '("note_tweet" "note_tweet_results" "result" "text"))
-                 (chirp-get-in object '("note_tweet" "text"))
+                 (chirp-get note "text")
                  (chirp-get object "full_text" "text")
-                 (chirp-get legacy "full_text" "text"))))
+                 (if (and (stringp full-text) (integerp start) (<= 1 start (length full-text)))
+                     (substring full-text start)
+                   full-text)
+                 (chirp-get legacy "text"))))
          (quoted-tweet (chirp-normalize-quoted-tweet object))
          (timeline-context
           (pcase (or (chirp-get wrapper "timelineContext" "timeline_context")
                      (chirp-get object "timelineContext" "timeline_context"))
             ("related" 'related)
             (_ nil)))
-         (all-urls (chirp-extract-tweet-urls object legacy))
-         (media
-          (or (chirp-normalize-media-list
-               (or (chirp-get object "media")
-                   (chirp-get-in object '("extended_entities" "media"))
-                   (chirp-get-in legacy '("extended_entities" "media"))
-                   (chirp-get-in legacy '("entities" "media"))))
-              (chirp--normalize-unified-card-media object)))
-         (url-context (list :tweet tweet-identity
-                            :quoted-tweet quoted-tweet
-                            :media media))
-         (media-url-covered-p
-          (and media
-               (cl-some (lambda (candidate)
-                          (or (chirp--media-url-p candidate media)
-                              (chirp--tweet-permalink-p candidate tweet-identity)))
-                        all-urls)))
-         (covered-short-url-count
-          (+ (length all-urls)
-             (if (and media (not media-url-covered-p)) 1 0)))
-         (display-text (if (>= covered-short-url-count
-                               (chirp-short-url-count text))
-                           (chirp-strip-short-urls text)
-                         text))
-         (urls (chirp--filter-display-urls all-urls url-context))
-         (link-card (chirp--normalize-link-card object legacy urls))
+         (entities (append (chirp-get-in note '("entity_set" "urls"))
+                           (chirp-get-in legacy '("entities" "urls"))
+                           (chirp-get-in object '("entities" "urls"))
+                           (chirp-get object "urls")
+                           (when-let* ((permalink (chirp-get legacy "quoted_status_permalink")))
+                             (list permalink))))
+         (media-entities (or (chirp-get object "media")
+                             (chirp-get-in object '("extended_entities" "media"))
+                             (chirp-get-in legacy '("extended_entities" "media"))
+                             (chirp-get-in legacy '("entities" "media"))))
+         (media (or (chirp-normalize-media-list media-entities)
+                    (chirp--normalize-unified-card-media object)))
+         (urls (chirp--filter-display-urls
+                (delete-dups (delq nil (mapcar #'chirp-normalize-url-item entities)))
+                (list :tweet tweet-identity :quoted-tweet quoted-tweet :media media)))
+         (display-text (chirp--tweet-link-text text entities urls media-entities))
+         (link-card (chirp--normalize-link-card object entities urls))
          (article-result
           (chirp-get-in object '("article" "article_results" "result")))
          (article-title (when-let* ((title (chirp-first-nonblank
@@ -1941,6 +2035,7 @@ LEGACY supplies URL entity expansions and URLS lists filtered tweet URLs."
             :author-handle author-handle
             :author-avatar-url (plist-get author-user :avatar-url)
             :author-bio (plist-get author-user :bio)
+            :block-state (plist-get author-user :block-state)
             :author-following-p (plist-get author-user :viewer-following-p)
             :author-self-p (plist-get author-user :self-p)
             :quoted-tweet quoted-tweet

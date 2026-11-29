@@ -33,13 +33,14 @@ exempt from built-in spam rules.  Set this option to nil to disable filtering."
 
 (defcustom chirp-thread-spam-rules-file
   (locate-user-emacs-file "chirp/spam-rules.txt")
-  "File containing persistent user spam and mute rules.
+  "File containing persistent user content filters.
 
 Store one rule per line.  Empty lines and lines beginning with `#' are ignored.
-Supported forms are plain literal phrases, `@handle' exact author mutes,
-`host:domain' URL host filters, `phrase1 && phrase2' combined rules, and
+Supported forms are plain literal phrases, `host:domain' URL host filters,
+`phrase1 && phrase2' combined rules, and
 `/regexp/' regular expressions.  Persistent user rules apply to thread replies
-as well as Home, Following, Search, and List timelines."
+as well as Home, Following, Search, and List timelines.
+Existing `@handle' rules continue to match locally."
   :type 'file
   :group 'chirp)
 
@@ -71,18 +72,6 @@ as well as Home, Following, Search, and List timelines."
       (string-trim
        (replace-regexp-in-string "[[:space:]]+" " " (apply #'string chars))))))
 
-(defun chirp-thread--literal-rule-present-p (rule rules)
-  "Return non-nil when string RULE already occurs in RULES ignoring case."
-  (when-let* ((key (chirp-thread--normalize-spam-rule rule)))
-    (setq key (downcase key))
-    (cl-some
-     (lambda (candidate)
-       (and (stringp candidate)
-            (equal key
-                   (downcase
-                    (or (chirp-thread--normalize-spam-rule candidate) "")))))
-     rules)))
-
 (defun chirp-thread--read-user-spam-rules ()
   "Return user spam rules read from `chirp-thread-spam-rules-file' with caching."
   (when (and (stringp chirp-thread-spam-rules-file)
@@ -113,83 +102,113 @@ as well as Home, Following, Search, and List timelines."
           (setq chirp-thread--user-rules-cache (list file mtime size rules))
           (copy-sequence rules))))))
 
-(defun chirp-thread--effective-spam-rules ()
-  "Return built-in, customized, and persistent spam rules."
-  (let ((rules (copy-tree chirp-thread-spam-keywords)))
-    (dolist (rule (chirp-thread--read-user-spam-rules) rules)
-      (unless (chirp-thread--literal-rule-present-p rule rules)
-        (setq rules (append rules (list rule)))))))
-
-(defun chirp-thread--append-user-spam-rule (rule)
-  "Append RULE to `chirp-thread-spam-rules-file' and clear the file cache."
-  (let* ((file (expand-file-name chirp-thread-spam-rules-file))
-         (directory (file-name-directory file))
-         (needs-newline
-          (and (file-readable-p file)
-               (> (file-attribute-size (file-attributes file)) 0)
-               (with-temp-buffer
-                 (insert-file-contents file)
-                 (not (eq (char-before (point-max)) ?\n))))))
-    (make-directory directory t)
-    (with-temp-buffer
-      (set-buffer-file-coding-system 'utf-8-unix)
-      (when needs-newline
-        (insert "\n"))
-      (insert rule "\n")
-      (write-region (point-min) (point-max) file t 'silent))
-    (setq chirp-thread--user-rules-cache nil)))
-
-(defun chirp-thread--spam-rule-suggestion (authorp)
-  "Return a spam-rule suggestion from point.
-
-When AUTHORP is non-nil, prefer `@handle' for the current author and fall back
-to the author's display name.  Otherwise prefer the active region and then the
-current tweet text."
-  (let ((entry (chirp-entry-at-point)))
-    (chirp-thread--normalize-spam-rule
-     (cond
-      (authorp
-       (if-let* ((handle (plist-get entry :author-handle)))
-           (format "@%s" (string-remove-prefix "@" handle))
-         (plist-get entry :author-name)))
-      ((use-region-p)
-       (buffer-substring-no-properties (region-beginning) (region-end)))
-      ((eq (plist-get entry :kind) 'tweet)
-       (plist-get entry :text))))))
-
-(defun chirp-thread-add-spam-rule (&optional authorp)
-  "Persist one spam or mute rule and refresh the current view.
-
-Use the active region as the initial input, or the current tweet text when no
-region is active.  With prefix argument AUTHORP, suggest `@handle' (or display
-name) for the current author.  Rules support plain phrases, `@handle',
-`host:domain', `A && B', and `/regexp/'."
-  (interactive "P")
-  (let* ((suggestion (chirp-thread--spam-rule-suggestion authorp))
-         (rule (chirp-thread--normalize-spam-rule
-                (read-string "Filter rule (phrase, @handle, host:domain, A && B, /re/): "
-                             suggestion))))
-    (unless rule
-      (user-error "Spam rule cannot be empty"))
-    (when (string-prefix-p "#" rule)
-      (user-error "Spam rule cannot begin with #"))
-    (if (chirp-thread--literal-rule-present-p
-         rule (chirp-thread--effective-spam-rules))
-        (message "Spam rule already exists: %s" rule)
-      (chirp-thread--append-user-spam-rule rule)
-      (when (functionp chirp--refresh-function)
-        (chirp-refresh))
-      (message "Added spam rule: %s" rule))))
-
-(defun chirp-thread-edit-spam-rules ()
-  "Open `chirp-thread-spam-rules-file' for manual editing."
-  (interactive)
+(defun chirp-thread--rules-buffer ()
+  "Return the file buffer shared by rule capture and the rule list."
   (unless (and (stringp chirp-thread-spam-rules-file)
                (not (string-empty-p chirp-thread-spam-rules-file)))
-    (user-error "No user spam rules file is configured"))
+    (user-error "No content rules file is configured"))
   (let ((file (expand-file-name chirp-thread-spam-rules-file)))
     (make-directory (file-name-directory file) t)
-    (find-file file)))
+    (find-file-noselect file)))
+
+(defun chirp-thread--read-rule (initial)
+  "Read and validate a content rule, starting with INITIAL."
+  (let ((rule (chirp-thread--normalize-spam-rule
+               (read-string "Content rule (phrase, host:domain, A && B, /re/): " initial))))
+    (unless (and rule (not (string-prefix-p "#" rule)))
+      (user-error "Enter a content rule"))
+    (pcase (plist-get (chirp-thread--parse-spam-rule rule) :kind)
+      ('handle (user-error "Press k on the author's post or profile to block on X"))
+      ('nil (user-error "Invalid content rule")))
+    rule))
+
+(defun chirp-thread--save-rule (old new)
+  "Append NEW, replace OLD at point, or delete OLD when NEW is nil.
+Return non-nil when the rules file changes."
+  (with-current-buffer (chirp-thread--rules-buffer)
+    (cond
+     ((equal old new) nil)
+     ((and new (not (and old (string-equal-ignore-case old new)))
+           (member-ignore-case new (chirp-thread--read-user-spam-rules)))
+      (message "Content rule already exists: %s" new)
+      nil)
+     (t
+      (when (buffer-modified-p)
+        (user-error "Save your pending edits in %s first" (buffer-name)))
+      (let ((inhibit-read-only t))
+        (save-excursion
+          (save-restriction
+            (widen)
+            (if old
+                (progn
+                  (beginning-of-line)
+                  (delete-region (point) (line-beginning-position 2)))
+              (goto-char (point-max))
+              (unless (bolp) (insert "\n")))
+            (when new (insert new "\n"))))
+        (save-buffer))
+      (setq chirp-thread--user-rules-cache nil)
+      t))))
+
+;;;###autoload
+(defun chirp-thread-add-spam-rule ()
+  "Add a content rule from selected text or the link domain at point.
+Start with empty input on ordinary post text."
+  (interactive)
+  (let* ((initial (if (use-region-p)
+                      (chirp-thread--normalize-spam-rule
+                       (buffer-substring-no-properties (region-beginning) (region-end)))
+                    (when-let* ((url (chirp--text-property-at-point 'chirp-link-url))
+                                (host (url-host (url-generic-parse-url url))))
+                      (concat "host:" host))))
+         (rule (chirp-thread--read-rule initial)))
+    (when (chirp-thread--save-rule nil rule)
+      (when chirp--refresh-function (chirp-refresh))
+      (message "Added content rule: %s" rule))))
+
+(defvar-local chirp-thread--rules-origin nil
+  "Source view and rules modification tick when the list was opened.")
+
+(defun chirp-thread--change-rule (&optional delete)
+  "Edit the rule on the current line, or remove it when DELETE is non-nil."
+  (interactive)
+  (let ((old (chirp-thread--normalize-spam-rule
+              (buffer-substring-no-properties (line-beginning-position) (line-end-position)))))
+    (unless (and old (not (string-prefix-p "#" old))) (user-error "No rule on this line"))
+    (chirp-thread--save-rule old (unless delete (chirp-thread--read-rule old)))))
+
+(defun chirp-thread--delete-rule ()
+  "Remove the current rule from the list."
+  (interactive)
+  (chirp-thread--change-rule t))
+
+(defun chirp-thread--quit-rules ()
+  "Return to the source view and apply changes to its rules."
+  (interactive)
+  (let ((source (car chirp-thread--rules-origin))
+        (changed (not (equal (cdr chirp-thread--rules-origin) (buffer-chars-modified-tick)))))
+    (quit-window)
+    (when (and changed (buffer-live-p source) (eq source (window-buffer)))
+      (with-current-buffer source
+        (when chirp--refresh-function (chirp-refresh))))))
+
+(define-derived-mode chirp-thread--rules-mode special-mode "Chirp Rules"
+  "Manage saved content rules, one per line."
+  (setq-local header-line-format "Content rules    a add    RET edit    d delete    q return"))
+
+(define-key chirp-thread--rules-mode-map (kbd "a") #'chirp-thread-add-spam-rule)
+(define-key chirp-thread--rules-mode-map (kbd "RET") #'chirp-thread--change-rule)
+(define-key chirp-thread--rules-mode-map (kbd "d") #'chirp-thread--delete-rule)
+(define-key chirp-thread--rules-mode-map (kbd "q") #'chirp-thread--quit-rules)
+
+;;;###autoload
+(defun chirp-thread-edit-spam-rules ()
+  "List personal content rules for adding, editing, and removal."
+  (interactive)
+  (let ((source (current-buffer)))
+    (pop-to-buffer (chirp-thread--rules-buffer))
+    (chirp-thread--rules-mode)
+    (setq-local chirp-thread--rules-origin (cons source (buffer-chars-modified-tick)))))
 
 (defun chirp-thread--key (tweet)
   "Return a stable key for TWEET."
@@ -411,8 +430,12 @@ Built-in thread spam defaults are not applied to timeline views.  Setting
   (and (plist-get tweet :id)
        (not (chirp-first-nonblank (plist-get tweet :article-text)))
        (or (chirp-first-nonblank (plist-get tweet :article-title))
-           (and (string-empty-p (or (plist-get tweet :text) ""))
-                (plist-get tweet :urls)))))
+           (and (plist-get tweet :urls)
+                (not (plist-get tweet :link-card))
+                (string-blank-p
+                 (replace-regexp-in-string
+                  chirp--short-url-regexp ""
+                  (or (plist-get tweet :raw-text) (plist-get tweet :text) "")))))))
 
 (defun chirp-thread--maybe-apply-article (tweets article-tweet)
   "Return TWEETS with ARTICLE-TWEET replacing the current focus when ids match."
@@ -423,55 +446,41 @@ Built-in thread spam defaults are not applied to timeline views.  Setting
       (cons article-tweet (cdr tweets))
     tweets))
 
-(defun chirp-thread--render-view
+(cl-defun chirp-thread--render-view
     (buffer title refresh ordered
-            &optional anchor-id display-p tail hidden-entries show-hidden-p)
+            &key anchor-id display-p tail hidden-entries show-hidden-p ancestors)
   "Render ORDERED thread tweets into BUFFER.
 
 TITLE and REFRESH are the usual buffer metadata.  When ANCHOR-ID is non-nil,
 restore point to that entry.  DISPLAY-P shows the buffer.  When TAIL is
-non-nil, append replies after its first entry.  HIDDEN-ENTRIES is either a list
-of `(TWEET . RULE)' pairs or an integer count; when SHOW-HIDDEN-P is non-nil,
-append filtered replies with their matched rule labels."
-  (let* ((focus (car ordered))
-         (replies (cdr ordered))
-         (hidden-count (if (listp hidden-entries)
-                           (length hidden-entries)
-                         (or hidden-entries 0))))
-    (if (and tail (not show-hidden-p))
-        (with-current-buffer buffer
-          (let ((inhibit-read-only t))
-            (save-excursion
-              (if-let* ((heading (text-property-any (point-min) (point-max) 'chirp-replies-heading t)))
-                  (progn (goto-char heading)
-                         (delete-region heading (line-beginning-position 3)))
-                (goto-char (point-max)))
-              (chirp-render-insert-thread-divider (length replies) hidden-count nil)
+non-nil, append replies after its first entry.  HIDDEN-ENTRIES holds
+`(TWEET . RULE)' pairs.  When SHOW-HIDDEN-P is non-nil,
+append filtered replies with their matched rule labels.  ANCESTORS precede
+the focus in conversation order."
+  (let ((focus-id (plist-get (car ordered) :id)))
+    (cl-flet ((insert-posts (posts previous)
+                (chirp-render-insert-tweet-list posts previous focus-id)
+                (when hidden-entries
+                  (chirp-render-insert-filter-toggle (length hidden-entries) show-hidden-p)
+                  (when show-hidden-p
+                    (chirp-render-insert-tweet-list
+                     (mapcar #'car hidden-entries) (car (last ordered)) focus-id hidden-entries)))))
+      (if tail
+          (with-current-buffer buffer
+            (let ((inhibit-read-only t))
               (goto-char (point-max))
-              (dolist (tweet (cdr tail)) (chirp-render-insert-thread-reply tweet)))))
-      (chirp-render-into-buffer
-       buffer title refresh
-       (lambda ()
-         (if focus
-             (progn
-               (chirp-render-insert-thread-focus-tweet focus)
-               (when (or replies (> hidden-count 0))
-                 (chirp-render-insert-thread-divider
-                  (length replies) hidden-count show-hidden-p)
-                 (dolist (tweet replies)
-                   (chirp-render-insert-thread-reply tweet))
-                 (when (and show-hidden-p (consp hidden-entries))
-                   (dolist (entry hidden-entries)
-                     (chirp-render-insert-thread-reply (car entry) (cdr entry))))))
-           (chirp-render-insert-empty "No thread data returned.")))))
+              (when-let* ((footer (text-property-any (point-min) (point) 'chirp-replies-heading t)))
+                (delete-region footer (point)))
+              (insert-posts (cdr tail) (car tail))))
+        (chirp-render-into-buffer
+         buffer title refresh
+         (lambda ()
+           (if ordered
+               (insert-posts (append ancestors ordered) nil)
+             (chirp-render-insert-empty "No thread data returned."))))))
     (with-current-buffer buffer
-      (or (and (eq anchor-id 'chirp-replies-heading)
-               (when-let* ((pos (text-property-any (point-min) (point-max)
-                                                   'chirp-replies-heading t)))
-                 (goto-char pos)
-                 t))
-          (and anchor-id
-               (chirp-restore-point-anchor anchor-id))
+      (or (chirp-restore-point-anchor anchor-id)
+          (and ancestors (chirp-restore-point-anchor focus-id))
           (chirp-move-point-to-first-entry)))
     (when display-p
       (chirp-display-buffer buffer))))
@@ -492,6 +501,7 @@ append filtered replies with their matched rule labels."
                       (chirp-backend-invalidate-article focus-id))
                     (chirp-thread-open request-target focus-id buffer)))
          (saved-ordered nil)
+         (ancestors nil)
          (hidden-entries nil)
          (show-hidden-p nil)
          (all-tweets nil)
@@ -504,9 +514,12 @@ append filtered replies with their matched rule labels."
          (token nil))
     (cl-labels
         ((partition-current ()
-           (pcase-let ((`(,visible . ,hidden)
-                        (chirp-thread--partition-spam-replies all-tweets)))
-             (setq saved-ordered visible
+           (pcase-let* ((focus (car all-tweets))
+                        (`(,parents . ,replies) (chirp-thread-context focus (cdr all-tweets)))
+                        (`(,visible . ,hidden)
+                         (chirp-thread--partition-spam-replies (and focus (cons focus replies)))))
+             (setq ancestors parents
+                   saved-ordered visible
                    hidden-entries hidden)))
          (toggle-hidden ()
            (setq show-hidden-p (not show-hidden-p))
@@ -516,8 +529,10 @@ append filtered replies with their matched rule labels."
                (chirp-render-prepare-tweets hidden-tweets buffer))))
          (render-current (&optional anchor-id display-p tail)
            (chirp-thread--render-view
-            buffer title refresh saved-ordered anchor-id (and display-p (not shown))
-            tail hidden-entries show-hidden-p)
+            buffer title refresh saved-ordered
+            :anchor-id anchor-id :display-p (and display-p (not shown))
+            :tail tail :hidden-entries hidden-entries :show-hidden-p show-hidden-p
+            :ancestors ancestors)
            (when display-p (setq shown t))
            (with-current-buffer buffer
              (setq-local chirp--timeline-next-cursor next-cursor
@@ -540,17 +555,19 @@ append filtered replies with their matched rule labels."
               (lambda (tweets envelope)
                 (when (chirp-request-current-p buffer token)
                   (let* ((cursor (chirp-backend-envelope-next-cursor envelope))
-                         (old-count (length saved-ordered)))
+                         (old-count (length saved-ordered))
+                         (old-ancestors ancestors))
                     (setq next-cursor (unless (equal cursor next-cursor) cursor)
                           loading-more nil
                           all-tweets (chirp-append-unique-tweets all-tweets tweets))
                     (partition-current)
                     (apply-prefetched-article)
-                    (let ((tail (and (not show-hidden-p)
+                    (let ((tail (and (equal old-ancestors ancestors) (not show-hidden-p)
                                      (> old-count 0)
                                      (nthcdr (1- old-count) saved-ordered))))
-                      (render-current anchor-id nil tail)
-                      (chirp-render-prepare-tweets (cdr tail) buffer)))
+                      (render-current (chirp-page-anchor buffer anchor-id) nil tail)
+                      (chirp-render-prepare-tweets
+                       (if tail (cdr tail) (append ancestors saved-ordered)) buffer)))
                   (if next-cursor (chirp-clear-status buffer)
                     (chirp-set-status buffer "End of thread" 'info))))
               (lambda (reason)
@@ -560,7 +577,7 @@ append filtered replies with their matched rule labels."
               next-cursor)))
          (present-current (&optional anchor-id display-p)
            (render-current anchor-id display-p)
-           (chirp-render-prepare-tweets saved-ordered buffer))
+           (chirp-render-prepare-tweets (append ancestors saved-ordered) buffer))
          (apply-prefetched-article ()
            (setq saved-ordered
                  (chirp-thread--maybe-apply-article

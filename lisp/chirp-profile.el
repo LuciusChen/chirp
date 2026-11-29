@@ -79,13 +79,17 @@
 
 (cl-defun chirp-profile--render
     (buffer title refresh user tweets current-mode modes
-            &key anchor-id display-p timeline-ready next-cursor status-message append-after)
+            &key anchor-id display-p timeline-ready next-cursor paging-pending status-message append-after)
   "Render USER and TWEETS into BUFFER with TITLE and REFRESH metadata.
 
 CURRENT-MODE selects one of MODES.  ANCHOR-ID restores point, and DISPLAY-P
 shows the buffer.  TIMELINE-READY controls the empty state.  NEXT-CURSOR and
-STATUS-MESSAGE record pagination and loading status.  APPEND-AFTER is
+STATUS-MESSAGE record pagination and loading status.  PAGING-PENDING holds
+automatic paging until the initial profile requests finish.  APPEND-AFTER is
 the tail starting with the last previously displayed tweet."
+  (when (eq current-mode 'likes)
+    (setq tweets (chirp-visible-liked-tweets tweets)
+          append-after (and append-after (memq (car append-after) tweets))))
   (if append-after
       (with-current-buffer buffer
         (let ((inhibit-read-only t))
@@ -124,19 +128,19 @@ the tail starting with the last previously displayed tweet."
     (setq-local chirp--profile-switch-mode-function
                 (lambda (target)
                   (chirp-profile--switch-mode (plist-get user :handle) target buffer)))
-    (setq-local chirp--timeline-next-cursor next-cursor)
+    (setq-local chirp--timeline-next-cursor (unless paging-pending next-cursor))
     (setq-local chirp--timeline-load-more-function
                 (and timeline-ready
                      (chirp-profile--paginated-mode-p chirp--profile-view-mode)
                      next-cursor
-                     #'chirp-profile-load-more))
+                     #'chirp-profile--load-more))
     (setq-local chirp--timeline-exhausted-p (and timeline-ready (not next-cursor)))
     (setq-local chirp--rerender-function
                 (lambda ()
                   (chirp-profile--render
                    buffer title refresh user tweets current-mode modes
                    :anchor-id (chirp-capture-point-anchor)
-                   :timeline-ready timeline-ready :next-cursor next-cursor
+                   :timeline-ready timeline-ready :next-cursor next-cursor :paging-pending paging-pending
                    :status-message status-message)))
     (or (and anchor-id
              (chirp-restore-point-anchor anchor-id))
@@ -149,6 +153,12 @@ the tail starting with the last previously displayed tweet."
   (interactive)
   (unless chirp--profile-handle
     (user-error "Current view does not support loading more items"))
+  (if (and chirp--request-token (not chirp--timeline-load-more-function))
+      (message "Profile request in progress…")
+    (chirp-load-more anchor-id)))
+
+(defun chirp-profile--load-more (anchor-id)
+  "Fetch the next profile page and preserve ANCHOR-ID."
   (cond
    (chirp--request-token
     (message "Profile request in progress…"))
@@ -183,7 +193,7 @@ the tail starting with the last previously displayed tweet."
                (setq-local chirp--request-token nil))
              (chirp-profile--render
               buffer title refresh saved-user merged saved-mode saved-modes
-              :anchor-id anchor
+              :anchor-id (chirp-page-anchor buffer anchor)
               :append-after tail
               :timeline-ready t
               :next-cursor next-cursor)
@@ -287,6 +297,8 @@ MODE selects the active profile subview and defaults to `posts'."
                 (present-current)))
             chirp-profile-post-limit))
          (present-current ()
+           (when (and user-ready timeline-ready whoami-ready)
+             (with-current-buffer buffer (setq-local chirp--request-token nil)))
            (when user-ready
              (chirp-profile--render
               buffer
@@ -301,6 +313,7 @@ MODE selects the active profile subview and defaults to `posts'."
                                 (chirp-capture-point-anchor)))
               :timeline-ready timeline-ready
               :next-cursor timeline-next-cursor
+              :paging-pending (not whoami-ready)
               :status-message (and timeline-ready timeline-error-message))
              (unless displayed
                (setq displayed t)
@@ -310,10 +323,7 @@ MODE selects the active profile subview and defaults to `posts'."
                       (not content-prefetched))
              (setq content-prefetched t)
              (when saved-tweets
-               (chirp-render-prepare-tweets saved-tweets buffer)))
-           (when (and user-ready timeline-ready whoami-ready)
-             (with-current-buffer buffer
-               (setq-local chirp--request-token nil))))
+               (chirp-render-prepare-tweets saved-tweets buffer))))
          (update-status ()
            (cond
             (timeline-error-message

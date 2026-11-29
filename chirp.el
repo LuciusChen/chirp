@@ -21,6 +21,8 @@
          (dir (file-name-directory (file-truename file))))
     (add-to-list 'load-path (expand-file-name "lisp" dir))))
 
+(require 'browse-url)
+(require 'subr-x)
 (require 'chirp-core)
 (require 'chirp-backend)
 (require 'chirp-x)
@@ -32,6 +34,8 @@
 (require 'chirp-thread)
 (require 'chirp-profile)
 (require 'chirp-timeline)
+(require 'url-parse)
+(require 'url-util)
 
 (defvar chirp--login-attempt nil
   "Identity of the current asynchronous login attempt.")
@@ -192,6 +196,65 @@ profiles in turn before offering clipboard or manual entry."
   (if (chirp-x-credentials)
       (apply command args)
     (chirp--sign-in command args)))
+
+(defconst chirp--url-host-regexp
+  (rx string-start "https://" (optional "www.")
+      (or "x.com" "twitter.com" "fixupx.com" "fxtwitter.com" "d.fxtwitter.com"
+          "vxtwitter.com" "fixvx.com" "twittpr.com")
+      (optional ":443") (or "/" "?" "#" string-end))
+  "HTTPS origins whose supported paths Chirp can open.")
+
+(defun chirp-url-target (url)
+  "Return the Chirp destination for URL, or nil for unsupported links.
+Use this predicate with `browse-url-handlers' and `chirp-open-url'."
+  (when (let ((case-fold-search t)) (string-match-p chirp--url-host-regexp url))
+    (pcase-let* ((`(,path . ,query) (url-path-and-query (url-generic-parse-url url)))
+                 (parts (split-string path "/" t))
+                 (handle (car parts))
+                 (profile (and handle (string-match-p "\\`[a-zA-Z0-9_]+\\'" handle)
+                               (not (member (downcase handle)
+                                            '("home" "i" "search" "messages" "notifications"
+                                              "explore" "settings" "compose" "intent" "login"
+                                              "logout" "signup" "share" "tos" "privacy"))))))
+      (pcase parts
+        ((or 'nil '("home")) '(chirp-timeline-open-home))
+        ('("i" "bookmarks") '(chirp-timeline-open-bookmarks))
+        ('("notifications") '(chirp-notifications-open))
+        ('("search")
+         (let* ((params (url-parse-query-string
+                         (string-replace ";" "%3B" (string-replace "+" " " (or query "")))))
+                (q (cadr (assoc "q" params)))
+                (f (cadr (assoc "f" params))))
+           (when (and q (not (string-blank-p q)) (member f '(nil "top" "live")))
+             (list #'chirp-timeline-open-search (decode-coding-string q 'utf-8)
+                   nil (and (equal f "live") "Latest")))))
+        ((or `("i" "web" "status" ,id)
+             (and (guard (or profile (equal handle "i")))
+                  (or `(,_ "status" ,id)
+                      `(,_ "status" ,id ,(or "photo" "video") ,(pred (string-match-p "\\`[0-9]+\\'"))))))
+         (when (string-match-p "\\`[0-9]+\\'" id) (list #'chirp-thread-open id id)))
+        ((and `(,_ "lists" ,id) (guard (or profile (equal handle "i"))))
+         (when (string-match-p "\\`[0-9]+\\'" id) (list #'chirp-timeline-open-list id)))
+        ((guard profile)
+         (pcase (cdr parts)
+           ('nil (list #'chirp-profile-open handle))
+           ('("followers") (list #'chirp-profile-open-followers handle))
+           ('("following") (list #'chirp-profile-open-following-users handle))
+           ('("likes") (list #'chirp-timeline-open-likes handle))
+           ('("media") (list #'chirp-profile-open handle nil 'media))
+           ('("with_replies") (list #'chirp-profile-open handle nil 'replies))
+           ('("highlights") (list #'chirp-profile-open handle nil 'highlights))))))))
+
+;;;###autoload
+(defun chirp-open-url (url &optional _new-window)
+  "Open the supported X or Twitter URL in Chirp.
+NEW-WINDOW is accepted for compatibility with `browse-url'."
+  (interactive (browse-url-interactive-arg "X URL: "))
+  (if-let* ((target (chirp-url-target url)))
+      (apply #'chirp--open target)
+    (user-error "Unsupported X URL: %s" url)))
+
+(put 'chirp-open-url 'browse-url-browser-kind 'internal)
 
 ;;;###autoload
 (defun chirp-login (&optional choose-source)

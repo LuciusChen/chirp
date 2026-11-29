@@ -686,6 +686,20 @@ ERRBACK receives request failures."
            (funcall error-fn "X profile did not include a numeric user ID")))
        error-fn))))
 
+(defun chirp-backend-block-state (handle callback errback)
+  "Read the signed-in account's block state for HANDLE.
+Call CALLBACK with `blocked' or `unblocked', or ERRBACK with a failure."
+  (chirp-x-api-request
+   'web "1.1/friendships/lookup.json"
+   (lambda (rows)
+     (let* ((row (car rows))
+            (connections (assoc-string "connections" row)))
+       (if (and connections
+                (string-equal-ignore-case handle (or (chirp-get row "screen_name") "")))
+           (funcall callback (if (member "blocking" (cdr connections)) 'blocked 'unblocked))
+         (funcall errback (format "X did not return the relationship for @%s" handle)))))
+   :query `(("screen_name" . ,handle)) :errback errback))
+
 (defun chirp-backend-request (args callback &optional errback)
   "Run direct backend action ARGS and call CALLBACK.
 
@@ -695,6 +709,14 @@ ERRBACK receives a single human-readable string."
       ((or "follow" "unfollow")
        (chirp-backend--relationship-request
         (car args) (cadr args) callback error-fn))
+      ((or "block" "unblock")
+       (chirp-x-api-request
+        'web (if (equal (car args) "block")
+                 "1.1/blocks/create.json"
+               "1.1/blocks/destroy.json")
+        (lambda (payload) (funcall callback payload nil))
+        :method 'post :form `(("screen_name" . ,(cadr args)))
+        :errback error-fn))
       (_
        (if-let* ((request (chirp-backend--mutation-request args)))
            (chirp-x-graphql-request
@@ -827,7 +849,11 @@ FOCUS-ID identifies the post that must appear first on this page."
                    (if-let* ((focus (seq-find (lambda (tweet)
                                                 (chirp-backend--tweet-matches-id-p tweet focus-id))
                                               tweets)))
-                       (setq tweets (cons focus (delq focus tweets)))
+                       (pcase-let ((`(,parents . ,others)
+                                    (chirp-thread-context focus (remq focus tweets))))
+                         ;; Keep the returned conversation context on the first page.
+                         (setq tweets (cons focus (append parents others))
+                               limit (max limit (1+ (length parents)))))
                      (error "X did not return tweet %s in its thread" focus-id)))
                  (chirp-backend--deliver-page tweets (unless (equal next cursor) next) limit callback))
              (error (funcall error-fn (error-message-string err)))))
@@ -878,20 +904,9 @@ pagination."
                        (car (time-convert time 1000)))))))
     (and ms (> ms 0) ms)))
 
-(defun chirp-backend--notification-tweet (result)
-  "Normalize tweet RESULT with its automatic reply recipients removed."
-  (let* ((legacy (chirp-get result "legacy"))
-         (full (chirp-get legacy "full_text"))
-         (start (car (chirp-get legacy "display_text_range"))))
-    ;; The offset belongs to full_text, before URL cleanup or Note Tweet selection.
-    (when (and (stringp full) (integerp start) (<= 1 start (length full)))
-      (push (cons "full_text" (substring full start)) legacy)
-      (push (cons "legacy" legacy) result))
-    (chirp-normalize-tweet result)))
-
 (defun chirp-backend--post-notification (result viewer-id)
   "Return the notification for tweet RESULT in VIEWER-ID's activity feed."
-  (when-let* ((tweet (chirp-backend--notification-tweet result))
+  (when-let* ((tweet (chirp-normalize-tweet result))
               (id (plist-get tweet :id)))
     (let* ((handle (plist-get tweet :author-handle))
            (name (plist-get tweet :author-name))

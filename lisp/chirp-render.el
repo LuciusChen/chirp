@@ -14,6 +14,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'url-parse)
 (require 'chirp-core)
 (require 'chirp-media)
 (require 'nerd-icons nil t)
@@ -54,7 +55,7 @@
   :group 'chirp)
 
 (defface chirp-link-card-title-face
-  '((t :inherit (bold font-lock-doc-face)))
+  '((t :inherit bold))
   "Face used for external link-card titles."
   :group 'chirp)
 
@@ -448,11 +449,19 @@ Precede each line with PREFIX using PREFIX-FACE when provided."
                     end t)
               (let* ((tag (match-string-no-properties 1))
                      (mention (= (aref tag 0) ?@)))
-                (add-text-properties
-                 (match-beginning 1) (match-end 1)
-                 (list (if mention 'chirp-mention 'chirp-hashtag) tag
-                       'face 'chirp-handle-face 'pointer 'hand 'mouse-face 'highlight
-                       'help-echo (if mention "Open profile" "Search hashtag"))))))))
+                (unless (get-text-property (match-beginning 1) 'chirp-link-url)
+                  (add-text-properties
+                   (match-beginning 1) (match-end 1)
+                   (list (if mention 'chirp-mention 'chirp-hashtag) tag
+                         'face 'chirp-handle-face 'pointer 'hand 'mouse-face 'highlight
+                         'help-echo (if mention "Open profile" "Search hashtag")))))))
+          (let ((pos start))
+            (while (< pos end)
+              (let ((next (next-single-property-change pos 'chirp-link-url nil end)))
+                (when-let* ((url (get-text-property pos 'chirp-link-url)))
+                  (put-text-property pos next 'face 'chirp-link-face)
+                  (chirp-render--mark-url-region pos next url))
+                (setq pos next))))))
       (insert "\n")
       (chirp-render--apply-wrap-prefix start (point) prefix prefix-face))))
 
@@ -488,19 +497,25 @@ Precede each line with PREFIX using PREFIX-FACE when provided."
     (chirp-render--insert-face-text
      translation 'chirp-translation-face prefix prefix-face)))
 
-(defun chirp-render--insert-expanded-urls (urls &optional prefix prefix-face)
-  "Insert URLS as separate readable lines.
-
-Precede each line with PREFIX using PREFIX-FACE when provided."
-  (when urls
-    (dolist (url urls)
-      (chirp-render--insert-prefix prefix prefix-face)
-      (let ((start (point)))
-        (insert (propertize url 'face 'chirp-link-face))
-        (let ((end (point)))
-          (insert "\n")
-          (chirp-render--apply-wrap-prefix start (point) prefix prefix-face)
-          (chirp-render--mark-url-region start end url))))))
+(defun chirp-render--insert-tweet-body (tweet prefix prefix-face &optional preview)
+  "Insert TWEET text with PREFIX and PREFIX-FACE, shortening it for PREVIEW."
+  (let* ((text (or (plist-get tweet :text) ""))
+         (end (length text))
+         (card-url (plist-get (chirp-media-tweet-link-card tweet) :url)))
+    ;; A card represents a trailing link.  Keep links inside sentences in place.
+    (when (and card-url (> end 0)
+               (equal card-url (get-text-property (1- end) 'chirp-link-url text)))
+      (setq text (string-trim-right
+                  (substring text 0 (previous-single-property-change
+                                     end 'chirp-link-url text 0)))))
+    (when preview
+      (setq text (replace-regexp-in-string
+                  "[ \t\n\r]+" " " (or (chirp-first-nonblank text)
+                                       (chirp-tweet-article-preview tweet 140) "") t))
+      (when (> (length text) 140)
+        (setq text (concat (string-trim-right (substring text 0 137)) "..."))))
+    (unless (string-empty-p text)
+      (chirp-render--insert-filled-text text prefix prefix-face))))
 
 (defun chirp-render--insert-article-preview (tweet &optional detailp prefix prefix-face)
   "Insert article metadata for TWEET.
@@ -671,22 +686,9 @@ Precede each line with PREFIX using PREFIX-FACE when provided."
        'chirp-link-card-description-face
        prefix
        prefix-face))
-    (when (and url
-               (not (string-empty-p url)))
-      (chirp-render--insert-prefix prefix prefix-face)
-      (let ((line-start (point)))
-        (insert (propertize url 'face 'chirp-link-face))
-        (insert "\n")
-        (chirp-render--apply-wrap-prefix line-start (point) prefix prefix-face)))
-    (insert "\n")
+    (when-let* ((domain (url-host (url-generic-parse-url url))))
+      (chirp-render--insert-face-text domain 'chirp-meta-face prefix prefix-face))
     (chirp-render--mark-url-region start (point) url)))
-
-(defun chirp-render--insert-link-cards (tweet &optional prefix prefix-face)
-  "Insert cached external link-card previews for TWEET.
-
-Precede each line with PREFIX using PREFIX-FACE when provided."
-  (dolist (card (chirp-media-link-cards-for-tweet tweet))
-    (chirp-render--insert-link-card card prefix prefix-face)))
 
 (defun chirp-render--insert-quoted-tweet (tweet &optional prefix prefix-face)
   "Insert the quoted tweet preview inside TWEET.
@@ -718,9 +720,7 @@ quoted-tweet face is used for the nested block."
         (insert "\n")
         (chirp-render--apply-wrap-prefix
          line-start (point) quoted-prefix quoted-prefix-face))
-      (when-let* ((text (chirp-tweet-preview-text quoted 140)))
-        (unless (string-empty-p text)
-          (chirp-render--insert-filled-text text quoted-prefix quoted-prefix-face)))
+      (chirp-render--insert-tweet-body quoted quoted-prefix quoted-prefix-face t)
       (chirp-render--insert-translation
        quoted quoted-prefix quoted-prefix-face)
       (chirp-render--insert-article-preview quoted nil quoted-prefix quoted-prefix-face)
@@ -728,12 +728,13 @@ quoted-tweet face is used for the nested block."
       (chirp-render-insert-media-strip (plist-get quoted :media)
                                        quoted-prefix
                                        quoted-prefix-face)
-      (chirp-render--insert-link-cards quoted quoted-prefix quoted-prefix-face)
+      (when-let* ((card (chirp-media-tweet-link-card quoted)))
+        (chirp-render--insert-link-card card quoted-prefix quoted-prefix-face))
       (add-face-text-property start (point) 'chirp-quoted-tweet-block-face 'append)
       (put-text-property start (point) 'chirp-subentry-item quoted))))
 
 (defun chirp-render--insert-list-reply-context (tweet reply-parent &optional prefix prefix-face)
-  "Insert a lightweight reply context line for TWEET above REPLY-PARENT.
+  "Link TWEET to REPLY-PARENT shown earlier in the view.
 
 Precede the line with PREFIX using PREFIX-FACE when provided."
   (let ((parent-id (plist-get reply-parent :id))
@@ -759,20 +760,16 @@ Precede the line with PREFIX using PREFIX-FACE when provided."
          `(chirp-reply-parent-id ,parent-id
                                  pointer hand))))))
 
-(defun chirp-render--list-reply-parent (tweet chain)
-  "Find the parent of TWEET in the adjacent reply CHAIN, newest first."
-  (let ((id (plist-get tweet :reply-to-id))
-        (handle (plist-get tweet :reply-to-handle))
+(defun chirp-render--index-parent (tweet parents)
+  "Index TWEET in PARENTS for replies later in the same chain."
+  (let ((id (plist-get tweet :id))
+        (handle (plist-get tweet :author-handle))
         (conversation (plist-get tweet :conversation-id)))
-    (seq-find
-     (lambda (candidate)
-       (if id
-           (equal id (plist-get candidate :id))
-         (and handle conversation
-              (string-equal-ignore-case handle (or (plist-get candidate :author-handle) ""))
-              (or (equal conversation (plist-get candidate :id))
-                  (equal conversation (plist-get candidate :conversation-id))))))
-     chain)))
+    (when id (puthash id tweet parents))
+    (when handle
+      (let ((name (downcase handle)))
+        (when id (puthash (cons id name) tweet parents))
+        (when conversation (puthash (cons conversation name) tweet parents))))))
 
 (defun chirp-render--insert-avatar (url size)
   "Insert the cached avatar for URL or reserve SIZE pixels until it loads."
@@ -1118,14 +1115,15 @@ Precede each row with PREFIX using PREFIX-FACE when provided."
                         'pointer 'hand
                         'help-echo "Open profile"))))
 
-(defun chirp-render--insert-tweet
-    (tweet &optional prefix prefix-face show-reply-context article-mode reply-parent)
+(cl-defun chirp-render--insert-tweet
+    (tweet &key prefix prefix-face show-reply-context article-mode reply-parent filtered-rule)
   "Insert TWEET at point, optionally prefixed for thread rendering.
 
 Use PREFIX and PREFIX-FACE for indentation.  When SHOW-REPLY-CONTEXT is
 non-nil, show the reply target.  A string supplies context when no target
 handle is available.  ARTICLE-MODE controls full article rendering, and
-REPLY-PARENT supplies the preceding parent tweet when available."
+REPLY-PARENT supplies the visible parent.  FILTERED-RULE labels a revealed
+reply with its matched rule."
   (let* ((start (point))
          (author (plist-get tweet :author-name))
          (handle (plist-get tweet :author-handle))
@@ -1138,6 +1136,9 @@ REPLY-PARENT supplies the preceding parent tweet when available."
             article-mode))
          (meta-start nil)
          (action-regions nil))
+    (when filtered-rule
+      (chirp-render--insert-face-text (format "[filtered: %s]" filtered-rule)
+                                      'chirp-thread-reply-context-face prefix prefix-face))
     (when reply-parent
       (chirp-render--insert-list-reply-context tweet reply-parent prefix prefix-face))
     (when (and show-reply-context
@@ -1160,7 +1161,7 @@ REPLY-PARENT supplies the preceding parent tweet when available."
       (insert (propertize (if created-at " · " "  ") 'face 'chirp-meta-face))
       (chirp-render--insert-metric 'view view-count))
     (insert "\n")
-    (when show-reply-context
+    (when (and show-reply-context (not reply-parent))
       (if-let* ((target (plist-get tweet :reply-to-handle)))
           (progn
             (chirp-render--insert-prefix prefix prefix-face)
@@ -1170,11 +1171,8 @@ REPLY-PARENT supplies the preceding parent tweet when available."
         (when (stringp show-reply-context)
           (chirp-render--insert-face-text show-reply-context 'chirp-thread-reply-context-face
                                           prefix prefix-face))))
-    (when-let* ((text (plist-get tweet :text)))
-      (unless (string-empty-p text)
-        (chirp-render--insert-filled-text text prefix prefix-face)))
+    (chirp-render--insert-tweet-body tweet prefix prefix-face)
     (chirp-render--insert-translation tweet prefix prefix-face)
-    (chirp-render--insert-quoted-tweet tweet prefix prefix-face)
     (pcase article-mode
       ('full
        (chirp-render--insert-article-body tweet prefix prefix-face))
@@ -1183,11 +1181,12 @@ REPLY-PARENT supplies the preceding parent tweet when available."
        (chirp-render--insert-article-media-preview tweet article-mode prefix prefix-face)
        (when (chirp-render--article-expandable-p tweet article-mode)
          (chirp-render--insert-show-more tweet prefix prefix-face))))
-    (chirp-render--insert-link-cards tweet prefix prefix-face)
-    (chirp-render--insert-expanded-urls (plist-get tweet :urls) prefix prefix-face)
+    (when-let* ((card (chirp-media-tweet-link-card tweet)))
+      (chirp-render--insert-link-card card prefix prefix-face))
     (chirp-render-insert-media-strip (plist-get tweet :media)
                                      prefix
                                      prefix-face)
+    (chirp-render--insert-quoted-tweet tweet prefix prefix-face)
     (setq meta-start (point))
     (chirp-render--insert-prefix prefix prefix-face)
     (push (cons 'reply
@@ -1227,7 +1226,7 @@ REPLY-PARENT supplies the preceding parent tweet when available."
   "Insert TWEET at point.
 Show the reply target or NOTIFICATION-CONTEXT below the author when supplied.
 Indent the card with PREFIX."
-  (chirp-render--insert-tweet tweet prefix nil notification-context))
+  (chirp-render--insert-tweet tweet :prefix prefix :show-reply-context notification-context))
 
 (defun chirp-render--tweet-separator-line ()
   "Return the tweet separator line, or nil when disabled."
@@ -1248,57 +1247,49 @@ Indent the card with PREFIX."
     (insert (propertize line 'face 'chirp-tweet-separator-face))
     (insert "\n")))
 
-(defvar-local chirp-render--reply-chain nil
-  "Adjacent reply chain at the end of the last rendered tweet list.")
+(defvar-local chirp-render--reply-parents nil
+  "Post IDs and conversation/author pairs in the current reply chain.")
 
-(defun chirp-render-insert-tweet-list (tweets &optional previous)
-  "Insert TWEETS, continuing the adjacent reply chain ending at PREVIOUS."
-  (unless (and previous (eq previous (car chirp-render--reply-chain)))
-    (setq chirp-render--reply-chain (and previous (list previous))))
+(defvar-local chirp-render--last-tweet nil
+  "Last tweet rendered in the current list.")
+
+(defun chirp-render-insert-tweet-list (tweets &optional previous focus-id filtered)
+  "Insert TWEETS, continuing the adjacent reply chain ending at PREVIOUS.
+In a thread, FOCUS-ID identifies the post whose article opens in full.
+FILTERED associates revealed tweets with their matched rule labels."
+  (unless (and previous (eq previous chirp-render--last-tweet))
+    (setq chirp-render--last-tweet previous
+          chirp-render--reply-parents (make-hash-table :test #'equal))
+    (when previous (chirp-render--index-parent previous chirp-render--reply-parents)))
   (dolist (tweet tweets)
-    (if-let* ((parent (chirp-render--list-reply-parent tweet chirp-render--reply-chain)))
-        (progn
-          (chirp-render--insert-tweet tweet chirp-render-list-reply-prefix nil nil nil parent)
-          (push tweet chirp-render--reply-chain))
-      (when chirp-render--reply-chain (chirp-render-insert-tweet-separator))
-      (chirp-render-insert-tweet tweet)
-      (setq chirp-render--reply-chain (list tweet)))))
+    (let* ((key (or (plist-get tweet :reply-to-id)
+                    (when-let* ((conversation (plist-get tweet :conversation-id))
+                                (handle (plist-get tweet :reply-to-handle)))
+                      (cons conversation (downcase handle)))))
+           (parent (and key (gethash key chirp-render--reply-parents))))
+      (unless parent
+        ;; A section heading already separates the posts on either side.
+        (when (and chirp-render--last-tweet (not (bobp))
+                   (get-text-property (1- (point)) 'chirp-entry-item))
+          (chirp-render-insert-tweet-separator))
+        (clrhash chirp-render--reply-parents))
+      (chirp-render--insert-tweet
+       tweet :prefix (and parent chirp-render-list-reply-prefix) :reply-parent parent
+       :show-reply-context t
+       :article-mode (and focus-id (equal focus-id (plist-get tweet :id)) 'full)
+       :filtered-rule (cdr (assq tweet filtered)))
+      (chirp-render--index-parent tweet chirp-render--reply-parents)
+      (setq chirp-render--last-tweet tweet))))
 
-(defun chirp-render-insert-thread-focus-tweet (tweet)
-  "Insert the focus TWEET in a thread view."
-  (chirp-render--insert-tweet tweet nil nil nil 'full))
-
-(defun chirp-render-insert-thread-reply (tweet &optional filtered-rule)
-  "Insert a reply TWEET in a thread view.
-
-When FILTERED-RULE is non-nil, prepend a muted badge showing the matched rule."
-  (when (and (stringp filtered-rule) (not (string-empty-p filtered-rule)))
-    (insert (propertize (format "[filtered: %s]\n" filtered-rule)
-                        'face 'chirp-thread-reply-context-face)))
-  (chirp-render--insert-tweet tweet nil nil t))
-
-(defun chirp-render-insert-thread-divider (count hidden &optional show-hidden-p)
-  "Insert a conversation heading for COUNT displayed posts and HIDDEN replies.
-
-When SHOW-HIDDEN-P is non-nil, indicate that filtered replies are currently
-expanded."
-  (let* ((hidden-part
-          (cond
-           ((<= hidden 0) "")
-           (show-hidden-p (format " · %d filtered shown (RET to hide)" hidden))
-           (t (format " · %d hidden (RET to show)" hidden))))
-         (label (format "── Conversation · %d shown%s ──" count hidden-part))
-         (props (append (list 'face 'chirp-thread-divider-face
-                              'chirp-replies-heading t)
-                        (when (> hidden 0)
-                          (list 'pointer 'hand
-                                'mouse-face 'highlight
-                                'help-echo
-                                (if show-hidden-p
-                                    "RET or click: hide filtered replies"
-                                  "RET or click: show filtered replies"))))))
-    (insert (apply #'propertize label props))
-    (insert "\n\n")))
+(defun chirp-render-insert-filter-toggle (count expanded)
+  "Insert the control for COUNT filtered replies, currently shown if EXPANDED."
+  (insert (propertize (format "%s %d filtered %s"
+                              (if expanded "Hide" "Show") count
+                              (if (= count 1) "reply" "replies"))
+                      'face 'chirp-thread-divider-face 'chirp-replies-heading t
+                      'pointer 'hand 'mouse-face 'highlight
+                      'help-echo "RET or click to toggle filtered replies")
+          "\n\n"))
 
 (defun chirp-render-insert-user-summary (user)
   "Insert USER summary."

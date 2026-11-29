@@ -9,6 +9,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 ### Breaking Changes
 
 - Rename `chirp-home` to `chirp`. Update any key bindings that call the old name.
+- Remove the website metadata scraper and its options `chirp-link-card-prefetch-enabled`, `chirp-link-card-prefetch-concurrency`, and `chirp-link-card-fetch-timeout`. A positive `chirp-link-card-max-per-tweet` enables the single card supplied by X.
 
 ### Added
 
@@ -17,24 +18,32 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Direct single-key bindings (`l`, `R`, `B`, `c`, `r`, `Q`, `T`, `y`, `i`) in Chirp browsing views, immediate local updates with rollback on failure for like/repost/bookmark toggles, and active-entry header highlighting (`chirp-highlight-current-entry`).
 - Copy opened photos to the system clipboard with `c` or `w` in media views (AppKit on macOS, `wl-copy` on Wayland, `xclip` on X11).
 - Mouse-1 click support on tweet metrics (reply, repost, like, quote, bookmark), handles (including `retweeted by` and `replying to`), hashtags, quote headings, links, media, and profile tabs, while clicking ordinary post text places point.
-- Compact local timestamps, article headings and links, inline `Show more` article expansion, visible and filtered reply counts in threads, and a visual margin for quoted posts.
+- Compact local timestamps, article headings and links, inline `Show more` article expansion, and a visual margin for quoted posts.
 - Weighted character count, header-line shortcut hints, shaded reply/quote context cards, on-demand attachment previews, discard confirmation on non-empty drafts, native macOS AppKit clipboard paste, and asynchronous `@handle` completion while composing.
 - Inline tweet translation (`T` or `x T`).
-- Pagination with `N` (or moving past the last entry with `n`) across timelines, bookmarks, searches, lists, profiles, threads, notifications, and follower lists.
+- Load older entries automatically when scrolling near the bottom of timelines, bookmarks, searches, lists, profiles, threads, notifications, and follower lists. Customize `chirp-auto-load-distance` or use `N` for manual paging.
+- Open X, Twitter, and supported shared links with `M-x chirp-open-url` or an optional Emacs `browse-url` handler.
+- Open a reply at point in its thread, with earlier posts above it and subsequent replies below. The reply chain uses timeline spacing and parent links throughout. A control after the visible posts reveals any filtered replies.
 - Gapless row-sliced thumbnails for photos, video/GIF covers, and external link previews, including previews inside quoted posts.
-- Upgraded spam and mute filtering (`S` / `C-u S` / `~/.emacs.d/chirp/spam-rules.txt`) with OP/self/following exemptions, author bio and quoted-tweet matching, zero-width and fullwidth anti-evasion normalization, `@handle`, `host:domain`, `A && B`, and `/regexp/` rule syntax, clickable expansion of hidden thread replies with rule labels, and personal mute rule application across Home, Following, Search, and List views.
+- Toggle the author’s X block with `k` or `x k`, including inside a quoted post.
+- Add local content filters with `S` or `x S`. Capture starts empty on ordinary text and suggests selected text or a link domain. Use `x F` to list, add, edit, or delete saved rules. Personal rules apply to Home, Following, Search, List, and thread replies. Likes and Bookmarks bypass them. Rules match phrases, link domains, combinations, and regular expressions across posts, quoted posts, and author bios. Existing `@handle` rules remain local.
+- Normalize zero-width characters and fullwidth text when matching spam. Built-in reply filters exempt the thread author, your own posts, and accounts you follow. Expand hidden replies to see which rule matched.
 
 ### Fixed
 
+- Keep pagination cursors with the account that fetched them. Refreshing an old view after switching accounts starts from the new account’s first page.
+- Continue automatic profile pagination when posts finish loading before account details. Preserve search terms containing literal semicolons when opening shared links.
+- Speed up navigation in long timelines and parent lookup in long reply chains. Media redraws keep the current loading status and skip repeated prefetches for existing posts.
 - Sign all X API requests (GraphQL reads/writes, REST endpoints including follow/unfollow, and media uploads) with `X-Client-Transaction-Id`, failing closed on writes and falling back cleanly on reads.
 - Show tweet actions below the post without underlines and view counts in the header. Separate profile `Posts`/`Joined` from clickable `Following`/`Followers`.
-- Display GitHub and other link previews as their images finish downloading. Detect the image format from its contents and retry transient fetch failures after a cooldown. Native X cards take priority and share the per-post fetch limit with other links.
+- Keep external links in their original paragraphs. On posts without attached media, show the website card and thumbnail supplied by X. The card replaces its matching trailing link and shows the destination domain beneath a bold title in the normal text color.
+- Show the post’s own media before its quoted post. Links and media inside the quote follow the same display rules as the main post.
 - Continue sign-in to clipboard or masked paste after all browser profiles fail verification. Verify the environment-selected account when configured. Ignore stale login and cached-read callbacks across session changes, restart quoted-post lookups, and establish a fresh desktop notification baseline.
 - Keep drafts tied to the session that opened them and stop publication if the session changes during attachment upload.
 - Load older posts after a refresh brings the first posts into an empty Home or Following timeline.
 - Keep other views of the same post up to date when one view fails to process a shared response.
 - Display replies, mentions, and quotes in Notifications as timeline posts with the same action buttons, counts, and media. Display notification dates in local time and skip non-notification timeline items.
-- Show who replied to whom in Notifications and omit automatic recipient mentions from the reply body. Group notifications display the avatars supplied by X in a single row that fits the window. Group activity and reply cards share a left margin in graphical and terminal Emacs. The timeline separator between notifications is outside both entries. Avatar rows fit split windows, and linked activity supports opening the post in a browser.
+- Show who replied to whom and consistently omit automatic recipient mentions from reply bodies in Notifications, timelines, and threads. Group notifications display the avatars supplied by X in a single row that fits the window. Group activity and reply cards share a left margin in graphical and terminal Emacs. The timeline separator between notifications is outside both entries. Avatar rows fit split windows, and linked activity supports opening the post in a browser.
 - Decrypt supported Chromium cookies inside Emacs so the key stays out of subprocess arguments.
 - Recognize a confirmed post ID when X also reports an optional field error, preserving the successful outcome for posts, replies, and quotes.
 - Retain excess activity notifications for the next page and fit oversized media previews inside narrow windows.
@@ -57,6 +66,5 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Retain unshown entries from oversized timeline pages locally so pagination and Home/Following refreshes keep working when X reorders the feed.
 - Append new entries in Home, Following, and Bookmarks without redrawing earlier pages or repeating media prefetch.
 - Retain the compose draft and attachments after a failed send, report whether X rejected a write or the outcome is unknown, and never auto-retry publishing.
-- Hide tweet and media permalinks from trailing link lists while keeping genuine external links highlighted on hover.
-- Mark every tweet returned by the Likes view as liked.
+- In the Likes timeline and profile Likes tab, `l` and `x l` remove the like from the listed post, including when point is over a quote. The row disappears after X confirms and stays if the request fails.
 - Expand default reply spam rules to catch additional affiliate, dating, and drug-spam nickname patterns.

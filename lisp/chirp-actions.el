@@ -17,6 +17,8 @@
 
 (require 'chirp-x)
 (require 'chirp-render)
+(require 'chirp-thread)
+(require 'chirp-timeline)
 (declare-function chirp "chirp" ())
 (declare-function chirp-me "chirp" ())
 
@@ -196,9 +198,10 @@ cancelled, the attachment is removed, or the send completes."
     (make-directory dir t)
     dir))
 
-(defun chirp-actions--tweet-at-point ()
-  "Return the tweet entry at point, or signal a user error."
-  (let ((entry (chirp-entry-at-point)))
+(defun chirp-actions--tweet-at-point (&optional listed)
+  "Return the tweet at point, using the enclosing entry when LISTED is non-nil."
+  (let ((entry (if listed (chirp--text-property-at-point 'chirp-entry-item)
+                 (chirp-entry-at-point))))
     (if (eq (plist-get entry :kind) 'tweet)
         entry
       (user-error "Current entry is not a tweet"))))
@@ -208,18 +211,15 @@ cancelled, the attachment is removed, or the send completes."
   (or (plist-get (chirp-actions--tweet-at-point) :id)
       (user-error "Current tweet has no id")))
 
-(defun chirp-actions--user-at-point ()
-  "Return the current user entry, or signal a user error."
+(defun chirp-actions--handle-at-point (&optional noerror)
+  "Return the current author's handle, or nil if absent and NOERROR is set."
   (let* ((entry (chirp-entry-at-point))
          (handle (or (plist-get entry :handle)
                      (plist-get entry :author-handle)
                      (chirp-author-handle-at-point))))
     (if handle
-        (list :kind 'user
-              :handle (string-remove-prefix "@" handle)
-              :profile-url (format "https://x.com/%s"
-                                   (string-remove-prefix "@" handle)))
-      (user-error "No profile available at point"))))
+        (string-remove-prefix "@" handle)
+      (unless noerror (user-error "No profile available at point")))))
 
 (defun chirp-actions--show-error (message)
   "Show MESSAGE as a condensed action failure."
@@ -278,14 +278,13 @@ When CONFIRMED, commit TARGET to STATE-KEY and adjust COUNT-KEY."
                         (chirp-adjust-count (plist-get tweet count-key) (if target 1 -1)))))
          t)))))
 
-(defun chirp-actions--set-state (state-key command count-key state-value success-message)
-  "Set STATE-KEY for the current tweet using COMMAND.
+(defun chirp-actions--set-state (id state-key command count-key state-value success-message)
+  "Set tweet ID's STATE-KEY using COMMAND.
 
 Preview the change in open views until X confirms or rejects it.
 COUNT-KEY is adjusted locally to reflect STATE-VALUE.  Display SUCCESS-MESSAGE
 when the request succeeds."
-  (let* ((id (chirp-actions--tweet-id-at-point))
-         (key (cons id state-key))
+  (let* ((key (cons id state-key))
          (pending chirp-pending-tweet-states)
          (buffer (current-buffer))
          (args (list command id)))
@@ -310,17 +309,23 @@ when the request succeeds."
             (chirp-actions--perform args (lambda (_data _envelope) (finish nil)) #'finish)
           (error (finish (error-message-string err))))))))
 
+(defun chirp-actions--likes-view-p ()
+  "Return non-nil in the Likes timeline or the profile Likes tab."
+  (or (eq (car-safe chirp--timeline-kind) 'likes)
+      (eq chirp--profile-view-mode 'likes)))
+
 (defun chirp-actions--toggle-state (state-key command-on command-off count-key
                                               success-on success-off)
   "Toggle the current tweet STATE-KEY using COMMAND-ON and COMMAND-OFF.
 
 Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
-  (let* ((tweet (chirp-actions--tweet-at-point))
-         (current-state (chirp-boolean-value (plist-get tweet state-key)))
-         (next-state (not current-state))
+  (let* ((listed-like (and (eq state-key :liked-p) (chirp-actions--likes-view-p)))
+         (tweet (chirp-actions--tweet-at-point listed-like))
+         (id (or (plist-get tweet :id) (user-error "Current tweet has no id")))
+         (next-state (not (or listed-like (chirp-boolean-value (plist-get tweet state-key)))))
          (command (if next-state command-on command-off))
          (success-message (if next-state success-on success-off)))
-    (chirp-actions--set-state state-key command count-key next-state success-message)))
+    (chirp-actions--set-state id state-key command count-key next-state success-message)))
 
 (defun chirp-toggle-like-at-point ()
   "Toggle like state for the tweet at point."
@@ -358,9 +363,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 (defun chirp-follow-user-at-point ()
   "Follow the user at point."
   (interactive)
-  (let* ((user (chirp-actions--user-at-point))
-         (handle (plist-get user :handle))
-         (buffer (current-buffer)))
+  (let ((handle (chirp-actions--handle-at-point))
+        (buffer (current-buffer)))
     (chirp-actions--perform
      (list "follow" handle)
      (lambda (_data _envelope)
@@ -370,9 +374,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 (defun chirp-unfollow-user-at-point ()
   "Unfollow the user at point."
   (interactive)
-  (let* ((user (chirp-actions--user-at-point))
-         (handle (plist-get user :handle))
-         (buffer (current-buffer)))
+  (let ((handle (chirp-actions--handle-at-point))
+        (buffer (current-buffer)))
     (chirp-actions--perform
      (list "unfollow" handle)
      (lambda (_data _envelope)
@@ -387,6 +390,57 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
     (if following
         (chirp-unfollow-user-at-point)
       (chirp-follow-user-at-point))))
+
+(defvar chirp-actions--block-states (make-hash-table :test #'equal)
+  "Confirmed or pending changes keyed by view session and author handle.")
+
+(defun chirp-actions--block-state (key)
+  "Return the most recent block state for the author at point with KEY."
+  (gethash key chirp-actions--block-states (plist-get (chirp-entry-at-point) :block-state)))
+
+(defun chirp-actions--block-key ()
+  "Return the session and author handle at point, or nil for a non-author row."
+  (when-let* ((handle (chirp-actions--handle-at-point t)))
+    (cons chirp-view-session (downcase handle))))
+
+;;;###autoload
+(defun chirp-toggle-block-at-point ()
+  "Toggle the block on the author at point using the signed-in X account."
+  (interactive)
+  (let* ((key (or (chirp-actions--block-key) (user-error "No author at point")))
+         (handle (cdr key))
+         (session (chirp-x-session-key))
+         (buffer (current-buffer))
+         (previous (gethash key chirp-actions--block-states))
+         (state (chirp-actions--block-state key)))
+    (when (and chirp-view-session (not (equal chirp-view-session session)))
+      (user-error "Refresh this view for the current X account first"))
+    (if (eq state 'pending)
+        (message "Updating block for @%s…" handle)
+      (puthash key 'pending chirp-actions--block-states)
+      (cl-labels
+          ((fail (reason)
+             (if previous (puthash key previous chirp-actions--block-states)
+               (remhash key chirp-actions--block-states))
+             (chirp-actions--show-error reason))
+           (toggle (current)
+             (let ((unblock (eq current 'blocked)))
+               (if (not (equal session (chirp-x-session-key)))
+                   (fail "X account changed")
+                 (chirp-actions--perform
+                  (list (if unblock "unblock" "block") handle)
+                  (lambda (_data _envelope)
+                    (puthash key (if unblock 'unblocked 'blocked) chirp-actions--block-states)
+                    (when (equal session (chirp-x-session-key))
+                      (chirp-timeline-reload-primary)
+                      (when (and (eq buffer (window-buffer (selected-window)))
+                                 (not (chirp--persistent-timeline-buffer-p buffer)))
+                        (chirp-actions--refresh-buffer buffer)))
+                    (message "%s @%s on X." (if unblock "Unblocked" "Blocked") handle))
+                  #'fail)))))
+        (condition-case err
+            (if state (toggle state) (chirp-backend-block-state handle #'toggle #'fail))
+          (error (fail (error-message-string err))))))))
 
 (defun chirp-delete-at-point ()
   "Delete the tweet at point after confirmation."
@@ -416,7 +470,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   "Open the reply or quote target URL in a browser."
   (interactive)
   (if chirp-compose-target-url
-      (browse-url chirp-compose-target-url)
+      (chirp-browse-externally chirp-compose-target-url)
     (user-error "No target URL for this draft")))
 
 (defun chirp-compose--header-line ()
@@ -1065,13 +1119,21 @@ When TWEET is non-nil, use it as the reply or quote target."
      :description (lambda () (if (plist-get (chirp-entry-at-point) :viewer-following-p)
                                  "Follow (already following)" "Follow")))
     ("-" "Unfollow" chirp-unfollow-user-at-point)
+    ("k" chirp-toggle-block-at-point
+     :description (lambda ()
+                    (pcase (chirp-actions--block-state (chirp-actions--block-key))
+                      ('blocked "Unblock on X") ('unblocked "Block on X")
+                      ('pending "Updating block…") (_ "Block / Unblock on X"))))
     ("l" chirp-toggle-like-at-point
-     :description (lambda () (if (plist-get (chirp-entry-at-point) :liked-p)
+     :description (lambda () (if (or (chirp-actions--likes-view-p)
+                                     (plist-get (chirp-entry-at-point) :liked-p))
                                  "Unlike" "Like")))
     ("B" chirp-toggle-bookmark-at-point
      :description (lambda () (if (plist-get (chirp-entry-at-point) :bookmarked-p)
                                  "Remove bookmark" "Bookmark")))]
    ["Other"
+    ("S" "Add content rule" chirp-thread-add-spam-rule)
+    ("F" "Edit content rules" chirp-thread-edit-spam-rules)
     ("d" "Delete" chirp-delete-at-point)
     ("T" "Translate" chirp-translate-at-point)
     ("y" "Copy URL" chirp-copy-url-at-point)

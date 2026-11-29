@@ -98,13 +98,16 @@
             (should (string-match-p "@alice" (buffer-string)))
             (should (string-match-p "Loading posts..." (buffer-string)))
             (should-not (string-match-p "Recent Posts" (buffer-string))))
-          (funcall whoami-callback '(:kind user :handle "alice") nil)
           (funcall posts-callback
                    (list '(:kind tweet :id "1" :text "hello" :author-handle "alice"))
                    '(("pagination" . (("nextCursor" . "cursor-next")))))
           (with-current-buffer buffer
+            (funcall chirp--rerender-function)
+            (should-not chirp--timeline-next-cursor))
+          (funcall whoami-callback '(:kind user :handle "alice") nil)
+          (with-current-buffer buffer
             (should (equal chirp-profile--available-modes '(posts replies highlights media likes)))
-            (should (eq chirp--timeline-load-more-function #'chirp-profile-load-more))
+            (should (functionp chirp--timeline-load-more-function))
             (should (equal chirp--timeline-next-cursor "cursor-next"))))
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
@@ -159,7 +162,8 @@
         (first-page (list '(:kind tweet :id "1" :text "first" :author-handle "alice")))
         callback)
     (unwind-protect
-        (cl-letf (((symbol-function 'chirp-backend-user-posts)
+        (cl-letf (((symbol-function 'chirp-x-session-key) #'ignore)
+                  ((symbol-function 'chirp-backend-user-posts)
                    (lambda (handle success &optional _errback max-results cursor)
                      (should (equal handle "alice"))
                      (should (= max-results chirp-profile-post-limit))
@@ -198,7 +202,8 @@
         (first-page (list '(:kind tweet :id "1" :text "first reply" :author-handle "alice")))
         callback)
     (unwind-protect
-        (cl-letf (((symbol-function 'chirp-backend-user-replies)
+        (cl-letf (((symbol-function 'chirp-x-session-key) #'ignore)
+                  ((symbol-function 'chirp-backend-user-replies)
                    (lambda (handle success &optional _errback max-results cursor)
                      (should (equal handle "alice"))
                      (should (= max-results chirp-profile-post-limit))
