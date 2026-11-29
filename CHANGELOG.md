@@ -20,7 +20,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Direct single-key bindings (`l`, `R`, `B`, `c`, `r`, `Q`, `T`, `y`, `i`) in Chirp browsing views, immediate local updates with rollback on failure for like/repost/bookmark toggles, and active-entry header highlighting (`chirp-highlight-current-entry`).
 - Copy opened photos to the system clipboard with `c` or `w` in media views (AppKit on macOS, `wl-copy` on Wayland, `xclip` on X11).
 - Mouse-1 click support on tweet metrics (reply, repost, like, quote, bookmark), handles (including `retweeted by` and `replying to`), hashtags, quote headings, links, media, and profile tabs, while clicking ordinary post text places point.
-- Compact local timestamps, article headings and links, inline `Show more` article expansion, and a visual margin for quoted posts.
+- Compact local timestamps, article headings and links, inline article expansion, and a visual margin for quoted posts.
 - Weighted character count, header-line shortcut hints, shaded reply/quote context cards, on-demand attachment previews, discard confirmation on non-empty drafts, native macOS AppKit clipboard paste, and asynchronous `@handle` completion while composing.
 - Inline tweet translation (`T` or `x T`).
 - Load older entries automatically when scrolling near the bottom of timelines, bookmarks, searches, lists, profiles, threads, notifications, and follower lists. Customize `chirp-auto-load-distance` or use `N` for manual paging.
@@ -32,6 +32,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Normalize zero-width characters and fullwidth text when matching spam. Built-in reply filters exempt the thread author, your own posts, and accounts you follow. Expand hidden replies to see which rule matched.
 
 ### Fixed
+
+- Display X articles with their native cover, title, and excerpt in timeline and quoted cards. Open the article from the card. Its own trailing link and inline body illustrations no longer clutter the preview.
 
 - Keep the source view and scroll position after sending a post, reply, or quote. Use `x v` to open the confirmed post. Allow image-only posts and validate the long-post limit before uploading.
 - Remove confirmed deletions from open views and embedded quotes, including after a For You refresh. Check ownership before deleting. Disable reposts and quotes on protected posts and replies when X restricts the reply action.

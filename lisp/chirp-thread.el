@@ -216,6 +216,7 @@ the focus in conversation order."
               next-cursor)))
          (present-current (&optional anchor-id display-p)
            (render-current anchor-id display-p)
+           (chirp-media-prefetch-article-body (car saved-ordered) buffer)
            (chirp-render-prepare-tweets (append ancestors saved-ordered) buffer))
          (apply-prefetched-article ()
            (setq saved-ordered

@@ -166,7 +166,8 @@ rerender and creates a CPU loop."
          (card (list :url "https://example.org/story" :image-url image))
          (tweet (list :urls '("https://bfdeals.here/" "https://vps.ding.one/")
                       :media '((:type "photo" :url "https://pbs.twimg.com/media/1"))
-                      :article-text "![Cover](https://example.org/cover.jpg)"
+                      :article-cover-url "https://example.org/cover.jpg"
+                      :article-text "![Diagram](https://example.org/body.jpg)"
                       :link-card card :quoted-tweet (list :link-card card)))
          (chirp-show-avatars nil)
          (chirp-show-tweet-media t)
@@ -176,6 +177,10 @@ rerender and creates a CPU loop."
       (chirp-media-prefetch-tweet tweet (current-buffer))
       (should (equal (nreverse files)
                      (list "https://pbs.twimg.com/media/1" "https://example.org/cover.jpg" image)))
+      (setq files nil)
+      (cl-letf (((symbol-function 'chirp-media--prefetch-enabled-p) (lambda () t)))
+        (chirp-media-prefetch-article-body tweet (current-buffer)))
+      (should (equal files '("https://example.org/body.jpg")))
       (setq files nil)
       (let ((chirp-link-card-max-per-tweet 0))
         (chirp-media-prefetch-tweet (plist-get tweet :quoted-tweet) (current-buffer))

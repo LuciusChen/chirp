@@ -48,6 +48,7 @@
 (declare-function chirp-media-open-at-point "chirp-media" ())
 (declare-function chirp-media-download-at-point "chirp-media" ())
 (declare-function chirp-media-prefetch-tweet "chirp-media" (tweet buffer))
+(declare-function chirp-media-prefetch-article-body "chirp-media" (tweet buffer))
 
 (defgroup chirp nil
   "Browse X/Twitter from Emacs."
@@ -824,6 +825,7 @@ Automatic scrolling follows the reader's current position during the request."
     (user-error "This Chirp view cannot expand tweet content"))
   (unless (hash-table-p chirp--expanded-tweet-ids)
     (setq-local chirp--expanded-tweet-ids (make-hash-table :test #'equal)))
+  (chirp-media-prefetch-article-body (chirp-entry-at-point) (current-buffer))
   (puthash tweet-id t chirp--expanded-tweet-ids)
   (funcall chirp--rerender-function))
 
@@ -1168,24 +1170,19 @@ whose short URL was omitted from the payload."
     (string-trim summary)))
 
 (defun chirp-tweet-article-preview (tweet &optional max-length)
-  "Return a short readable article preview for TWEET.
-
-When MAX-LENGTH is non-nil, truncate the preview to that many characters."
+  "Return the X article excerpt for TWEET, limited to MAX-LENGTH characters.
+When X omits its excerpt, use the first readable body paragraph."
   (let* ((limit (or max-length 240))
-         (paragraphs (split-string (or (plist-get tweet :article-text) "")
-                                   "\n[ \t]*\n+"
-                                   t))
          (summary
-          (cl-loop for paragraph in paragraphs
-                   for cleaned = (chirp--normalize-markdown-summary paragraph)
-                   unless (or (string-empty-p cleaned)
-                              (string-prefix-p "```" cleaned))
-                   return cleaned)))
+          (or (plist-get tweet :article-preview)
+              (cl-loop for paragraph in (split-string (or (plist-get tweet :article-text) "")
+                                                     "\n[ \t]*\n+" t)
+                       for cleaned = (chirp--normalize-markdown-summary paragraph)
+                       unless (or (string-empty-p cleaned) (string-prefix-p "```" cleaned))
+                       return cleaned))))
     (when summary
-      (if (<= (length summary) limit)
-          summary
-        (concat (string-trim-right (substring summary 0 (max 0 (- limit 3))))
-                "...")))))
+      (if (<= (length summary) limit) summary
+        (concat (string-trim-right (substring summary 0 (max 0 (1- limit)))) "…")))))
 
 (defun chirp--markdown-image-media (text)
   "Return a photo plist when TEXT is exactly one Markdown image paragraph."
@@ -1241,7 +1238,7 @@ When MAX-COUNT is non-nil, return at most that many images."
                    (or (chirp-first-nonblank (plist-get tweet :raw-text))
                        (plist-get tweet :media))
                    (or (not (plist-get tweet :article-title))
-                       (plist-get tweet :article-text)))
+                       (plist-get tweet :article-preview) (plist-get tweet :article-text)))
           (setq tweet (plist-put tweet :chirp-enriched-p t)))
         tweet))))
 
@@ -2097,6 +2094,12 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                   (equal (chirp-get legacy "limited_actions") "limited_replies")))
             :quoted-tweet quoted-tweet
             :article-title article-title
+            :article-url (when-let* ((id (chirp-get article-result "rest_id")))
+                           (concat "https://x.com/i/article/" id))
+            :article-cover-url (chirp--article-image-url (chirp-get article-result "cover_media"))
+            :article-preview (when-let* ((preview (chirp-first-nonblank
+                                                   (chirp-get article-result "preview_text"))))
+                               (chirp-clean-text preview))
             :article-text article-text
             :promoted-p promoted-p
             :media media

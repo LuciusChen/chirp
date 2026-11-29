@@ -610,13 +610,19 @@ When FALLBACK is non-nil, call it if remote extraction fails."
   (when chirp-show-tweet-media
     (dolist (media (plist-get tweet :media))
       (chirp-media-prefetch-media media buffer))
-    (dolist (media (chirp-tweet-article-images tweet))
-      (chirp-media-prefetch-media media buffer))
+    (when-let* ((cover (plist-get tweet :article-cover-url)))
+      (chirp-media-prefetch-file cover "media" "jpg" (chirp-media--prefetch-callback buffer)))
     (when-let* ((image (plist-get (chirp-media-tweet-link-card tweet) :image-url)))
       (chirp-media-prefetch-file image "media" "jpg"
                                  (chirp-media--prefetch-callback buffer))))
   (when-let* ((quoted (plist-get tweet :quoted-tweet)))
     (chirp-media-prefetch-tweet quoted buffer)))
+
+(defun chirp-media-prefetch-article-body (tweet buffer)
+  "Load the inline images of TWEET when its full article is shown in BUFFER."
+  (when (and (plist-get tweet :article-text) chirp-show-tweet-media (chirp-media--prefetch-enabled-p))
+    (dolist (image (chirp-tweet-article-images tweet))
+      (chirp-media-prefetch-media image buffer))))
 
 (defun chirp-media-prefetch-tweets (tweets buffer)
   "Prefetch list-view assets for TWEETS in BUFFER."
@@ -713,8 +719,9 @@ every thumbnail in a row shares the same height."
           (svg-image svg :ascent 'center))
       (error nil))))
 
-(defun chirp-media--rounded-thumbnail-svg (file target-width target-height)
-  "Return a rounded SVG embedding FILE at TARGET-WIDTH by TARGET-HEIGHT."
+(defun chirp-media--rounded-thumbnail-svg (file target-width target-height &optional article)
+  "Embed FILE at TARGET-WIDTH by TARGET-HEIGHT with rounded corners.
+For an ARTICLE cover, badge the lower left corner when it fits."
   (let* ((svg (svg-create target-width target-height))
          (radius (min 6.0 (/ (min target-width target-height) 4.0)))
          (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
@@ -739,6 +746,11 @@ every thumbnail in a row shares the same height."
                :height target-height
                :preserveAspectRatio "xMidYMid slice"
                :clip-path "url(#thumb-clip)")
+    (when (and article (>= target-width 90) (>= target-height 32))
+      (svg-rectangle svg 10 (- target-height 30) 66 21 :rx 4 :ry 4
+                     :fill "black" :fill-opacity 0.65)
+      (svg-text svg "X Article" :x 17 :y (- target-height 15)
+                :fill "white" :font-family "sans-serif" :font-size 13))
     (dom-append-child
      svg
      (dom-node 'rect
@@ -935,8 +947,9 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
     (or (chirp-media--circular-avatar-image file chirp-avatar-size)
         (chirp-media--scaled-image file chirp-avatar-size chirp-avatar-size))))
 
-(defun chirp-media-thumbnail-image (media)
-  "Return a thumbnail descriptor for MEDIA."
+(defun chirp-media-thumbnail-image (media &optional cover-size)
+  "Return a thumbnail descriptor for MEDIA.
+For an article cover, COVER-SIZE gives its displayed width and height."
   (cond
    ((string= (plist-get media :type) "photo")
     (when-let* ((file (if chirp-media-render-from-cache-only
@@ -948,11 +961,13 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                                                 "jpg"))))
       (let ((max-width (max 1 (round (* chirp-media-thumbnail-size
                                         chirp-media--thumbnail-max-aspect)))))
-        (or (chirp-media--photo-thumbnail-image file
-                                                chirp-media-thumbnail-size)
-            (chirp-media--scaled-image file
-                                       max-width
-                                       chirp-media-thumbnail-size)))))
+        (if cover-size
+            (or (when (image-type-available-p 'svg)
+                  (svg-image (chirp-media--rounded-thumbnail-svg
+                              file (car cover-size) (cdr cover-size) t) :ascent 'center))
+                (chirp-media--scaled-image file (car cover-size) (cdr cover-size)))
+          (or (chirp-media--photo-thumbnail-image file chirp-media-thumbnail-size)
+              (chirp-media--scaled-image file max-width chirp-media-thumbnail-size))))))
    ((chirp-media-video-like-p media)
     (when-let* ((file (if chirp-media-render-from-cache-only
                           (or (and-let* ((preview-url (plist-get media :preview-url)))

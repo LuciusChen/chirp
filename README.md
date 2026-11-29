@@ -60,7 +60,7 @@ Scrolling near the bottom of a paginated view loads older entries and keeps your
 - `n` / `p`: move to the next or previous entry; at the end of a paginated view, `n` loads the next page.
 - `N`: load older entries in timelines, searches, lists, profiles, threads, notifications, and follower lists (also retries a failed page load).
 - `q`: close the current window; Home and Following buffers stay alive so you can switch back to them later.
-- `RET`: open the item at point (a tweet's thread, a profile, a large media view, a link, or inline `Show more` expansion for article previews).
+- `RET`: open the item at point (a tweet's thread, a profile, a large media view, a link, or an X article card).
 - `/`: search X (with minibuffer history; press `TAB` in search results to toggle `Top` and `Latest`).
 - `l` / `R` / `B`: toggle like, repost, or bookmark on the tweet at point; open views preview the new count and revert together if the request fails.
 - In Likes (including your profile’s Likes tab), `l` removes the listed post from Likes. In Bookmarks, `B` removes the listed bookmark. Both commands target the listed post even when point is inside its quote. The row disappears when X confirms.
@@ -184,6 +184,7 @@ When thumbnails are hidden, Chirp shows compact text placeholders (including alt
 
 - Links appear where the author placed them. Press `RET` or click a link to open its full destination. Attached media and quoted posts take the place of their short links.
 - Photo and video/GIF thumbnails are sliced by text row so point moves smoothly row by row, and the strip fits the available window width. In narrow windows the first preview is center-cropped. A clickable `+N` shows how many items are hidden when space permits.
+- X article cards show the publisher’s cover above the title and excerpt. Click the card or press `RET` to read the article. The full text expands in place when available. Preview-only and quoted cards open the article in its thread. Body illustrations load when you read the full text.
 - Posts with attached photos, videos, or GIFs show the media. For other posts Chirp displays the website card supplied by X, if any. Card images scroll by text row. Press `RET` or click the card to open its page. Set `chirp-link-card-max-per-tweet` to 0 to show only inline links.
 - List views display cached avatars and thumbnails immediately and prefetch missing ones in the background (video/GIF covers use upstream previews or `ffmpeg` when available).
 - Press `RET` on a thumbnail to open a photo in `image-mode`, or play a video through `mpv` (falling back to the browser when `mpv` is unavailable).
