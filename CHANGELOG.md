@@ -33,6 +33,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
+- Align post text, media, quoted cards, and action buttons with the author’s name across timelines, threads, and reply notifications. Reserve the avatar column only when avatars are shown.
 - Display X articles with their native cover, title, and excerpt in timeline and quoted cards. Open the article from the card. Its own trailing link and inline body illustrations no longer clutter the preview.
 
 - Keep the source view and scroll position after sending a post, reply, or quote. Use `x v` to open the confirmed post. Allow image-only posts and validate the long-post limit before uploading.

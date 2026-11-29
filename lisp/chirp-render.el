@@ -776,11 +776,15 @@ Precede the line with PREFIX using PREFIX-FACE when provided."
       (insert-image image " ")
     (insert (propertize " " 'display `(space :width (,size))))))
 
+(defun chirp-render--author-avatar-size ()
+  "Return the displayed author avatar width in pixels, or nil."
+  (and chirp-show-avatars (display-images-p) chirp-avatar-size))
+
 (defun chirp-render-insert-author (name handle avatar-url)
   "Insert an author header with NAME, HANDLE and AVATAR-URL."
   (let ((start (point)))
-    (when (and chirp-show-avatars (display-images-p))
-      (chirp-render--insert-avatar avatar-url chirp-avatar-size)
+    (when-let* ((size (chirp-render--author-avatar-size)))
+      (chirp-render--insert-avatar avatar-url size)
       (insert " "))
     (insert (propertize (or name handle "Unknown") 'face 'chirp-author-face))
     (when handle
@@ -920,15 +924,18 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
 
 (defun chirp-render--media-grid-max-width (&optional prefix)
   "Return the pixel width a band with PREFIX can use in every visible window."
-  (cl-loop for window in (or (get-buffer-window-list (current-buffer) nil 'visible)
-                             (list (selected-window)))
-           for frame = (window-frame window)
-           when (display-graphic-p frame)
-           minimize (let ((column (max 1 (or (ignore-errors
-                                               (window-font-width window 'default))
-                                             (frame-char-width frame)))))
-                      (max 1 (- (window-body-width window t)
-                                (* column (1+ (string-width (or prefix "")))))))))
+  (let ((windows (or (get-buffer-window-list (current-buffer) nil 'visible)
+                     (list (selected-window))))
+        (remapping face-remapping-alist))
+    (with-temp-buffer
+      (setq-local face-remapping-alist remapping
+                  truncate-lines t)
+      ;; Include one trailing space so the last image slice cannot wrap.
+      (insert (or prefix "") " ")
+      (cl-loop for window in windows
+               when (display-graphic-p (window-frame window))
+               minimize (max 1 (- (window-body-width window t)
+                                  (car (buffer-text-pixel-size nil window t))))))))
 
 (defconst chirp-render--media-grid-gap 6
   "Horizontal pixel gap between adjacent media thumbnails in one row.")
@@ -1088,6 +1095,7 @@ PREFIX-FACE when provided."
   (let ((start (point)))
     (insert (propertize (chirp-render--media-placeholder-text media)
                         'face 'chirp-media-placeholder-face))
+    (chirp-render--apply-wrap-prefix start (point) prefix prefix-face)
     (chirp-render--mark-media-region start (point) media media-list index)))
 
 (defun chirp-render-insert-media-strip (media-list &optional prefix prefix-face)
@@ -1124,6 +1132,11 @@ handle is available.  ARTICLE-MODE controls full article rendering, and
 REPLY-PARENT supplies the visible parent.  FILTERED-RULE labels a revealed
 reply with its matched rule."
   (let* ((start (point))
+         (outer-prefix prefix)
+         (avatar-size (chirp-render--author-avatar-size))
+         (prefix (if avatar-size
+                     (concat prefix (propertize " " 'display `(space :width (,avatar-size))) " ")
+                   prefix))
          (author (plist-get tweet :author-name))
          (handle (plist-get tweet :author-handle))
          (retweeted-by (plist-get tweet :retweeted-by))
@@ -1151,7 +1164,7 @@ reply with its matched rule."
       (insert (propertize "retweeted by " 'face 'chirp-social-context-face))
       (chirp-render--insert-mention-handle retweeted-by)
       (insert "\n"))
-    (chirp-render--insert-prefix prefix prefix-face)
+    (chirp-render--insert-prefix outer-prefix prefix-face)
     (chirp-render-insert-author author handle (plist-get tweet :author-avatar-url))
     (when created-at
       (insert "  ")
@@ -1159,7 +1172,7 @@ reply with its matched rule."
     (when-let* ((view-count (plist-get tweet :view-count)))
       (insert (propertize (if created-at " · " "  ") 'face 'chirp-meta-face))
       (chirp-render--insert-metric 'view view-count))
-    (insert "\n")
+    (insert (if avatar-size (propertize "\n" 'line-spacing 4) "\n"))
     (when (and show-reply-context (not reply-parent))
       (if-let* ((target (plist-get tweet :reply-to-handle)))
           (progn
@@ -1170,10 +1183,7 @@ reply with its matched rule."
         (when (stringp show-reply-context)
           (chirp-render--insert-face-text show-reply-context 'chirp-thread-reply-context-face
                                           prefix prefix-face))))
-    (when (and (plist-get tweet :article-title) chirp-show-avatars (display-images-p)
-               (not (and (eq article-mode 'full) (plist-get tweet :article-text))))
-      (setq prefix (concat prefix (make-string (1+ (round chirp-avatar-size (frame-char-width))) ?\s)))
-      (put-text-property (1- (point)) (point) 'line-spacing 4))
+    (chirp-render--apply-wrap-prefix start (point) prefix prefix-face)
     (chirp-render--insert-tweet-body tweet prefix prefix-face)
     (chirp-render--insert-translation tweet prefix prefix-face)
     (if (and (eq article-mode 'full) (plist-get tweet :article-text))
@@ -1207,6 +1217,7 @@ reply with its matched rule."
                 (chirp-render--insert-state-metric 'bookmark tweet :bookmarked-p :bookmark-count))
           action-regions)
     (insert "\n")
+    (chirp-render--apply-wrap-prefix meta-start (point) prefix prefix-face)
     (insert "\n")
     (chirp-render-mark-entry start (point) tweet)
     (dolist (action-region action-regions)

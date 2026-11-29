@@ -156,7 +156,7 @@ After changing the Lisp option or editing the file externally, refresh a view wi
 
 ## Appearance
 
-Tweet actions appear below the post without underlines and highlight on mouseover. Likes, reposts, and bookmarks use distinct colors when active.
+Post text, media, and actions line up with the author’s name. Wrapped lines use the same indent. Tweet actions appear below the post without underlines and highlight on mouseover. Likes, reposts, and bookmarks use distinct colors when active.
 
 Independent posts in list views are separated by a divider line (adjacent reply chains stay grouped without a divider between them). Notifications use the same divider between entries and align group activity with post notifications. To customize or disable the separator:
 
