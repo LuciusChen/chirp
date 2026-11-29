@@ -53,7 +53,7 @@ Use `M-x chirp-open-url` to open a post, profile, list, or search from a copied 
 
 ## Keys
 
-Scrolling near the bottom of a paginated view loads older entries and keeps your reading position. The timeline’s mode line shows the loading status even as avatars and previews appear. The default threshold is 160 characters from the end of the buffer. Set `chirp-auto-load-distance` to `0` to wait for the very bottom or to `nil` for manual paging with `N`. After switching accounts, press `g` in an old view to load the current account’s first page.
+Scrolling near the bottom of a paginated view loads older entries and keeps your reading position. The timeline’s mode line shows the loading status even as avatars and previews appear. The default threshold is 160 characters from the end of the buffer. Set `chirp-auto-load-distance` to `0` to wait for the very bottom or to `nil` for manual paging with `N`. When a timeline page contains only previously loaded posts, including muted posts, Chirp tries the next cursor, fetching at most three pages per load. After switching accounts, press `g` in an old view before acting on a post or author.
 
 - `g`: refresh the current view. For You uses the full batch X returned, keeps its recommendation order, and scrolls to the first newly added visible post. When every recommendation is already loaded or hidden, your reading position stays put. Following merges new posts at the top.
 - `TAB`: switch between Home and Following, toggle between `Top` and `Latest` in search buffers, or cycle profile tabs (`Posts`, `Replies`, `Highlights`, `Media`, `Likes`).

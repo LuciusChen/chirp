@@ -161,35 +161,42 @@ Optional ON-FAILURE receives the failure reason string."
   "Acquire and verify an X session, then run COMMAND with ARGS.
 With CHOOSE-SOURCE-P, prompt for the source.  Otherwise try local browser
 profiles in turn before offering clipboard or manual entry."
-  (setq chirp--login-attempt (gensym))
-  (let ((env (chirp-x-environment-cookies)))
-    (cond
-     (env
-      (when choose-source-p
-        (user-error "Unset TWITTER_AUTH_TOKEN and TWITTER_CT0 to select another account"))
-      (chirp--verify-and-open
-       (list :auth-token (car env) :ct0 (cdr env) :environment t) command args))
-     (choose-source-p
-      (chirp--verify-and-open (chirp--select-chosen-login-cookies) command args))
-     (t
-      (let ((next-candidate (chirp-x-cookies-make-iterator)))
-        (cl-labels
-            ((try-next (last-error)
-               (if-let* ((cand (funcall next-candidate)))
-                   (chirp--verify-and-open
-                    cand command args
-                    (lambda (reason)
-                      (try-next (format "%s: %s" (plist-get cand :browser) reason))))
-                 (let ((diagnostic (or last-error (chirp-x-cookies-last-diagnostic))))
-                   (if (active-minibuffer-window)
-                       (progn
-                         (setq chirp--login-attempt nil)
-                         (message "X sign-in failed%s.  Run C-u M-x chirp-login to sign in."
-                                  (if diagnostic (format " (%s)" diagnostic) "")))
-                     (chirp--verify-and-open
-                      (chirp--acquire-fallback-cookies diagnostic)
-                      command args))))))
-          (try-next nil)))))))
+  (let ((attempt (setq chirp--login-attempt (gensym)))
+        (env (chirp-x-environment-cookies)))
+    (cl-flet ((verify (cookies &optional retry)
+                ;; A newer sign-in may have started while reading the minibuffer.
+                (when (eq attempt chirp--login-attempt)
+                  (chirp--verify-and-open cookies command args retry))))
+      (cond
+       (env
+        (when choose-source-p
+          (user-error "Unset TWITTER_AUTH_TOKEN and TWITTER_CT0 to select another account"))
+        (verify (list :auth-token (car env) :ct0 (cdr env) :environment t)))
+       (choose-source-p (verify (chirp--select-chosen-login-cookies)))
+       (t
+        (let ((next-candidate (chirp-x-cookies-make-iterator)))
+          (cl-labels
+              ((retry (reason)
+                 (when (eq attempt chirp--login-attempt)
+                   (condition-case err
+                       (let ((inhibit-quit nil)) (try-next reason))
+                     ((quit user-error)
+                      (when (eq attempt chirp--login-attempt)
+                        (setq chirp--login-attempt nil)
+                        (message "%s" (error-message-string err)))))))
+               (try-next (last-error)
+                 (if-let* ((cand (funcall next-candidate)))
+                     (verify cand (lambda (reason)
+                                    (run-at-time 0 nil #'retry
+                                                 (format "%s: %s" (plist-get cand :browser) reason))))
+                   (let ((diagnostic (or last-error (chirp-x-cookies-last-diagnostic))))
+                     (if (active-minibuffer-window)
+                         (progn
+                           (setq chirp--login-attempt nil)
+                           (message "X sign-in failed%s.  Run C-u M-x chirp-login to sign in."
+                                    (if diagnostic (format " (%s)" diagnostic) "")))
+                       (verify (chirp--acquire-fallback-cookies diagnostic)))))))
+            (try-next nil))))))))
 
 (defun chirp--open (command &rest args)
   "Call COMMAND with ARGS after obtaining an X session."

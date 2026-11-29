@@ -665,14 +665,20 @@ never retried automatically."
     (command handle callback &optional errback)
   "Run follow relationship COMMAND for HANDLE and call CALLBACK.
 ERRBACK receives request failures."
-  (let ((error-fn (or errback (lambda (message) (message "%s" message)))))
+  (let ((session (chirp-x-session-key))
+        (error-fn (or errback (lambda (message) (message "%s" message)))))
     (if (not (and (stringp handle) (not (string-empty-p handle))))
         (funcall error-fn "Follow action requires a user handle")
       (chirp-backend-user
        handle
        (lambda (user _envelope)
-         (if-let* ((user-id (plist-get user :id))
-                   ((string-match-p "\\`[0-9]+\\'" user-id)))
+         (let ((user-id (plist-get user :id)))
+           (cond
+            ((not (equal session (chirp-x-session-key)))
+             (funcall error-fn "X account changed"))
+            ((not (and user-id (string-match-p "\\`[0-9]+\\'" user-id)))
+             (funcall error-fn "X profile did not include a numeric user ID"))
+            (t
              (chirp-x-api-request
               'web
               (format "1.1/friendships/%s.json"
@@ -682,8 +688,7 @@ ERRBACK receives request failures."
               :method 'post
               :form `(("user_id" . ,user-id)
                       ("include_profile_interstitial_type" . "1"))
-              :errback error-fn)
-           (funcall error-fn "X profile did not include a numeric user ID")))
+              :errback error-fn)))))
        error-fn))))
 
 (defun chirp-backend-block-state (handle callback errback)
@@ -1429,17 +1434,8 @@ MAX-RESULTS limits the response, and CURSOR bypasses the initial-page cache."
          (fetch-page
           (lambda (success error)
             (if (eq timeline-kind 'user-replies)
-                (chirp-backend--request-timeline
-                 'search
-                 (append `(("count" . ,limit)
-                           ("rawQuery" . ,(format "from:%s filter:replies"
-                                                  clean-handle))
-                           ("querySource" . "typed_query")
-                           ("product" . "Latest"))
-                         (when cursor `(("cursor" . ,cursor))))
-                 '(("data" "search_by_raw_query"
-                    "search_timeline" "timeline"))
-                 limit success :errback error :label "the replies timeline")
+                (chirp-backend-search (format "from:%s filter:replies" clean-handle)
+                                      success error limit cursor "Latest")
               (chirp-backend-user
                clean-handle
                (lambda (user _envelope)

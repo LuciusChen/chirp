@@ -408,7 +408,8 @@ When ACTIVE is non-nil, emphasize the metric."
 (defun chirp-render--insert-state-metric (label tweet state-key count-key)
   "Insert LABEL for TWEET, previewing a pending STATE-KEY and its COUNT-KEY."
   (let* ((state (chirp-boolean-value (plist-get tweet state-key)))
-         (pending (gethash (cons (plist-get tweet :id) state-key) chirp-pending-tweet-states))
+         (pending (gethash (list chirp-view-session (plist-get tweet :id) state-key)
+                           chirp-pending-tweet-states))
          (active (if pending (eq pending 'on) state))
          (count (plist-get tweet count-key)))
     (chirp-render--insert-metric label (if (eq active state) count

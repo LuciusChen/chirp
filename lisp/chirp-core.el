@@ -231,7 +231,7 @@ commands still work, and displays alt text when X provides it."
   "Map tweet ids to local state overrides such as likes and bookmarks.")
 
 (defvar chirp-pending-tweet-states (make-hash-table :test #'equal)
-  "Map (tweet id . state key) to the requested symbol `on' or `off'.")
+  "Map (view session, tweet ID, state key) to the requested symbol `on' or `off'.")
 
 (defvar chirp-quoted-tweet-cache (make-hash-table :test #'equal)
   "Map quoted tweet ids to enriched Chirp tweet plists.")
@@ -2103,33 +2103,6 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                           tweet))))
                   value)))
    (t nil)))
-
-(defun chirp-collect-tweets (value)
-  "Collect normalized tweets recursively from VALUE."
-  (let ((seen (make-hash-table :test #'equal))
-        tweets)
-    (cl-labels ((walk (node)
-                  (cond
-                   ((chirp-tweet-like-p node)
-                   (let* ((tweet (chirp-normalize-tweet node))
-                           (id (plist-get tweet :id))
-                           (key (or id (plist-get tweet :url))))
-                      (when (and tweet
-                                 (chirp-tweet-visible-p tweet)
-                                 (or (not key)
-                                     (not (gethash key seen))))
-                        (when key
-                          (puthash key t seen))
-                        (push tweet tweets))))
-                   ((chirp-object-p node)
-                    (dolist (cell node)
-                      (walk (cdr cell))))
-                   ((vectorp node)
-                    (mapc #'walk (append node nil)))
-                   ((listp node)
-                    (mapc #'walk node)))))
-      (walk value))
-    (nreverse tweets)))
 
 (defun chirp-move-point-to-first-entry ()
   "Move point to the first entry in the current buffer."

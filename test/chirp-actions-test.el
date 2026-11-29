@@ -540,7 +540,7 @@ Return a list of (compose source foreign)."
           (chirp-test--with-tweet-buffer
            '(:kind tweet :id "123" :liked-p nil :like-count 10)
            (lambda (_buffer)
-             (cl-letf (((symbol-function 'chirp-actions--perform)
+             (cl-letf (((symbol-function 'chirp-backend-request)
                         (lambda (args on-success &optional _on-error)
                           (setq captured-args args)
                           (funcall on-success nil nil)))
@@ -557,7 +557,7 @@ Return a list of (compose source foreign)."
           (chirp-test--with-tweet-buffer
            '(:kind tweet :id "123" :liked-p t :like-count 10)
            (lambda (_buffer)
-             (cl-letf (((symbol-function 'chirp-actions--perform)
+             (cl-letf (((symbol-function 'chirp-backend-request)
                         (lambda (args on-success &optional _on-error)
                           (setq captured-args args)
                           (funcall on-success nil nil)))
@@ -577,7 +577,7 @@ Return a list of (compose source foreign)."
     (chirp-test--with-user-buffer
      '(:kind user :handle "alice")
      (lambda (_buffer)
-       (cl-letf (((symbol-function 'chirp-actions--perform)
+       (cl-letf (((symbol-function 'chirp-backend-request)
                   (lambda (args on-success &optional _on-error)
                     (setq captured-args args)
                     (funcall on-success nil nil)))
@@ -592,6 +592,56 @@ Return a list of (compose source foreign)."
          (chirp-unfollow-user-at-point)
          (should (equal captured-args '("unfollow" "alice")))
          (should refreshed))))))
+
+(ert-deftest chirp-old-account-view-cannot-send-writes-or-open-a-targeted-draft ()
+  (chirp-test--with-tweet-buffer
+   '(:kind tweet :id "17" :author-handle "alice" :liked-p t)
+   (lambda (_view)
+     (setq-local chirp-view-session 'old)
+     (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () 'current))
+               ((symbol-function 'y-or-n-p) (lambda (&rest _) t))
+               ((symbol-function 'chirp-backend-request)
+                (lambda (&rest _) (ert-fail "Sent a write from the old view")))
+               ((symbol-function 'chirp-request-rerender)
+                (lambda (&rest _) (ert-fail "Previewed a change in the old view"))))
+       (dolist (command '(chirp-toggle-like-at-point chirp-toggle-retweet-at-point
+                          chirp-toggle-bookmark-at-point chirp-toggle-follow-user-at-point
+                          chirp-delete-at-point chirp-toggle-block-at-point
+                          chirp-add-to-list-at-point chirp-edit-list
+                          chirp-reply-at-point chirp-quote-at-point))
+         (should-error (call-interactively command) :type 'user-error))))))
+
+(ert-deftest chirp-like-updates-only-the-initiating-accounts-views ()
+  (let ((chirp-tweet-state-overrides (make-hash-table :test #'equal))
+        (chirp-pending-tweet-states (make-hash-table :test #'equal))
+        complete redrawn)
+    (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () 'current))
+              ((symbol-function 'chirp-backend-request)
+               (lambda (_args ok _fail) (setq complete ok)))
+              ((symbol-function 'chirp-request-rerender)
+               (lambda (buffer) (push buffer redrawn))))
+      (chirp-test--with-tweet-buffer
+       (list :kind 'tweet :id "17" :like-count 0)
+       (lambda (old)
+         (setq-local chirp-view-session 'old)
+         (chirp-test--with-tweet-buffer
+          (list :kind 'tweet :id "17" :like-count 0)
+          (lambda (current)
+            (setq-local chirp-view-session 'current)
+            (chirp-toggle-like-at-point)
+            (with-current-buffer old
+              (let ((inhibit-read-only t))
+                (goto-char (point-max))
+                (chirp-render-insert-tweet (get-text-property (point-min) 'chirp-entry-item))
+                (let ((pos (text-property-any (point-min) (point-max) 'chirp-tweet-action 'like)))
+                  (should (string-suffix-p " 0" (buffer-substring-no-properties
+                                                 pos (next-single-property-change
+                                                      pos 'chirp-tweet-action)))))))
+            (funcall complete nil nil)
+            (should (plist-get (chirp-entry-at-point) :liked-p))
+            (should (memq current redrawn))
+            (should-not (memq old redrawn))))
+         (should-not (plist-get (chirp-entry-at-point) :liked-p)))))))
 
 (ert-deftest chirp-toggle-block-uses-the-same-key-in-both-directions ()
   "Use the quoted author's relationship and suppress duplicate in-flight writes."
@@ -945,7 +995,7 @@ Return a list of (compose source foreign)."
                       (let ((start (text-property-any (point-min) (point-max) 'chirp-tweet-action 'like)))
                         (buffer-substring-no-properties
                          start (next-single-property-change start 'chirp-tweet-action))))))
-        (cl-letf (((symbol-function 'chirp-actions--perform)
+        (cl-letf (((symbol-function 'chirp-backend-request)
                    (lambda (_args ok err) (setq done ok fail err)))
                   ((symbol-function 'chirp-request-rerender)
                    (lambda (buf) (with-current-buffer buf (funcall chirp--rerender-function)))))

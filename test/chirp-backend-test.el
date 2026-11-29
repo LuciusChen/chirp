@@ -354,6 +354,18 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
       (should (equal path (format "1.1/friendships/%s.json" (cdr case))))
       (should (equal (alist-get "user_id" form nil nil #'string=) "42")))))
 
+(ert-deftest chirp-follow-stops-if-account-changes-during-user-lookup ()
+  (let ((session 'first) found failure)
+    (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () session))
+              ((symbol-function 'chirp-backend-user)
+               (lambda (_handle ok _fail) (setq found ok)))
+              ((symbol-function 'chirp-x-api-request)
+               (lambda (&rest _) (ert-fail "Follow was sent for the new account"))))
+      (chirp-backend-request '("follow" "Alice") #'ignore (lambda (reason) (setq failure reason)))
+      (setq session 'second)
+      (funcall found '(:id "42") nil)
+      (should (equal failure "X account changed")))))
+
 (ert-deftest chirp-backend-user-posts-passes-cursor-without-cache ()
   "Profile post pagination should forward the next X cursor directly."
   (let (operation variables tweets next-cursor)
@@ -619,6 +631,7 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
     (should (equal (plist-get operation :name) "SearchTimeline"))
     (should (equal (alist-get "rawQuery" variables nil nil #'string=)
                    "from:Alice filter:replies"))
+    (should (equal (alist-get "product" variables nil nil #'string=) "Latest"))
     (should (equal (alist-get "count" variables nil nil #'string=) 10))
     (should (equal (alist-get "cursor" variables nil nil #'string=)
                    "cursor-prev"))))

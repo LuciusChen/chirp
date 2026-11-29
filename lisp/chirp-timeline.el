@@ -79,7 +79,7 @@
 
 (defun chirp-timeline--merge-refreshed-tweets (kind current fetched)
   "Merge FETCHED posts into CURRENT for timeline KIND.
-Return (POSTS . VISIBLE-ADDITIONS) in feed order.  Keep the reader's
+Return (ALL VISIBLE FRESH) in feed order.  Keep the reader's
 existing order on For You when every recommendation is known or hidden."
   (let ((posts (make-hash-table :test #'equal))
         (seen (make-hash-table :test #'equal))
@@ -93,14 +93,18 @@ existing order on For You when every recommendation is known or hidden."
           (unless old (push tweet additions))
           ;; Keep the object used by actions when the row is unchanged.
           (unless (equal old tweet) (puthash key tweet posts)))))
-    (setq additions (nreverse additions))
-    (let* ((fresh (chirp-timeline--filter-tweets kind additions))
-           (head (if (and (eq kind 'home) (null fresh)) additions fetched)))
-      (cons (cl-loop for tweet in (append head current)
-                     for key = (chirp-tweet-key tweet)
-                     for post = (gethash key posts)
-                     when post collect post and do (remhash key posts))
-            fresh))))
+    (let ((visible (make-hash-table :test #'eq)))
+      (dolist (post (chirp-timeline--filter-tweets kind (hash-table-values posts)))
+        (puthash post t visible))
+      (cl-flet ((visible-p (post) (gethash post visible)))
+        (let* ((added (nreverse additions))
+               (fresh (seq-filter #'visible-p added))
+               (head (if (and (eq kind 'home) (null fresh)) added fetched))
+               (all (cl-loop for tweet in (append head current)
+                             for key = (chirp-tweet-key tweet)
+                             for post = (gethash key posts)
+                             when post collect post and do (remhash key posts))))
+          (list all (seq-filter #'visible-p all) fresh))))))
 
 (defun chirp-timeline--refresh-message (new-count)
   "Return a status message for NEW-COUNT refreshed tweets."
@@ -227,8 +231,7 @@ keeps the selected window."
                    (`(,page . ,next)
                     (if home (chirp-backend-refreshed-page tweets next-cursor previous-next-cursor)
                       (cons tweets (if loaded previous-next-cursor next-cursor))))
-                   (`(,all . ,fresh) (chirp-timeline--merge-refreshed-tweets kind loaded page))
-                   (visible (chirp-timeline--filter-tweets kind all)))
+                   (`(,all ,visible ,fresh) (chirp-timeline--merge-refreshed-tweets kind loaded page)))
         (if (not (equal previous-tweets visible))
             (let ((states (and home (null fresh)
                                (mapcar #'chirp-capture-window-state
@@ -294,7 +297,8 @@ requests a specific pagination page."
                                (chirp-timeline--buffer-tweets buffer)))
          (previous-keys (when loading-more
                           (let ((keys (make-hash-table :test #'equal)))
-                            (dolist (tweet previous-tweets keys)
+                            (dolist (tweet (or (buffer-local-value 'chirp-timeline--unfiltered buffer)
+                                               previous-tweets) keys)
                               (puthash (chirp-tweet-key tweet) t keys)))))
          (previous-next-cursor (and (or loading-more refreshing)
                                     (with-current-buffer buffer

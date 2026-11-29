@@ -257,26 +257,39 @@ Nil leaves translation manual."
               reason (cadr args))
     reason))
 
-(defun chirp-actions--perform (args on-success &optional on-error)
+(defun chirp-actions--write-session (&optional require-login)
+  "Return the active account if it can act on the current view.
+When REQUIRE-LOGIN is non-nil, signal a user error if signed out."
+  (let ((session (chirp-x-session-key)))
+    (when (and require-login (null session)) (user-error "Sign in to X first"))
+    (when (and chirp-view-session (not (equal chirp-view-session session)))
+      (user-error "Refresh this view for the current X account first"))
+    session))
+
+(cl-defun chirp-actions--perform
+    (args on-success &optional on-error (session (chirp-actions--write-session)))
   "Run action ARGS and call ON-SUCCESS with the decoded payload.
+ON-ERROR receives failures.  SESSION is the validated initiating account."
+  (let ((fail (or on-error
+                  (lambda (reason)
+                    (chirp-actions--show-error (chirp-actions--format-error args reason))))))
+    (chirp-backend-request
+     args
+     (lambda (data envelope)
+       (if (equal session (chirp-x-session-key))
+           (progn
+             (chirp-backend-clear-cache)
+             (funcall on-success data envelope))
+         (funcall fail "X account changed")))
+     fail)))
 
-When ON-ERROR is non-nil, call it with the human-readable error message."
-  (chirp-backend-request
-   args
-   (lambda (data envelope)
-     (chirp-backend-clear-cache)
-     (funcall on-success data envelope))
-   (or on-error
-       (lambda (reason)
-         (chirp-actions--show-error (chirp-actions--format-error args reason))))))
-
-(defun chirp-actions--sync-metric (id state-key count-key target confirmed)
-  "Redraw the metric for ID in open views.
+(defun chirp-actions--sync-metric (session id state-key count-key target confirmed)
+  "Redraw the metric for ID in views belonging to SESSION.
 When CONFIRMED, commit TARGET to STATE-KEY and adjust COUNT-KEY."
   (when confirmed (chirp-set-tweet-state-override id state-key target))
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
-      (when (derived-mode-p 'chirp-view-mode)
+      (when (and (derived-mode-p 'chirp-view-mode) (equal chirp-view-session session))
         (chirp-update-tweet-by-id
          buffer id
          (lambda (tweet)
@@ -293,7 +306,9 @@ When CONFIRMED, commit TARGET to STATE-KEY and adjust COUNT-KEY."
 Preview the change in open views until X confirms or rejects it.
 COUNT-KEY is adjusted locally to reflect STATE-VALUE.  Display SUCCESS-MESSAGE
 when the request succeeds."
-  (let* ((key (cons id state-key))
+  (let* ((session (chirp-actions--write-session))
+         (view-session chirp-view-session)
+         (key (list view-session id state-key))
          (pending chirp-pending-tweet-states)
          (buffer (current-buffer))
          (args (list command id)))
@@ -302,7 +317,8 @@ when the request succeeds."
       (cl-labels ((finish (reason)
                     (remhash key pending)
                     (when (eq pending chirp-pending-tweet-states)
-                      (chirp-actions--sync-metric id state-key count-key state-value (null reason))
+                      (chirp-actions--sync-metric view-session id state-key count-key
+                                                  state-value (null reason))
                       (cond
                        (reason (chirp-actions--show-error (chirp-actions--format-error args reason)))
                        (t
@@ -312,10 +328,10 @@ when the request succeeds."
                           (chirp-actions--refresh-buffer buffer))
                         (message "%s" success-message))))))
         (puthash key (if state-value 'on 'off) pending)
-        (chirp-actions--sync-metric id state-key count-key state-value nil)
+        (chirp-actions--sync-metric view-session id state-key count-key state-value nil)
         (message "%s…" (capitalize command))
         (condition-case err
-            (chirp-actions--perform args (lambda (_data _envelope) (finish nil)) #'finish)
+            (chirp-actions--perform args (lambda (_data _envelope) (finish nil)) #'finish session)
           (error (finish (error-message-string err))))))))
 
 (defun chirp-actions--likes-view-p ()
@@ -418,12 +434,10 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   (interactive)
   (let* ((key (or (chirp-actions--block-key) (user-error "No author at point")))
          (handle (cdr key))
-         (session (chirp-x-session-key))
+         (session (chirp-actions--write-session))
          (buffer (current-buffer))
          (previous (gethash key chirp-actions--block-states))
          (state (chirp-actions--block-state key)))
-    (when (and chirp-view-session (not (equal chirp-view-session session)))
-      (user-error "Refresh this view for the current X account first"))
     (if (eq state 'pending)
         (message "Updating block for @%s…" handle)
       (puthash key 'pending chirp-actions--block-states)
@@ -440,13 +454,12 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                   (list (if unblock "unblock" "block") handle)
                   (lambda (_data _envelope)
                     (puthash key (if unblock 'unblocked 'blocked) chirp-actions--block-states)
-                    (when (equal session (chirp-x-session-key))
-                      (chirp-timeline-reload-primary)
-                      (when (and (eq buffer (window-buffer (selected-window)))
-                                 (not (chirp--persistent-timeline-buffer-p buffer)))
-                        (chirp-actions--refresh-buffer buffer)))
+                    (chirp-timeline-reload-primary)
+                    (when (and (eq buffer (window-buffer (selected-window)))
+                               (not (chirp--persistent-timeline-buffer-p buffer)))
+                      (chirp-actions--refresh-buffer buffer))
                     (message "%s @%s on X." (if unblock "Unblocked" "Blocked") handle))
-                  #'fail)))))
+                  #'fail session)))))
         (condition-case err
             (if state (toggle state) (chirp-backend-block-state handle #'toggle #'fail))
           (error (fail (error-message-string err))))))))
@@ -1007,11 +1020,12 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
 
 When TWEET is non-nil, use it as the reply or quote target."
   (let* ((source (chirp-compose--source-buffer))
+         (session (with-current-buffer source (chirp-actions--write-session)))
          (buffer (generate-new-buffer "*chirp compose*")))
     (pop-to-buffer buffer)
     (with-current-buffer buffer
       (chirp-compose-mode)
-      (setq-local chirp-compose--session (chirp-x-session-key))
+      (setq-local chirp-compose--session session)
       (setq-local chirp-compose-kind kind)
       (setq-local chirp-compose-target-id (plist-get tweet :id))
       (setq-local chirp-compose-target-handle (plist-get tweet :author-handle))
@@ -1069,13 +1083,6 @@ When TWEET is non-nil, use it as the reply or quote target."
         (message "Copied %s" url))
     (user-error "Current tweet has no canonical URL")))
 
-(defun chirp-actions--list-session ()
-  "Return the session for a list edit from the current view."
-  (let ((session (or (chirp-x-session-key) (user-error "Sign in to X first"))))
-    (when (and chirp-view-session (not (equal session chirp-view-session)))
-      (user-error "Refresh this view for the current X account first"))
-    session))
-
 ;;;###autoload
 (defun chirp-add-to-list-at-point ()
   "Add the mention or author at point to one of your X lists."
@@ -1085,14 +1092,15 @@ When TWEET is non-nil, use it as the reply or quote target."
                          (chirp-author-handle-at-point) (chirp-actions--handle-at-point t)
                          chirp--profile-handle
                          (user-error "No author at point"))))
-        (session (chirp-actions--list-session)))
+        (session (chirp-actions--write-session t)))
     (chirp-timeline-select-list
      (lambda (item)
        (when (equal session (chirp-x-session-key))
          (chirp-actions--perform
           (list "list-add-member" (chirp-get item "id") `(("screen_name" . ,handle)))
           (lambda (_data _envelope)
-            (message "Added @%s to %s." handle (chirp-get item "name"))))))
+            (message "Added @%s to %s." handle (chirp-get item "name")))
+          nil session)))
      t)))
 
 ;;;###autoload
@@ -1100,7 +1108,7 @@ When TWEET is non-nil, use it as the reply or quote target."
   "Edit the name, description and visibility of an X list you own.
 Edit the current list directly when called from its timeline."
   (interactive)
-  (let ((session (chirp-actions--list-session)))
+  (let ((session (chirp-actions--write-session t)))
     (chirp-timeline-select-list
      (lambda (item)
        (let* ((id (chirp-get item "id"))
@@ -1116,9 +1124,9 @@ Edit the current list directly when called from its timeline."
            (chirp-actions--perform
             (list "list-update" id changes)
             (lambda (_data _envelope)
-              (when (equal session (chirp-x-session-key))
-                (chirp-timeline-update-list-name id name)
-                (message "Updated list %s." name)))))))
+              (chirp-timeline-update-list-name id name)
+              (message "Updated list %s." name))
+            nil session))))
      t (and (eq (car-safe chirp--timeline-kind) 'list)
             (chirp-backend-list-id (cadr chirp--timeline-kind))))))
 

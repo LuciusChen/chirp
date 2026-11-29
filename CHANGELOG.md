@@ -33,12 +33,12 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
-- Cancelling a list picker or list edit now returns to the current view without a process-filter error.
-- Land on the first new visible For You post after refresh and preserve the reading position when recommendations repeat. Check already-downloaded posts for new entries and continue scrolling from the refreshed feed’s cursor.
+- Cancelling a list picker, list edit, or sign-in prompt after a browser session expires returns control to Emacs cleanly.
+- Land on the first new visible For You post after refresh and preserve the reading position when recommendations repeat. Check each distinct post against mute rules once per refresh and continue scrolling from the refreshed cursor, including past pages that repeat previously loaded muted posts.
 
 - Show lists you created or follow in the list picker. Membership alone belongs to X’s separate “Lists you’re on” view.
 
-- Keep pagination cursors with the account that fetched them. Refreshing an old view after switching accounts starts from the new account’s first page.
+- After switching accounts, refresh an old view before acting on its posts or authors. Refresh starts at the new account’s first page.
 - Continue automatic profile pagination when posts finish loading before account details. Preserve search terms containing literal semicolons when opening shared links.
 - Speed up navigation in long timelines and parent lookup in long reply chains. Media redraws keep the current loading status and skip repeated prefetches for existing posts.
 - Sign all X API requests (GraphQL reads/writes, REST endpoints including follow/unfollow, and media uploads) with `X-Client-Transaction-Id`, failing closed on writes and falling back cleanly on reads.
