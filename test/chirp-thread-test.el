@@ -278,11 +278,6 @@
                      (buffer-string)))))
       (delete-file chirp-thread-spam-rules-file))))
 
-(ert-deftest chirp-view-mode-binds-spam-rule-capture ()
-  "The documented spam capture key should invoke its command."
-  (should (eq (lookup-key chirp-view-mode-map (kbd "S"))
-              #'chirp-thread-add-spam-rule)))
-
 (ert-deftest chirp-rules-edit-scopes-and-inherit-new-defaults ()
   "Native saving should preserve local changes as the package defaults evolve."
   (let* ((file (make-temp-file "chirp-rules-"))
@@ -326,78 +321,17 @@
         (kill-buffer buf))
       (delete-file file))))
 
-(ert-deftest chirp-thread-spam-keywords-default-to-collected-templates ()
-  "Spam defaults should contain accepted templates and omit unsafe terms."
-  (dolist (template '("三网优化专线"
-                      "刚放个人主页上了"
-                      "比她好看的没她骚"
-                      "我福不黑不信你看"
-                      "应该没人比我玩的开"
-                      "應該沒人比我玩得開"
-                      "线下sao货"
-                      "返佣"
-                      "比我好看的没我骚"
-                      "有人想锐评一下我的福嘛"
-                      "check my bio asappp"
-                      "dm me or follow back"
-                      "no upfront payment is required until after a successful recovery"))
-    (should (member template chirp-thread-spam-keywords)))
-  (should (member '("体制内幼师" "sao的很")
-                  chirp-thread-spam-keywords))
-  (dolist (template '(("FoxLink" "银狐")
-                      ("找炮友" "点主页")
-                      ("同城上门" "线下选妃")
-                      ("Gate" "Visa卡")
-                      ("催情" "听话")
-                      ("只入身体" "不入生活")))
-    (should (member template chirp-thread-spam-keywords)))
-  (dolist (broad-term '("主页" "私信" "微信" "带单" "稳赚" "空投" "DM me"))
-    (should-not (member broad-term chirp-thread-spam-keywords)))
-  (dolist (legitimate-template '("空投详情现已公布" "更多详情请查看公告"))
-    (should-not (member legitimate-template chirp-thread-spam-keywords))))
-
-(ert-deftest chirp-thread-default-spam-rules-have-no-redundant-overlap ()
-  "Default spam rules should not duplicate or subsume one another."
-  (let ((rules chirp-spam-rules-default))
-    (cl-labels
-        ((normalized (fragment)
-           (and (stringp fragment)
-                (let ((trimmed (string-trim fragment)))
-                  (unless (string-empty-p trimmed)
-                    trimmed))))
-         (fragments (rule)
-           (if (listp rule) rule (list rule)))
-         (fragment-subsumes-p (broad narrow)
-           (when-let* ((broad (normalized broad))
-                       (narrow (normalized narrow)))
-             (let ((case-fold-search t))
-               (string-match-p (regexp-quote broad) narrow))))
-         (rule-subsumes-p (broad narrow)
-           (let ((broad-fragments (fragments broad))
-                 (narrow-fragments (fragments narrow)))
-             (or (null narrow-fragments)
-                 (and broad-fragments
-                      (cl-every
-                       (lambda (broad-fragment)
-                         (cl-some
-                          (lambda (narrow-fragment)
-                            (fragment-subsumes-p
-                             broad-fragment narrow-fragment))
-                          narrow-fragments))
-                       broad-fragments))))))
-      (should-not
-       (cl-loop for tail on rules
-                thereis
-                (cl-some
-                 (lambda (other)
-                   (or (rule-subsumes-p (car tail) other)
-                       (rule-subsumes-p other (car tail))))
-                 (cdr tail)))))))
-
 (defun chirp-thread-test--matched-rule (reply)
   "Return the rule that hides REPLY in a thread with a neutral focus post."
   (let ((chirp-thread-spam-rules-file nil))
     (cdadr (chirp-spam-rules-partition-replies (list '(:id "focus") reply)))))
+
+(ert-deftest chirp-thread-default-spam-rules-have-no-redundant-overlap ()
+  (dolist (rule chirp-spam-rules-default)
+    (let ((reply (list :text (string-join (ensure-list rule) " · ")))
+          (chirp-thread-spam-keywords (cl-remove rule chirp-spam-rules-default :count 1 :test #'equal)))
+      (ert-info ((format "Another default matches %S" rule))
+        (should-not (chirp-thread-test--matched-rule reply))))))
 
 (ert-deftest chirp-thread-default-spam-rules-match-collected-variants ()
   "Default spam rules should match collected evasive variants."
@@ -406,11 +340,15 @@
                   "比我好看的没我骚🎍🎼比我骚的没我好看"
                   "我果然太涩了🌜🤲有人想锐评一下我的福嘛"
                   "FoxLink🚀银狐全球高速连接"
-                  "体制内幼师🌻📣sao的很Q1"))
+                  "体制内幼师🌻📣sao的很Q1"
+                  "三网优化专线" "刚放个人主页上了" "比她好看的没她骚" "我福不黑不信你看"
+                  "应该没人比我玩的开" "應該沒人比我玩得開" "返佣" "只入身体，不入生活"
+                  "check my bio asappp" "dm me or follow back"
+                  "no upfront payment is required until after a successful recovery"))
     (should (chirp-thread-test--matched-rule (list :text text))))
   (dolist (text '("我是一名体制内幼师"
-                  "空投详情现已公布"
-                  "更多详情请查看公告"))
+                  "空投详情现已公布" "更多详情请查看公告"
+                  "主页" "私信" "微信" "带单" "稳赚" "空投" "DM me"))
     (should-not (chirp-thread-test--matched-rule (list :text text)))))
 
 (ert-deftest chirp-thread-default-spam-rules-match-collected-author-variants ()

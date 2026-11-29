@@ -33,7 +33,12 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
-- Refit photo galleries, video thumbnails, and link previews when a window narrows or widens so image slices stay together.
+- Honor the requested page size on cached profile and thread reads. Refreshing a profile also clears older pages in its follower and following lists. Cancel pending background redraws when a view is rendered again.
+- Give each Timeline menu destination its own per-account buffer. Switching between loaded views with the menu or between For You and Following with `TAB` restores the existing buffer and reading position.
+- Keep the cursor out of post and notification margins, including quoted cards and media slices. Keep avatar and overflow badge widths consistent with their reserved space when Emacs scales images.
+- Omit duplicate translations when X misidentifies the original language. Automatic translations also respect the source language reported by the translation service.
+
+- Cap inline media strips at 540 pixels by default (`chirp-media-strip-max-width`). Keep whole thumbnails at their rendered size and put overflow behind `+N`. Update overflowing rows before Emacs displays the narrower window so the badge stays beside the photos during resizing. Width changes that fit the same thumbnails reuse their slices.
 - Align post text, media, quoted cards, and action buttons with the author’s name across timelines, threads, and reply notifications. Reserve the avatar column only when avatars are shown.
 - Display X articles with their native cover, title, and excerpt in timeline and quoted cards. Open the article from the card. Its own trailing link and inline body illustrations no longer clutter the preview.
 

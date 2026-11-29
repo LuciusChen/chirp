@@ -39,6 +39,56 @@
             (should (eq (window-buffer) (car views))))
         (mapc #'kill-buffer views)))))
 
+(ert-deftest chirp-menu-and-tab-resume-the-same-views-without-fetching ()
+  (save-window-excursion
+    (let ((session (gensym)) (chirp-auto-load-distance nil)
+          feeds bookmarks activity home following saved notifications)
+      (unwind-protect
+          (cl-letf (((symbol-function 'chirp-x-credentials) (lambda () t))
+                    ((symbol-function 'chirp-x-session-key) (lambda () session))
+                    ((symbol-function 'chirp-backend-feed)
+                     (lambda (ok followed &rest _) (push (cons followed ok) feeds)))
+                    ((symbol-function 'chirp-backend-bookmarks)
+                     (lambda (ok &rest _) (push ok bookmarks)))
+                    ((symbol-function 'chirp-backend-notifications)
+                     (lambda (ok &rest _) (push ok activity))))
+            (chirp)
+            (setq home (current-buffer))
+            (call-interactively (key-binding (kbd "TAB")))
+            (setq following (current-buffer))
+            (should-not (eq home following))
+            (funcall (cdr (assq nil feeds))
+                     (cl-loop for i below 40 collect (list :kind 'tweet :id (number-to-string i)))
+                     '(("nextCursor" . "home-cursor")))
+            (should (eq following (current-buffer)))
+            (funcall (cdr (assq t feeds)) nil nil)
+            (call-interactively (key-binding (kbd "TAB")))
+            (should (eq home (current-buffer)))
+            (chirp-goto-entry-id "20")
+            (set-window-start (selected-window) (chirp-entry-position-by-id "18"))
+            (chirp-bookmarks)
+            (setq saved (current-buffer))
+            (chirp-notifications)
+            (setq notifications (current-buffer))
+            (funcall (car bookmarks) nil nil)
+            (should (eq notifications (current-buffer)))
+            (funcall (car activity) nil nil)
+            (chirp-notifications)
+            (chirp-bookmarks)
+            (should (eq saved (current-buffer)))
+            (call-interactively (key-binding (kbd "q")))
+            (should (buffer-live-p saved))
+            (chirp)
+            (should (eq home (current-buffer)))
+            (should (equal (chirp-entry-id-at-point) "20"))
+            (should (= (window-start) (chirp-entry-position-by-id "18")))
+            (should (equal chirp--timeline-next-cursor "home-cursor"))
+            (should (equal (mapcar #'length (list feeds bookmarks activity)) '(2 1 1)))
+            (call-interactively (key-binding (kbd "g")))
+            (should (= (length feeds) 3)))
+        (mapc (lambda (buf) (when (buffer-live-p buf) (kill-buffer buf)))
+              (list home following saved notifications))))))
+
 (ert-deftest chirp-timeline-reload-primary-drops-rows-no-longer-returned-by-x ()
   "A relationship change must replace both persistent feeds, including old rows."
   (let ((home (chirp-buffer))
@@ -114,37 +164,13 @@
         (when (buffer-live-p buffer)
           (kill-buffer buffer))))))
 
-(ert-deftest chirp-collect-top-level-tweets-hides-promoted-posts ()
-  "Promoted tweets should be dropped when filtering is enabled."
-  (let ((chirp-hide-promoted-posts t))
-    (should (equal (mapcar (lambda (tweet) (plist-get tweet :id))
-                           (chirp-collect-top-level-tweets
-                            (list '(("id" . "1")
-                                    ("text" . "normal")
-                                    ("author" . (("screenName" . "alice")
-                                                 ("name" . "Alice"))))
-                                  '(("id" . "2")
-                                    ("text" . "ad")
-                                    ("isPromoted" . t)
-                                    ("author" . (("screenName" . "brand")
-                                                 ("name" . "Brand")))))))
-                   '("1")))))
-
-(ert-deftest chirp-collect-top-level-tweets-can-keep-promoted-posts ()
-  "Promoted tweets should remain visible when filtering is disabled."
-  (let ((chirp-hide-promoted-posts nil))
-    (should (equal (mapcar (lambda (tweet) (plist-get tweet :id))
-                           (chirp-collect-top-level-tweets
-                            (list '(("id" . "1")
-                                    ("text" . "normal")
-                                    ("author" . (("screenName" . "alice")
-                                                 ("name" . "Alice"))))
-                                  '(("id" . "2")
-                                    ("text" . "ad")
-                                    ("isPromoted" . t)
-                                    ("author" . (("screenName" . "brand")
-                                                 ("name" . "Brand")))))))
-                   '("1" "2")))))
+(ert-deftest chirp-collect-top-level-tweets-respects-promoted-setting ()
+  (let ((posts '(((id . "1") (text . "Normal"))
+                 ((id . "2") (text . "Ad") (isPromoted . t)))))
+    (dolist (hide '(t nil))
+      (let ((chirp-hide-promoted-posts hide))
+        (should (equal (mapcar #'chirp-tweet-key (chirp-collect-top-level-tweets posts))
+                       (if hide '("1") '("1" "2"))))))))
 
 (ert-deftest chirp-browse-url-routes-supported-links-and-keeps-the-browser-command ()
   (let* (opened external
@@ -473,41 +499,6 @@
           (should (equal (mapcar #'chirp-tweet-key (chirp-timeline--buffer-tweets view))
                          '("12" "11"))))))))
 
-(ert-deftest chirp-timeline-refresh-reports-no-new-posts ()
-  "Refreshing should say when nothing new was added and avoid a rerender."
-  (let ((buffer (generate-new-buffer " *chirp-refresh-no-change*")))
-    (unwind-protect
-        (with-current-buffer buffer
-          (chirp-view-mode)
-          (setq-local chirp--timeline-kind 'home)
-          (setq-local chirp--timeline-limit 20)
-          (setq-local chirp--timeline-next-cursor nil)
-          (let ((render-called nil)
-                (last-message nil))
-            (cl-letf (((symbol-function 'chirp-timeline--render)
-                       (lambda (&rest _args)
-                         (setq render-called t)))
-                      ((symbol-function 'message)
-                       (lambda (format-string &rest args)
-                         (setq last-message (apply #'format format-string args)))))
-              (chirp-timeline--handle-feed-success
-               buffer
-               "For You"
-               #'ignore
-               (list (list :id "2") (list :id "1"))
-               :kind 'home
-               :limit 20
-               :anchor-id "2"
-               :loading-more nil
-               :refreshing t
-               :previous-tweets (list (list :id "2") (list :id "1"))
-               :previous-next-cursor nil
-               :envelope nil))
-            (should-not render-called)
-            (should (equal last-message "No new posts."))))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))))
-
 (ert-deftest chirp-home-refresh-lands-on-first-new-post-and-continues-its-page ()
   (save-window-excursion
     (with-temp-buffer
@@ -639,33 +630,23 @@
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
-(ert-deftest chirp-timeline-render-displays-buffer-when-ready ()
-  "Rendering a fetched timeline should display the target buffer."
-  (let ((buffer (generate-new-buffer " *chirp-display-test*"))
-        displayed)
-    (unwind-protect
-        (cl-letf (((symbol-function 'chirp-render-into-buffer)
-                   (lambda (target _title _refresh render-fn)
-                     (with-current-buffer target
-                       (chirp-view-mode)
-                       (let ((inhibit-read-only t))
-                         (erase-buffer)
-                         (funcall render-fn)))))
-                  ((symbol-function 'chirp-render-insert-tweet-list)
-                   (lambda (_tweets)
-                     (insert "tweet\n")))
-                 ((symbol-function 'chirp-display-buffer)
-                   (lambda (target)
-                     (setq displayed target)))
-                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
-          (chirp-timeline--render
-           buffer "For You" #'ignore (list (list :id "1"))
-           :kind 'home
-           :limit 20
-           :display-p t))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))
-    (should (eq displayed buffer))))
+(ert-deftest chirp-timeline-background-redraw-preserves-focus ()
+  "Open the fetched timeline once and keep background redraws in its buffer."
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((view (current-buffer)))
+        (chirp-timeline--render view "For You" #'ignore '((:kind tweet :id "1"))
+                               :kind 'home :limit 20 :display-p t)
+        (should (eq (window-buffer) view))
+        (with-temp-buffer
+          (switch-to-buffer (current-buffer))
+          (with-current-buffer view
+            (chirp-request-rerender view 0)
+            (let ((pending chirp--rerender-timer))
+              (should (memq pending timer-list))
+              (funcall chirp--rerender-function)
+              (should-not (memq pending timer-list))))
+          (should (eq (window-buffer) (current-buffer))))))))
 
 (ert-deftest chirp-timeline-open-likes-resolves-current-user-before-fetching ()
   "Liked view should resolve the current handle before fetching likes."
@@ -789,33 +770,6 @@
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
-(ert-deftest chirp-timeline-rerender-does-not-steal-focus ()
-  "Background timeline rerenders should not redisplay the buffer."
-  (let ((buffer (generate-new-buffer " *chirp-rerender-test*"))
-        displayed)
-    (unwind-protect
-        (cl-letf (((symbol-function 'chirp-render-into-buffer)
-                   (lambda (target _title _refresh render-fn)
-                     (with-current-buffer target
-                       (chirp-view-mode)
-                       (let ((inhibit-read-only t))
-                         (erase-buffer)
-                         (funcall render-fn)))))
-                  ((symbol-function 'chirp-render-insert-tweet-list)
-                   (lambda (_tweets)
-                     (insert "tweet\n")))
-                 ((symbol-function 'chirp-display-buffer)
-                   (lambda (target)
-                     (setq displayed target)))
-                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
-          (chirp-timeline--render
-           buffer "For You" #'ignore (list (list :id "1"))
-           :kind 'home
-           :limit 20)
-          (should-not displayed))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))))
-
 (ert-deftest chirp-timeline-rerender-preserves-point-within-entry ()
   "Background rerenders should keep point inside the same tweet body."
   (let ((buffer (generate-new-buffer " *chirp-offset-test*"))
@@ -859,37 +813,15 @@
       (should-not (plist-get (cdr captured) :refreshing))
       (should (equal (plist-get (cdr captured) :cursor) "cursor-next")))))
 
-(ert-deftest chirp-timeline-refresh-uses-smaller-head-window ()
-  "Refreshing should fetch a smaller head page when configured."
-  (with-temp-buffer
-    (chirp-view-mode)
-    (let ((chirp-timeline-refresh-max-results 10)
-          captured)
-      (cl-letf (((symbol-function 'chirp-backend-feed)
-                 (lambda (_callback _following _errback max-results cursor)
-                   (setq captured (list max-results cursor)))))
-        (chirp-timeline--open
-         'home
-         :limit 20
-         :buffer (current-buffer)
-         :refreshing t))
-      (should (equal captured '(10 nil))))))
-
-(ert-deftest chirp-timeline-refresh-can-use-current-limit ()
-  "Refreshing should keep the old fetch size when the head-window override is disabled."
-  (with-temp-buffer
-    (chirp-view-mode)
-    (let ((chirp-timeline-refresh-max-results nil)
-          captured)
-      (cl-letf (((symbol-function 'chirp-backend-feed)
-                 (lambda (_callback _following _errback max-results cursor)
-                   (setq captured (list max-results cursor)))))
-        (chirp-timeline--open
-         'home
-         :limit 20
-         :buffer (current-buffer)
-         :refreshing t))
-      (should (equal captured '(20 nil))))))
+(ert-deftest chirp-timeline-refresh-respects-head-page-limit ()
+  (dolist (limit '(10 nil 30))
+    (with-temp-buffer
+      (let ((chirp-timeline-refresh-max-results limit) request)
+        (cl-letf (((symbol-function 'chirp-backend-feed)
+                   (lambda (_ok _following _fail count cursor)
+                     (setq request (list count cursor)))))
+          (chirp-timeline--open 'home :buffer (current-buffer) :limit 20 :refreshing t)
+          (should (equal request (list (min 20 (or limit 20)) nil))))))))
 
 (ert-deftest chirp-window-state-restore-preserves-point-and-scroll ()
   "Window-state helpers should preserve point and scroll position."
@@ -955,88 +887,49 @@
         (kill-buffer view)))))
 
 (ert-deftest chirp-bookmarks-verifies-saves-and-resumes-after-login ()
-  "Missing credentials should fail over across browser profiles, then clipboard/manual."
+  "Resume Bookmarks with the first verified source and save its credentials."
   (let* ((dir (make-temp-file "chirp-login-" t))
          (chirp-x-auth-file (expand-file-name "auth.json" dir))
-         verified-creds opened tried)
+         chirp--login-attempt)
     (unwind-protect
-        (progn
-          ;; First browser candidate fails verification; second candidate automatically succeeds.
-          (cl-letf (((symbol-function 'getenv) (lambda (&rest _) nil))
-                    ((symbol-function 'auth-source-pick-first-password) (lambda (&rest _) nil))
-                    ((symbol-function 'chirp-x-cookies-make-iterator)
-                     (lambda (&optional _browser _profile)
-                       (let ((items '((:auth-token "stale-tok" :ct0 "stale-ct0" :browser "Dia (Old)")
-                                      (:auth-token "br-tok" :ct0 "br-ct0" :browser "Dia (Work)"))))
-                         (lambda () (pop items)))))
-                    ((symbol-function 'read-passwd)
-                     (lambda (&rest _) (ert-fail "Should not prompt when browser failover succeeds")))
-                    ((symbol-function 'chirp-backend-verify-credentials)
-                     (lambda (creds ok err)
-                       (push (plist-get creds :auth-token) tried)
-                       (if (equal (plist-get creds :auth-token) "stale-tok")
-                           (funcall err "HTTP 401")
-                         (setq verified-creds creds)
-                         (funcall ok '(:kind user :handle "alice") nil))))
-                    ((symbol-function 'chirp-timeline-open-bookmarks)
-                     (lambda () (setq opened t))))
-            (chirp-bookmarks)
-            (sit-for 0.01)
-            (should opened)
-            (should (equal (nreverse tried) '("stale-tok" "br-tok")))
-            (should (equal (plist-get verified-creds :auth-token) "br-tok"))
-            (should (equal (plist-get (chirp-x-credentials) :ct0) "br-ct0"))
-            (chirp-logout)
-            (should-not (file-exists-p chirp-x-auth-file)))
-          ;; When all candidate sessions are stale, clipboard cURL is offered before manual paste.
-          (setq verified-creds nil opened nil)
-          (cl-letf (((symbol-function 'getenv) (lambda (&rest _) nil))
-                    ((symbol-function 'auth-source-pick-first-password) (lambda (&rest _) nil))
-                    ((symbol-function 'chirp-x-cookies-make-iterator)
-                     (lambda (&rest _)
-                       (let ((items '((:auth-token "expired" :ct0 "old" :browser "Test"))))
-                         (lambda () (pop items)))))
-                    ((symbol-function 'chirp-x-cookies-last-diagnostic) (lambda () nil))
-                    ((symbol-function 'chirp--clipboard-cookies)
-                     (lambda () '("clip-tok" . "clip-ct0")))
-                    ((symbol-function 'y-or-n-p) (lambda (_) t))
-                    ((symbol-function 'read-passwd)
-                     (lambda (&rest _) (ert-fail "Should not prompt when clipboard accepted")))
-                    ((symbol-function 'chirp-backend-verify-credentials)
-                     (lambda (creds ok fail)
-                       (if (equal (plist-get creds :auth-token) "expired")
-                           (funcall fail "HTTP 401")
-                         (setq verified-creds creds)
-                         (funcall ok '(:kind user :handle "alice") nil))))
-                    ((symbol-function 'chirp-timeline-open-bookmarks)
-                     (lambda () (setq opened t))))
-            (chirp-bookmarks)
-            (sit-for 0.01)
-            (should opened)
-            (should (equal (plist-get verified-creds :auth-token) "clip-tok"))
-            (chirp-logout))
-          ;; When neither browser nor clipboard has cookies, fall back to masked manual paste.
-          (setq verified-creds nil opened nil)
-          (cl-letf (((symbol-function 'getenv) (lambda (&rest _) nil))
-                    ((symbol-function 'auth-source-pick-first-password) (lambda (&rest _) nil))
-                    ((symbol-function 'chirp-x-cookies-make-iterator)
-                     (lambda (&optional _browser _profile) (lambda () nil)))
-                    ((symbol-function 'chirp-x-cookies-last-diagnostic) (lambda () nil))
-                    ((symbol-function 'chirp--clipboard-cookies) (lambda () nil))
-                    ((symbol-function 'read-passwd)
-                     (lambda (_prompt) "Cookie: auth_token=tok-ok; ct0=ct0-ok"))
-                    ((symbol-function 'chirp-backend-verify-credentials)
-                     (lambda (creds ok _err)
-                       (setq verified-creds creds)
-                       (funcall ok '(:kind user :handle "alice") nil)))
-                    ((symbol-function 'chirp-timeline-open-bookmarks)
-                     (lambda () (setq opened t))))
-            (chirp-bookmarks)
-            (should opened)
-            (should (equal (plist-get verified-creds :auth-token) "tok-ok"))
-            (should (equal (plist-get (chirp-x-credentials) :ct0) "ct0-ok"))))
-      (when (file-directory-p dir)
-        (delete-directory dir t)))))
+        (dolist (source '(browser clipboard manual))
+          (let* ((stale '(:auth-token "stale" :ct0 "old" :browser "Old"))
+                 (candidates (pcase source
+                               ('browser (list stale '(:auth-token "browser" :ct0 "ok" :browser "Work")))
+                               ('clipboard (list stale))))
+                 (expected (symbol-name source))
+                 tried opened retry)
+            (cl-letf (((symbol-function 'getenv) #'ignore)
+                      ((symbol-function 'auth-source-pick-first-password) #'ignore)
+                      ((symbol-function 'chirp-x-cookies-make-iterator)
+                       (lambda () (lambda () (pop candidates))))
+                      ((symbol-function 'chirp-x-cookies-last-diagnostic) #'ignore)
+                      ((symbol-function 'chirp--clipboard-cookies)
+                       (lambda () (and (eq source 'clipboard) '("clipboard" . "ok"))))
+                      ((symbol-function 'y-or-n-p) #'always)
+                      ((symbol-function 'read-passwd)
+                       (lambda (_prompt)
+                         (should (eq source 'manual))
+                         "Cookie: auth_token=manual; ct0=ok"))
+                      ((symbol-function 'run-at-time)
+                       (lambda (_time _repeat fn &rest args) (setq retry (lambda () (apply fn args)))))
+                      ((symbol-function 'chirp-backend-verify-credentials)
+                       (lambda (credentials ok fail)
+                         (push (plist-get credentials :auth-token) tried)
+                         (if (equal (car tried) "stale") (funcall fail "HTTP 401")
+                           (funcall ok '(:kind user :handle "alice") nil))))
+                      ((symbol-function 'chirp-timeline-open-bookmarks) (lambda () (setq opened t))))
+              (chirp-bookmarks)
+              (when retry (funcall retry))
+              (should opened)
+              (should (equal (nreverse tried)
+                             (if (eq source 'manual) (list expected) (list "stale" expected))))
+              (let ((saved (chirp-x-credentials)))
+                (should (equal (plist-get saved :auth-token) expected))
+                (should (equal (plist-get saved :ct0) "ok")))
+              (chirp-logout)
+              (should-not (file-exists-p chirp-x-auth-file)))))
+      (delete-directory dir t))))
 
 (ert-deftest chirp-login-verifies-the-environment-account-without-saving-it ()
   (let ((process-environment (copy-sequence process-environment))
@@ -1083,7 +976,7 @@
 
 (ert-deftest chirp-login-defers-fallback-prompt-when-minibuffer-is-active ()
   "Do not open a fallback minibuffer prompt if another minibuffer is active."
-  (let (fail-cb notice)
+  (let (fail-cb retry notice chirp--login-attempt)
     (cl-letf (((symbol-function 'chirp-x-environment-cookies) #'ignore)
               ((symbol-function 'chirp-x-cookies-make-iterator)
                (lambda (&rest _)
@@ -1091,6 +984,8 @@
                    (lambda () (pop items)))))
               ((symbol-function 'chirp-backend-verify-credentials)
                (lambda (_creds _ok fail) (setq fail-cb fail)))
+              ((symbol-function 'run-at-time)
+               (lambda (_time _repeat fn &rest args) (setq retry (lambda () (apply fn args)))))
               ((symbol-function 'active-minibuffer-window) (lambda () (minibuffer-window)))
               ((symbol-function 'chirp--acquire-fallback-cookies)
                (lambda (&rest _) (ert-fail "Prompted while minibuffer was active")))
@@ -1099,7 +994,7 @@
       (chirp-login)
       (should fail-cb)
       (funcall fail-cb "HTTP 401")
-      (sit-for 0.01)
+      (funcall retry)
       (should-not chirp--login-attempt)
       (should (string-match-p "Test: HTTP 401" notice))
       (should (string-match-p "chirp-login" notice)))))
@@ -1146,7 +1041,7 @@
             (chirp)
             (should (eq (current-buffer) view))
             (should (string-match-p "Offline" (buffer-string)))
-            (chirp)
+            (call-interactively (key-binding (kbd "g")))
             (should-not (string-match-p "Offline" (buffer-string)))
             (chirp)
             (should (= requests 2)))

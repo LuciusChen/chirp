@@ -420,39 +420,15 @@ Return a list of (compose source foreign)."
       (when (buffer-live-p source)
         (kill-buffer source)))))
 
-(defun chirp-test--with-tweet-buffer (tweet fn)
-  "Create a temporary Chirp view buffer with TWEET and call FN inside it."
-  (let ((buffer (generate-new-buffer " *chirp-action-tweet*")))
-    (unwind-protect
-        (with-current-buffer buffer
-          (chirp-view-mode)
-          (let ((inhibit-read-only t))
-            (insert "tweet\n")
-            (add-text-properties
-             (point-min) (point-max)
-             `(chirp-entry-item ,tweet))
-            (put-text-property (point-min) (1+ (point-min)) 'chirp-entry-start t)
-            (goto-char (point-min)))
-          (funcall fn buffer))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))))
-
-(defun chirp-test--with-user-buffer (user fn)
-  "Create a temporary Chirp view buffer with USER and call FN inside it."
-  (let ((buffer (generate-new-buffer " *chirp-action-user*")))
-    (unwind-protect
-        (with-current-buffer buffer
-          (chirp-view-mode)
-          (let ((inhibit-read-only t))
-            (insert "user\n")
-            (add-text-properties
-             (point-min) (point-max)
-             `(chirp-entry-item ,user))
-            (put-text-property (point-min) (1+ (point-min)) 'chirp-entry-start t)
-            (goto-char (point-min)))
-          (funcall fn buffer))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))))
+(defun chirp-test--with-entry (entry fn)
+  "Call FN in a temporary Chirp buffer with ENTRY at point."
+  (with-temp-buffer
+    (chirp-view-mode)
+    (let ((inhibit-read-only t))
+      (insert "entry\n")
+      (chirp-render-mark-entry (point-min) (point-max) entry)
+      (goto-char (point-min)))
+    (funcall fn (current-buffer))))
 
 (ert-deftest chirp-actions-mouse-action-targets-clicked-tweet ()
   "Mouse tweet metrics should dispatch their action for the clicked tweet."
@@ -491,7 +467,7 @@ Return a list of (compose source foreign)."
                        (lambda (&rest _args) nil)))
               (let ((inhibit-read-only t))
                 (chirp-render-insert-tweet first-tweet)
-                (chirp-render-insert-tweet clicked-tweet)))
+                (chirp-render-insert-tweet clicked-tweet nil "  ")))
             (let (positions)
               (dolist (action '(reply retweet like bookmark))
                 (goto-char (point-min))
@@ -530,6 +506,11 @@ Return a list of (compose source foreign)."
                              (lambda () (ert-fail "Plain text opened a view"))))
                     (funcall (key-binding [mouse-1]) (list 'mouse-1 event-position)))
                   (should (= (point) body)))
+                (let* ((pos (cdr (assq 'reply positions)))
+                       (prefix (get-text-property pos 'line-prefix))
+                       (hit (list (selected-window) pos '(0 . 0) nil (cons prefix 0) pos)))
+                  (funcall (key-binding [mouse-1]) (list 'mouse-1 hit))
+                  (should-not dispatched))
                 (dolist (action '(reply retweet like bookmark))
                   (setq event-position
                         (list (selected-window)
@@ -553,7 +534,7 @@ Return a list of (compose source foreign)."
   (let (captured-args rerendered)
     (unwind-protect
         (progn
-          (chirp-test--with-tweet-buffer
+          (chirp-test--with-entry
            '(:kind tweet :id "123" :liked-p nil :like-count 10)
            (lambda (_buffer)
              (cl-letf (((symbol-function 'chirp-backend-request)
@@ -570,7 +551,7 @@ Return a list of (compose source foreign)."
                (should (= (plist-get (chirp-entry-at-point) :like-count) 11)))))
           (setq captured-args nil
                 rerendered nil)
-          (chirp-test--with-tweet-buffer
+          (chirp-test--with-entry
            '(:kind tweet :id "123" :liked-p t :like-count 10)
            (lambda (_buffer)
              (cl-letf (((symbol-function 'chirp-backend-request)
@@ -593,7 +574,7 @@ Return a list of (compose source foreign)."
               ((symbol-function 'chirp-request-rerender) #'ignore)
               ((symbol-function 'chirp-backend-request)
                (lambda (request ok &rest _) (setq args request respond ok))))
-      (chirp-test--with-tweet-buffer
+      (chirp-test--with-entry
        (list :kind 'tweet :id "1" :author-handle "alice" :author-following-p t)
        (lambda (_view)
          (setq-local chirp-view-session account)
@@ -611,7 +592,7 @@ Return a list of (compose source foreign)."
          (should-not (plist-get (chirp-entry-at-point) :follow-requested-p)))))))
 
 (ert-deftest chirp-old-account-view-cannot-send-writes-or-open-a-targeted-draft ()
-  (chirp-test--with-tweet-buffer
+  (chirp-test--with-entry
    '(:kind tweet :id "17" :author-handle "alice" :liked-p t)
    (lambda (_view)
      (setq-local chirp-view-session 'old)
@@ -637,11 +618,11 @@ Return a list of (compose source foreign)."
                (lambda (_args ok _fail) (setq complete ok)))
               ((symbol-function 'chirp-request-rerender)
                (lambda (buffer) (push buffer redrawn))))
-      (chirp-test--with-tweet-buffer
+      (chirp-test--with-entry
        (list :kind 'tweet :id "17" :like-count 0)
        (lambda (old)
          (setq-local chirp-view-session 'old)
-         (chirp-test--with-tweet-buffer
+         (chirp-test--with-entry
           (list :kind 'tweet :id "17" :like-count 0)
           (lambda (current)
             (setq-local chirp-view-session 'current)
@@ -664,7 +645,7 @@ Return a list of (compose source foreign)."
   "Use the quoted author's relationship and suppress duplicate in-flight writes."
   (let ((chirp-actions--block-states (make-hash-table :test #'equal))
         requests complete fail)
-    (chirp-test--with-tweet-buffer
+    (chirp-test--with-entry
      '(:kind tweet :author-handle "outer" :block-state unblocked)
      (lambda (_buffer)
        (let ((inhibit-read-only t))
@@ -703,7 +684,7 @@ Return a list of (compose source foreign)."
   "Read X for incomplete rows and skip writes on missing data or an account switch."
   (let ((chirp-actions--block-states (make-hash-table :test #'equal))
         (session 'account) lookup writes)
-    (chirp-test--with-user-buffer
+    (chirp-test--with-entry
      '(:kind user :handle "Alice")
      (lambda (_buffer)
        (setq-local chirp-view-session session)
@@ -735,7 +716,7 @@ Return a list of (compose source foreign)."
   (let ((chirp-translation-language "zh")
         rerendered)
     (unwind-protect
-        (chirp-test--with-tweet-buffer
+        (chirp-test--with-entry
          '(:kind tweet :id "123" :translation nil :translation-language nil)
          (lambda (_buffer)
            (cl-letf (((symbol-function 'chirp-backend-translate)
@@ -928,6 +909,45 @@ Return a list of (compose source foreign)."
           (funcall callback '(("translation" . "过期结果")))
           (should-not (gethash "6" chirp-tweet-state-overrides)))))))
 
+(ert-deftest chirp-auto-translation-omits-identical-and-exempt-results ()
+  "Incorrect post language tags should not produce redundant translations."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let* ((chirp-auto-translate-except '("zh" "en"))
+             (chirp-translation-language "zh")
+             (chirp-tweet-state-overrides (make-hash-table :test #'equal))
+             (posts (cl-loop for (id code text) in '(("1" "ja" "老哥屌啊")
+                                                     ("2" "ja" "模特是哪位呢")
+                                                     ("3" "zh_TW" "這是中文")
+                                                     ("4" "ja" "こんにちは"))
+                             collect (chirp-normalize-tweet
+                                      `((rest_id . ,id) (legacy . ((lang . ,code)
+                                                                   (full_text . ,text)))))))
+             requests)
+        (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () 'account))
+                  ((symbol-function 'window-end) (lambda (&rest _) (point-max)))
+                  ((symbol-function 'chirp-request-rerender) #'ignore)
+                  ((symbol-function 'chirp-backend-translate)
+                   (lambda (id _target ok &optional _fail)
+                     (push id requests)
+                     (pcase-let ((`(,source ,text)
+                                  (pcase id
+                                    ("1" '("ja" "老哥屌啊"))
+                                    ("2" '("zh-CN" "模特是哪一位呢"))
+                                    ("4" '("ja" "你好")))))
+                       (funcall ok `((sourceLanguage . ,source) (translation . ,text)
+                                     (destinationLanguage . "zh-CN")) nil)))))
+          (setq chirp-view-session 'account)
+          (chirp-timeline--render (current-buffer) "For You" #'ignore posts :kind 'home)
+          (chirp-actions--translate-visible (current-buffer))
+          (funcall chirp--rerender-function)
+          (chirp-actions--translate-visible (current-buffer))
+          (should (equal (nreverse requests) '("1" "2" "4")))
+          (should (= (how-many "^Translation" (point-min) (point-max)) 1))
+          (should (string-search "Translation · zh-CN\n你好" (buffer-string)))
+          (should-not (string-search "模特是哪一位呢" (buffer-string))))))))
+
 (ert-deftest chirp-dispatch-uses-toggle-actions-for-stateful-tweet-actions ()
   "The Chirp transient should expose only toggle entries for like/RT/bookmark."
   (dolist (binding '(("h" . chirp)
@@ -957,7 +977,7 @@ Return a list of (compose source foreign)."
 (ert-deftest chirp-copy-url-at-point-copies-canonical-url ()
   "Copy action should copy the canonical x.com URL of the tweet at point."
   (let (captured-url last-message)
-    (chirp-test--with-tweet-buffer
+    (chirp-test--with-entry
      '(:kind tweet
        :id "123"
        :author-handle "alice"
@@ -1043,7 +1063,8 @@ Return a list of (compose source foreign)."
                      ("B" . chirp-toggle-bookmark-at-point)
                      ("T" . chirp-translate-at-point)
                      ("y" . chirp-copy-url-at-point)
-                     ("i" . chirp-notifications)))
+                     ("i" . chirp-notifications)
+                     ("S" . chirp-thread-add-spam-rule)))
     (should (eq (lookup-key chirp-view-mode-map (kbd (car binding)))
                 (cdr binding)))))
 
@@ -1205,7 +1226,7 @@ Return a list of (compose source foreign)."
          (tweet (chirp-normalize-tweet (chirp-backend--timeline-tweet raw nil))))
     (should (chirp-tweet-like-p raw))
     (should (equal (plist-get tweet :id) "17"))
-    (chirp-test--with-tweet-buffer
+    (chirp-test--with-entry
      tweet
      (lambda (_)
        (dolist (cmd '(chirp-reply-at-point chirp-quote-at-point chirp-toggle-retweet-at-point))
@@ -1254,7 +1275,7 @@ Return a list of (compose source foreign)."
 
 (ert-deftest chirp-bookmark-row-removes-enclosing-post-without-viewer-flag ()
   (let ((chirp-pending-tweet-states (make-hash-table :test #'equal)) write)
-    (chirp-test--with-tweet-buffer
+    (chirp-test--with-entry
      '(:kind tweet :id "17")
      (lambda (_)
        (setq-local chirp--timeline-kind 'bookmarks)
@@ -1267,7 +1288,7 @@ Return a list of (compose source foreign)."
 
 (ert-deftest chirp-list-prefix-removes-the-selected-author ()
   (let (write)
-    (chirp-test--with-tweet-buffer
+    (chirp-test--with-entry
      '(:kind tweet :author-handle "alice")
      (lambda (_)
        (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () 'account))

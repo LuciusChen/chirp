@@ -31,20 +31,6 @@ cancelled, the attachment is removed, or the send completes."
   :type 'directory
   :group 'chirp)
 
-(defcustom chirp-translation-language "zh"
-  "Target language code for manual and automatic tweet translations."
-  :type 'string
-  :group 'chirp)
-
-(defcustom chirp-auto-translate-except nil
-  "Languages to leave in the original when automatically translating posts.
-A nonempty list enables translation into `chirp-translation-language'.
-A code such as \"en\" also matches regional variants such as \"en-GB\".
-The target language and posts without an identified language are skipped.
-Nil leaves translation manual."
-  :type '(repeat string)
-  :group 'chirp)
-
 (defvar-local chirp-compose-kind nil
   "Compose action kind for the current Chirp compose buffer.")
 
@@ -214,11 +200,6 @@ Nil leaves translation manual."
     (if (eq (plist-get entry :kind) 'tweet)
         entry
       (user-error "Current entry is not a tweet"))))
-
-(defun chirp-actions--tweet-id-at-point ()
-  "Return the current tweet id, or signal a user error."
-  (or (plist-get (chirp-actions--tweet-at-point) :id)
-      (user-error "Current tweet has no id")))
 
 (defun chirp-actions--handle-at-point (&optional noerror)
   "Return the current author's handle, or nil if absent and NOERROR is set."
@@ -1132,14 +1113,17 @@ When TWEET is non-nil, use it as the reply or quote target."
   "Place point at mouse EVENT and activate a clicked control."
   (interactive "e")
   (mouse-set-point event)
-  (pcase (get-text-property (point) 'chirp-tweet-action)
-    ('quote (chirp-quote-at-point))
-    ('reply (chirp-reply-at-point))
-    ('retweet (chirp-toggle-retweet-at-point))
-    ('like (chirp-toggle-like-at-point))
-    ('bookmark (chirp-toggle-bookmark-at-point))
-    (_ (when (eq (get-text-property (point) 'pointer) 'hand)
-         (chirp-open-at-point)))))
+  (let ((string (car (posn-string (event-end event)))))
+    (unless (and string (or (eq string (get-text-property (point) 'line-prefix))
+                            (eq string (get-text-property (point) 'wrap-prefix))))
+      (pcase (get-text-property (point) 'chirp-tweet-action)
+        ('quote (chirp-quote-at-point))
+        ('reply (chirp-reply-at-point))
+        ('retweet (chirp-toggle-retweet-at-point))
+        ('like (chirp-toggle-like-at-point))
+        ('bookmark (chirp-toggle-bookmark-at-point))
+        (_ (when (eq (get-text-property (point) 'pointer) 'hand)
+             (chirp-open-at-point)))))))
 
 (defun chirp-quote-at-point ()
   "Open a compose buffer to quote the tweet at point."
@@ -1226,14 +1210,19 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
                       (or (null source-tweet) (chirp-actions--auto-translate-p source-tweet language)))
              (if-let* ((translation (chirp-first-nonblank (chirp-get data "translation"))))
                  (let ((destination (or (chirp-first-nonblank (chirp-get data "destinationLanguage"))
-                                        language)))
+                                        language))
+                       (source (and source-tweet
+                                    (chirp-first-nonblank (chirp-get data "sourceLanguage")
+                                                          (plist-get source-tweet :language)))))
+                   (chirp-set-tweet-state-override tweet-id :translation-auto-source source)
                    (chirp-set-tweet-state-override tweet-id :translation translation)
                    (chirp-set-tweet-state-override tweet-id :translation-language destination)
                    (chirp-update-tweet-by-id
                     buffer tweet-id
                     (lambda (tweet)
                       (plist-put tweet :translation translation)
-                      (plist-put tweet :translation-language destination)) t)
+                      (plist-put tweet :translation-language destination)
+                      (plist-put tweet :translation-auto-source source)) t)
                    (unless source-tweet (message "Translated to %s." destination)))
                (unless source-tweet (chirp-actions--show-error "No translated text returned by X")))))))
      (if source-tweet #'ignore #'chirp-actions--show-error))))
@@ -1241,7 +1230,8 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
 (defun chirp-translate-at-point ()
   "Translate the tweet at point and show the result below its text."
   (interactive)
-  (let ((tweet-id (chirp-actions--tweet-id-at-point))
+  (let ((tweet-id (or (plist-get (chirp-actions--tweet-at-point) :id)
+                     (user-error "Current tweet has no id")))
         (language (string-trim chirp-translation-language)))
     (when (string-empty-p language)
       (user-error "Translation language must not be empty"))
@@ -1254,19 +1244,11 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
 
 (defun chirp-actions--auto-translate-p (tweet target)
   "Return non-nil if TWEET needs automatic translation into TARGET."
-  (when-let* (chirp-auto-translate-except ((not (string-empty-p target)))
-              (code (plist-get tweet :language))
-              ((not (string-blank-p code)))
-              ((plist-get tweet :id))
-              ((not (string-blank-p (or (plist-get tweet :text) "")))))
-    (let ((source (downcase code)))
-      (and (not (member source '("und" "zxx" "mul")))
-           (not (and (plist-get tweet :translation)
-                     (equal (downcase target) (downcase (or (plist-get tweet :translation-language) "")))))
-           (not (seq-some (lambda (tag)
-                            (let ((tag (downcase tag)))
-                              (or (equal source tag) (string-prefix-p (concat tag "-") source))))
-                          (cons target chirp-auto-translate-except)))))))
+  (and (plist-get tweet :id)
+       (chirp-first-nonblank (plist-get tweet :text))
+       (chirp-auto-translate-language-p (plist-get tweet :language) target)
+       (not (and (plist-get tweet :translation)
+                 (chirp-language-matches-p (plist-get tweet :translation-language) target)))))
 
 (defun chirp-actions--translate-visible (buffer)
   "Request translations for eligible posts visible in BUFFER."

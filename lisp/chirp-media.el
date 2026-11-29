@@ -40,6 +40,12 @@
   :type 'integer
   :group 'chirp)
 
+(defcustom chirp-media-strip-max-width 540
+  "Maximum pixel width of an inline media strip, including gaps and its badge.
+A narrower window shows fewer thumbnails.  The media viewer has its own size."
+  :type 'natnum
+  :group 'chirp)
+
 (defcustom chirp-media-view-max-width 1200
   "Maximum image width in the media viewer."
   :type 'integer
@@ -641,7 +647,7 @@ When FALLBACK is non-nil, call it if remote extraction fails."
   (when (and file
              (display-images-p))
     (condition-case nil
-        (let ((image (create-image file)))
+        (let ((image (create-image file nil nil :scale 1.0)))
           (when image
             (pcase-let* ((`(,width . ,height) (image-size image t))
                          (scale (min 1.0
@@ -700,23 +706,11 @@ every thumbnail in a row shares the same height."
         (let* ((svg (svg-create size size))
                (radius (/ size 2.0))
                (clip (svg-clip-path svg :id "avatar-clip")))
-          (dom-append-child
-           clip
-           (dom-node 'circle
-                     `((cx . ,radius)
-                       (cy . ,radius)
-                       (r . ,radius))))
-          (svg-embed svg
-                     file
-                     (chirp-media--mime-type file)
-                     nil
-                     :x 0
-                     :y 0
-                     :width size
-                     :height size
-                     :preserveAspectRatio "xMidYMid slice"
-                     :clip-path "url(#avatar-clip)")
-          (svg-image svg :ascent 'center))
+          (svg-circle clip radius radius radius)
+          (svg-embed svg file (chirp-media--mime-type file) nil
+                     :x 0 :y 0 :width size :height size
+                     :preserveAspectRatio "xMidYMid slice" :clip-path "url(#avatar-clip)")
+          (svg-image svg :scale 1.0 :ascent 'center))
       (error nil))))
 
 (defun chirp-media--rounded-thumbnail-svg (file target-width target-height &optional article)
@@ -727,42 +721,17 @@ For an ARTICLE cover, badge the lower left corner when it fits."
          (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
          (stroke (if dark-p "rgba(255,255,255,0.14)" "rgba(0,0,0,0.12)"))
          (clip (svg-clip-path svg :id "thumb-clip")))
-    (dom-append-child
-     clip
-     (dom-node 'rect
-               `((x . 0)
-                 (y . 0)
-                 (width . ,target-width)
-                 (height . ,target-height)
-                 (rx . ,radius)
-                 (ry . ,radius))))
-    (svg-embed svg
-               file
-               (chirp-media--mime-type file)
-               nil
-               :x 0
-               :y 0
-               :width target-width
-               :height target-height
-               :preserveAspectRatio "xMidYMid slice"
-               :clip-path "url(#thumb-clip)")
+    (svg-rectangle clip 0 0 target-width target-height :rx radius :ry radius)
+    (svg-embed svg file (chirp-media--mime-type file) nil
+               :x 0 :y 0 :width target-width :height target-height
+               :preserveAspectRatio "xMidYMid slice" :clip-path "url(#thumb-clip)")
     (when (and article (>= target-width 90) (>= target-height 32))
       (svg-rectangle svg 10 (- target-height 30) 66 21 :rx 4 :ry 4
                      :fill "black" :fill-opacity 0.65)
       (svg-text svg "X Article" :x 17 :y (- target-height 15)
                 :fill "white" :font-family "sans-serif" :font-size 13))
-    (dom-append-child
-     svg
-     (dom-node 'rect
-               `((x . 0.5)
-                 (y . 0.5)
-                 (width . ,(max 1 (- target-width 1)))
-                 (height . ,(max 1 (- target-height 1)))
-                 (rx . ,radius)
-                 (ry . ,radius)
-                 (fill . "none")
-                 (stroke . ,stroke)
-                 (stroke-width . "1"))))
+    (svg-rectangle svg 0.5 0.5 (max 1 (1- target-width)) (max 1 (1- target-height))
+                   :rx radius :ry radius :fill "none" :stroke stroke :stroke-width 1)
     svg))
 
 (defun chirp-media--photo-thumbnail-image (file target-height)
@@ -778,8 +747,18 @@ For an ARTICLE cover, badge the lower left corner when it fits."
                            width height target-height))
                          (svg (chirp-media--rounded-thumbnail-svg
                                file target-width resolved-height)))
-              (svg-image svg :ascent 'center))))
+              (svg-image svg :scale 1.0 :ascent 'center))))
       (error nil))))
+
+(defun chirp-media--draw-play-button (svg width height fill stroke)
+  "Draw a play button on SVG of WIDTH by HEIGHT, using FILL and STROKE."
+  (let* ((cx (/ width 2.0)) (cy (/ height 2.0))
+         (radius (max 10.0 (/ (min width height) 6.0)))
+         (left (- cx (* radius 0.35)))
+         (offset (* radius 0.55)))
+    (svg-circle svg cx cy radius :fill fill :stroke stroke :stroke-width 1.5)
+    (svg-polygon svg (list (cons left (- cy offset)) (cons left (+ cy offset))
+                           (cons (+ cx offset) cy)) :fill "white")))
 
 (defun chirp-media--video-badged-thumbnail-image (file target-height)
   "Return FILE rendered as a TARGET-HEIGHT thumbnail with a play badge."
@@ -795,32 +774,10 @@ For an ARTICLE cover, badge the lower left corner when it fits."
                (target-width (car dims))
                (resolved-height (cdr dims))
                (svg (chirp-media--rounded-thumbnail-svg
-                     file target-width resolved-height))
-               (cx (/ target-width 2.0))
-               (cy (/ resolved-height 2.0))
-               (radius (max 10.0 (/ (min target-width resolved-height) 6.0)))
-               (left (- cx (* radius 0.35)))
-               (top (- cy (* radius 0.55)))
-               (bottom (+ cy (* radius 0.55)))
-               (right (+ cx (* radius 0.55))))
-          (dom-append-child
-           svg
-           (dom-node 'circle
-                     `((cx . ,cx)
-                       (cy . ,cy)
-                       (r . ,radius)
-                       (fill . "rgba(0,0,0,0.5)")
-                       (stroke . "rgba(255,255,255,0.85)")
-                       (stroke-width . "1.5"))))
-          (dom-append-child
-           svg
-           (dom-node 'polygon
-                     `((points . ,(format "%s,%s %s,%s %s,%s"
-                                          left top
-                                          left bottom
-                                          right cy))
-                       (fill . "white"))))
-          (svg-image svg :ascent 'center))
+                     file target-width resolved-height)))
+          (chirp-media--draw-play-button svg target-width resolved-height
+                                         "rgba(0,0,0,0.5)" "rgba(255,255,255,0.85)")
+          (svg-image svg :scale 1.0 :ascent 'center))
       (error nil))))
 
 (defun chirp-media--video-placeholder-image (size &optional animated-gif-p)
@@ -833,54 +790,13 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
                (bg (if dark-p "#27303a" "#dfe6ec"))
                (bg-accent (if dark-p "#313b46" "#e8eef3"))
-               (stroke (if dark-p "#4d5966" "#bcc7d1"))
-               (badge-fill "rgba(0,0,0,0.45)")
-               (badge-stroke "rgba(255,255,255,0.82)")
-               (center (/ size 2.0))
-               (radius (max 10.0 (/ size 6.0)))
-               (left (- center (* radius 0.35)))
-               (top (- center (* radius 0.55)))
-               (bottom (+ center (* radius 0.55)))
-               (right (+ center (* radius 0.55))))
-          (dom-append-child
-           svg
-           (dom-node 'rect
-                     `((x . 0)
-                       (y . 0)
-                       (width . ,size)
-                       (height . ,size)
-                       (rx . 10)
-                       (ry . 10)
-                       (fill . ,bg)
-                       (stroke . ,stroke)
-                       (stroke-width . "1"))))
-          (dom-append-child
-           svg
-           (dom-node 'rect
-                     `((x . 0)
-                       (y . ,(* size 0.58))
-                       (width . ,size)
-                       (height . ,(* size 0.42))
-                       (rx . 10)
-                       (ry . 10)
-                       (fill . ,bg-accent))))
-          (dom-append-child
-           svg
-           (dom-node 'circle
-                     `((cx . ,center)
-                       (cy . ,center)
-                       (r . ,radius)
-                       (fill . ,badge-fill)
-                       (stroke . ,badge-stroke)
-                       (stroke-width . "1.5"))))
-          (dom-append-child
-           svg
-           (dom-node 'polygon
-                     `((points . ,(format "%s,%s %s,%s %s,%s"
-                                          left top
-                                          left bottom
-                                          right center))
-                       (fill . "white"))))
+               (stroke (if dark-p "#4d5966" "#bcc7d1")))
+          (svg-rectangle svg 0 0 size size :rx 10 :ry 10
+                         :fill bg :stroke stroke :stroke-width 1)
+          (svg-rectangle svg 0 (* size 0.58) size (* size 0.42)
+                         :rx 10 :ry 10 :fill bg-accent)
+          (chirp-media--draw-play-button svg size size
+                                         "rgba(0,0,0,0.45)" "rgba(255,255,255,0.82)")
           (when animated-gif-p
             (svg-text svg
                       "GIF"
@@ -891,7 +807,7 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                       :font-family "monospace"
                       :font-weight "700"
                       :fill (if dark-p "#d9e2ea" "#52606d")))
-          (svg-image svg :ascent 'center))
+          (svg-image svg :scale 1.0 :ascent 'center))
       (error nil))))
 
 (defun chirp-media-thumbnail-placeholder-image (media)
@@ -915,18 +831,8 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                (fg (if dark-p "#e6edf3" "#24292f"))
                (font-size (max 11 (min 16 (round (/ (min w h) 3.0)))))
                (svg (svg-create w h)))
-          (dom-append-child
-           svg
-           (dom-node 'rect
-                     `((x . 0.5)
-                       (y . 0.5)
-                       (width . ,(max 1 (1- w)))
-                       (height . ,(max 1 (1- h)))
-                       (rx . ,radius)
-                       (ry . ,radius)
-                       (fill . ,bg)
-                       (stroke . ,stroke)
-                       (stroke-width . "1"))))
+          (svg-rectangle svg 0.5 0.5 (max 1 (1- w)) (max 1 (1- h))
+                         :rx radius :ry radius :fill bg :stroke stroke :stroke-width 1)
           (svg-text svg
                     (format "+%d" count)
                     :x (/ w 2.0)
@@ -936,7 +842,7 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                     :font-family "sans-serif"
                     :font-weight "600"
                     :fill fg)
-          (svg-image svg :ascent 'center))
+          (svg-image svg :scale 1.0 :ascent 'center))
       (error nil))))
 
 (defun chirp-media-avatar-image (url)
@@ -950,41 +856,26 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
 (defun chirp-media-thumbnail-image (media &optional cover-size)
   "Return a thumbnail descriptor for MEDIA.
 For an article cover, COVER-SIZE gives its displayed width and height."
-  (cond
-   ((string= (plist-get media :type) "photo")
-    (when-let* ((file (if chirp-media-render-from-cache-only
-                          (chirp-media-cached-file (plist-get media :url)
-                                                   "media"
-                                                   "jpg")
-                        (chirp-media-local-file (plist-get media :url)
-                                                "media"
-                                                "jpg"))))
-      (let ((max-width (max 1 (round (* chirp-media-thumbnail-size
-                                        chirp-media--thumbnail-max-aspect)))))
-        (if cover-size
-            (or (when (image-type-available-p 'svg)
-                  (svg-image (chirp-media--rounded-thumbnail-svg
-                              file (car cover-size) (cdr cover-size) t) :ascent 'center))
-                (chirp-media--scaled-image file (car cover-size) (cdr cover-size)))
-          (or (chirp-media--photo-thumbnail-image file chirp-media-thumbnail-size)
-              (chirp-media--scaled-image file max-width chirp-media-thumbnail-size))))))
-   ((chirp-media-video-like-p media)
-    (when-let* ((file (if chirp-media-render-from-cache-only
-                          (or (and-let* ((preview-url (plist-get media :preview-url)))
-                                (chirp-media-cached-file preview-url
-                                                         "video-thumbnails"
-                                                         "jpg"))
-                              (let ((thumbnail-file (chirp-media--video-thumbnail-file media)))
-                                (and (file-exists-p thumbnail-file)
-                                     thumbnail-file)))
-                        (chirp-media-video-thumbnail-file media))))
-      (let ((max-width (max 1 (round (* chirp-media-thumbnail-size
-                                        chirp-media--thumbnail-max-aspect)))))
-        (or (chirp-media--video-badged-thumbnail-image file
-                                                       chirp-media-thumbnail-size)
-            (chirp-media--scaled-image file
-                                       max-width
-                                       chirp-media-thumbnail-size)))))))
+  (let* ((photo (equal (plist-get media :type) "photo"))
+         (file (cond
+                (photo (funcall (if chirp-media-render-from-cache-only
+                                    #'chirp-media-cached-file #'chirp-media-local-file)
+                                (plist-get media :url) "media" "jpg"))
+                ((chirp-media-video-like-p media)
+                 (if chirp-media-render-from-cache-only (chirp-media--cached-video-preview-file media)
+                   (chirp-media-video-thumbnail-file media))))))
+    (when file
+      (if (and photo cover-size)
+          (or (when (image-type-available-p 'svg)
+                (svg-image (chirp-media--rounded-thumbnail-svg
+                            file (car cover-size) (cdr cover-size) t) :scale 1.0 :ascent 'center))
+              (chirp-media--scaled-image file (car cover-size) (cdr cover-size)))
+        (or (funcall (if photo #'chirp-media--photo-thumbnail-image
+                       #'chirp-media--video-badged-thumbnail-image)
+                     file chirp-media-thumbnail-size)
+            (chirp-media--scaled-image
+             file (max 1 (round (* chirp-media-thumbnail-size chirp-media--thumbnail-max-aspect)))
+             chirp-media-thumbnail-size))))))
 
 (defun chirp-media-view-image (media)
   "Return a large image descriptor for MEDIA."

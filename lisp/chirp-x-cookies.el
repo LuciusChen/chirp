@@ -146,10 +146,6 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
               (plist-put chirp-x-cookies--last-issues
                          key (append current (list value))))))))
 
-(defun chirp-x-cookies-last-denied-browsers ()
-  "Return browser labels skipped for permission errors during the last scan."
-  (copy-sequence (plist-get chirp-x-cookies--last-issues :denied)))
-
 (defun chirp-x-cookies-last-diagnostic ()
   "Return a concise explanation of issues hit on the last scan, or nil."
   (let ((denied (plist-get chirp-x-cookies--last-issues :denied))

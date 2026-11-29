@@ -65,15 +65,6 @@
                   chirp--short-url-regexp ""
                   (or (plist-get tweet :raw-text) (plist-get tweet :text) "")))))))
 
-(defun chirp-thread--maybe-apply-article (tweets article-tweet)
-  "Return TWEETS with ARTICLE-TWEET replacing the current focus when ids match."
-  (if (and tweets
-           article-tweet
-           (equal (plist-get (car tweets) :id)
-                  (plist-get article-tweet :id)))
-      (cons article-tweet (cdr tweets))
-    tweets))
-
 (cl-defun chirp-thread--render-view
     (buffer title refresh ordered
             &key anchor-id display-p tail hidden-entries show-hidden-p ancestors)
@@ -219,10 +210,9 @@ the focus in conversation order."
            (chirp-media-prefetch-article-body (car saved-ordered) buffer)
            (chirp-render-prepare-tweets (append ancestors saved-ordered) buffer))
          (apply-prefetched-article ()
-           (setq saved-ordered
-                 (chirp-thread--maybe-apply-article
-                  saved-ordered
-                  prefetched-article)))
+           (when (and saved-ordered prefetched-article
+                      (equal (plist-get (car saved-ordered) :id) (plist-get prefetched-article :id)))
+             (setq saved-ordered (cons prefetched-article (cdr saved-ordered)))))
          (handle-article-success (article-tweet _envelope)
            (when (chirp-request-current-p buffer token)
              (setq prefetched-article article-tweet)

@@ -53,13 +53,15 @@ Use `M-x chirp-open-url` to open a post, profile, list, or search from a copied 
 
 ## Keys
 
+Each Timeline menu destination has its own buffer for the current account. For You, Following, Me, Bookmarks and Liked keep their reading position and loaded pages when you switch away. Lists are identified by list ID, searches by query and ordering, and notifications by tab. Selecting an open view returns to it immediately. Press `g` to refresh it. Refreshing a profile or its follower and following lists clears that profile’s cached pages.
+
 Scrolling near the bottom of a paginated view loads older entries and keeps your reading position. The timeline’s mode line shows the loading status even as avatars and previews appear. The default threshold is 160 characters from the end of the buffer. Set `chirp-auto-load-distance` to `0` to wait for the very bottom or to `nil` for manual paging with `N`. When a timeline page contains only previously loaded posts, including muted posts, Chirp tries the next cursor, fetching at most three pages per load. After switching accounts, press `g` in an old view before acting on a post or author.
 
 - `g`: refresh the current view. For You uses the full batch X returned, keeps its recommendation order, and scrolls to the first newly added visible post. When every recommendation is already loaded or hidden, your reading position stays put. Following merges new posts at the top.
 - `TAB`: switch between Home and Following, toggle between `Top` and `Latest` in search buffers, cycle notification tabs (`All`, `Verified`, `Mentions`), or cycle profile tabs (`Posts`, `Replies`, `Highlights`, `Media`, `Likes`).
 - `n` / `p`: move to the next or previous entry; at the end of a paginated view, `n` loads the next page.
 - `N`: load older entries in timelines, searches, lists, profiles, threads, notifications, and follower lists (also retries a failed page load).
-- `q`: close the current window; Home and Following buffers stay alive so you can switch back to them later.
+- `q`: leave the current view. Menu buffers stay available when you return.
 - `RET`: open the item at point (a tweet's thread, a profile, a large media view, a link, or an X article card).
 - `/`: search X (with minibuffer history; press `TAB` in search results to toggle `Top` and `Latest`).
 - `l` / `R` / `B`: toggle like, repost, or bookmark on the tweet at point; open views preview the new count and revert together if the request fails.
@@ -120,7 +122,7 @@ Press `T` to translate the post at point into `chirp-translation-language` (defa
       chirp-auto-translate-except '("zh" "en"))
 ```
 
-This keeps Chinese and English posts in the original and displays a Chinese translation under other posts with an identified language. A base code such as `"en"` includes `"en-GB"`. The target language is always exempt. Set `chirp-auto-translate-except` to `nil` (the default) for manual translation only.
+This keeps Chinese and English posts in the original and displays a Chinese translation under other posts with an identified language. A base code such as `"en"` includes `"en-GB"`. The target language is always exempt. If X mislabels a post, Chirp also checks the source language returned by the translation service and hides results identical to the original. Set `chirp-auto-translate-except` to `nil` (the default) for manual translation only.
 
 ## Spam & Mute Filtering
 
@@ -156,7 +158,7 @@ After changing the Lisp option or editing the file externally, refresh a view wi
 
 ## Appearance
 
-Post text, media, and actions line up with the author’s name. Wrapped lines use the same indent. Tweet actions appear below the post without underlines and highlight on mouseover. Likes, reposts, and bookmarks use distinct colors when active.
+Post text, media, and actions line up with the author’s name. The left indent is display-only, so moving up or down lands on content, including on wrapped lines and image slices. Tweet actions appear below the post without underlines and highlight on mouseover. Likes, reposts, and bookmarks use distinct colors when active.
 
 Independent posts in list views are separated by a divider line (adjacent reply chains stay grouped without a divider between them). Notifications use the same divider between entries and align group activity with post notifications. To customize or disable the separator:
 
@@ -183,7 +185,7 @@ When thumbnails are hidden, Chirp shows compact text placeholders (including alt
 ## Media
 
 - Links appear where the author placed them. Press `RET` or click a link to open its full destination. Attached media and quoted posts take the place of their short links.
-- Photo and video/GIF thumbnails are sliced by text row so point moves smoothly row by row, and the strip refits when you resize or split a window. If several windows show the same timeline, the strip fits the narrowest one. The first preview is center-cropped when necessary. A clickable `+N` shows how many items are hidden when space permits.
+- Photo and video/GIF thumbnails keep their dimensions in a single row up to `chirp-media-strip-max-width` pixels wide (540 by default), including gaps and the overflow badge. As you resize the window, Chirp updates the row as soon as the number of whole thumbnails that fit changes. The narrowest window showing the buffer determines the available width. Press `RET` on `+N` to open the first hidden item, then use `n` or `p` to browse the gallery. If no thumbnail fits, the badge opens the first item.
 - X article cards show the publisher’s cover above the title and excerpt. Click the card or press `RET` to read the article. The full text expands in place when available. Preview-only and quoted cards open the article in its thread. Body illustrations load when you read the full text.
 - Posts with attached photos, videos, or GIFs show the media. For other posts Chirp displays the website card supplied by X, if any. Card images scroll by text row. Press `RET` or click the card to open its page. Set `chirp-link-card-max-per-tweet` to 0 to show only inline links.
 - List views display cached avatars and thumbnails immediately and prefetch missing ones in the background (video/GIF covers use upstream previews or `ffmpeg` when available).

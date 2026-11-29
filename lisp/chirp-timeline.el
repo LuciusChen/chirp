@@ -67,7 +67,7 @@
      :limit (or chirp--timeline-limit chirp-default-max-results)
      :anchor-id (chirp-capture-point-anchor)
      :buffer buffer
-     :refreshing (and (memq kind '(home following))
+     :refreshing (and chirp--timeline-limit (memq kind '(home following))
                       (equal chirp-view-session (chirp-x-session-key))))))
 
 (defun chirp-timeline--buffer-tweets (buffer)
@@ -134,11 +134,7 @@ UNFILTERED includes loaded posts hidden by local rules."
     (setq unfiltered (if (eq unfiltered tweets) visible (chirp-remaining-posts unfiltered))
           tweets visible))
   (if append-after
-      (with-current-buffer buffer
-        (let ((inhibit-read-only t))
-          (save-excursion
-            (goto-char (point-max))
-            (chirp-render-insert-tweet-list (cdr append-after) (car append-after)))))
+      (chirp-render-append-tweet-list buffer append-after)
     (chirp-render-into-buffer
      buffer title refresh
      (lambda ()
@@ -173,7 +169,7 @@ UNFILTERED includes loaded posts hidden by local rules."
              (chirp-restore-point-anchor anchor-id))
         (chirp-move-point-to-first-entry)))
   (when display-p
-    (chirp-display-buffer buffer)))
+    (chirp-display-buffer buffer t)))
 
 (defun chirp-timeline--filtered-kind-p (kind)
   "Return non-nil when content mutes apply to timeline KIND."
@@ -387,27 +383,22 @@ requests a specific pagination page."
                                 :limit chirp--timeline-limit
                                 :anchor-id (chirp-capture-point-anchor)))))))
 
-(defun chirp-timeline--open-primary (kind)
-  "Revisit the persistent timeline for KIND, or load it."
-  (let* ((session (chirp-x-session-key))
-         (buffer (seq-find (lambda (buf)
-                             (with-current-buffer buf
-                               (and (eq chirp--timeline-kind kind)
-                                    (equal chirp-view-session session))))
-                           (buffer-list))))
-    (if (and buffer (with-current-buffer buffer (or chirp--timeline-limit chirp--request-token)))
-        (chirp-display-buffer buffer)
-      (setq buffer (or buffer (chirp-buffer)))
-      (chirp-timeline--open kind :buffer buffer))))
+(defun chirp-timeline--visit (kind &optional buffer)
+  "Visit timeline KIND, or explicitly reload it in BUFFER."
+  (if buffer
+      (chirp-timeline--open kind :buffer buffer)
+    (chirp-visit-view (if (eq (car-safe kind) 'list)
+                          (list 'list (chirp-backend-list-id (cadr kind))) kind)
+                      (lambda (view) (chirp-timeline--open kind :buffer view)))))
 
 (defun chirp-timeline-open-home ()
   "Open the home timeline."
-  (chirp-timeline--open-primary 'home))
+  (chirp-timeline--visit 'home))
 
 (defun chirp-timeline-open-following ()
   "Open the following timeline."
   (interactive)
-  (chirp-timeline--open-primary 'following))
+  (chirp-timeline--visit 'following))
 
 (defun chirp-timeline--load-more (&optional anchor-id)
   "Load older posts and restore point to ANCHOR-ID when supplied."
@@ -429,20 +420,17 @@ requests a specific pagination page."
 (defun chirp-timeline-open-bookmarks (&optional buffer)
   "Open bookmarks in BUFFER."
   (interactive)
-  (chirp-timeline--open 'bookmarks :buffer buffer))
+  (chirp-timeline--visit 'bookmarks buffer))
 
 (defun chirp-timeline-open-likes (&optional handle buffer)
   "Open liked tweets for HANDLE in BUFFER.
 
 When HANDLE is nil, resolve the currently authenticated account first."
   (interactive)
-  (if handle
-      (chirp-timeline--open (list 'likes (string-remove-prefix "@" handle)) :buffer buffer)
-    (chirp-backend-whoami
-     (lambda (user _)
-       (if-let* ((name (plist-get user :handle)))
-           (chirp-timeline-open-likes name buffer)
-         (message "X returned no account handle"))))))
+  (cond
+   (handle (chirp-timeline--visit (list 'likes (string-remove-prefix "@" handle)) buffer))
+   (buffer (chirp-open-own-profile-view buffer #'chirp-timeline-open-likes))
+   (t (chirp-visit-view 'likes (lambda (view) (chirp-timeline-open-likes nil view))))))
 
 (defun chirp-timeline--choose-list (lists owned id)
   "Choose from LISTS, restricting to OWNED lists or to ID when specified."
@@ -486,11 +474,10 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
   (interactive)
   (if list-target
       (if (and (stringp list-target) (string-blank-p list-target)) (user-error "Enter a list ID or URL")
-        (chirp-timeline--open (list 'list list-target nil) :buffer buffer))
+        (chirp-timeline--visit (list 'list list-target nil) buffer))
     (chirp-timeline-select-list
      (lambda (item)
-       (chirp-timeline--open (list 'list (chirp-get item "id") (chirp-get item "name"))
-                             :buffer buffer)))))
+       (chirp-timeline--visit (list 'list (chirp-get item "id") (chirp-get item "name")) buffer)))))
 
 (defun chirp-timeline-update-list-name (id name)
   "Update open views for list ID after changing its NAME."
@@ -510,11 +497,11 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
   (let ((trimmed (string-trim query)))
     (when (string-empty-p trimmed)
       (user-error "Enter a search query"))
-    (chirp-timeline--open
+    (chirp-timeline--visit
      (if (equal product "Latest")
          (list 'search trimmed "Latest")
        (list 'search trimmed))
-     :buffer buffer)))
+     buffer)))
 
 (defun chirp-toggle-home-following ()
   "Toggle between primary Chirp subviews.
@@ -529,30 +516,13 @@ buffer and All, Verified, and Mentions in Notifications."
    (t
     (pcase chirp--timeline-kind
       (`(notifications ,tab)
-       (chirp-notifications-open (current-buffer)
+       (chirp-notifications-open (unless chirp--menu-view (current-buffer))
                                  (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All"))))
-      ('home
-       (chirp-timeline--open
-        'following
-        :limit chirp-default-max-results
-        :buffer (current-buffer)))
-      ('following
-       (chirp-timeline--open
-        'home
-        :limit chirp-default-max-results
-        :buffer (current-buffer)))
-      (`(search ,query)
-       (chirp-timeline--open
-        (list 'search query "Latest")
-        :limit chirp-default-max-results
-        :buffer (current-buffer)))
-      (`(search ,query ,product)
-       (chirp-timeline--open
-        (if (equal product "Latest")
-            (list 'search query)
-          (list 'search query "Latest"))
-        :limit chirp-default-max-results
-        :buffer (current-buffer)))
+      ('home (chirp-timeline-open-following))
+      ('following (chirp-timeline-open-home))
+      (`(search ,query . ,order)
+       (chirp-timeline-open-search query (unless chirp--menu-view (current-buffer))
+                                   (unless (equal order '("Latest")) "Latest")))
       (_
        (user-error "Current view does not support TAB switching"))))))
 

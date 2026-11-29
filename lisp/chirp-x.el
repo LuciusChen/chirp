@@ -581,18 +581,6 @@ Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
      (t (list :success payload)))))
 
 
-(defun chirp-x--sanitize-error (message)
-  "Redact sensitive HTTP headers if MESSAGE includes a raw request dump."
-  (if (not (stringp message))
-      "X request failed"
-    (let ((case-fold-search t))
-      (if (string-match-p "\\`Multibyte text in HTTP request:" message)
-          "X request encoding error"
-        (replace-regexp-in-string
-         "^\\(Authorization\\|Cookie\\|X-Csrf-Token\\):[^\r\n]*"
-         "\\1: <redacted>"
-         message)))))
-
 (cl-defun chirp-x--request
     (url method callback &key data content-type transaction-id errback allow-empty query-p credentials)
   "Request URL with METHOD and deliver decoded JSON to CALLBACK.
@@ -636,7 +624,7 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
                                          (condition-case err
                                              (chirp-x--decode-response
                                               status allow-empty (unless query-p method))
-                                           (error (list :error (chirp-x--sanitize-error
+                                           (error (list :error (chirp-redact-http-error
                                                                 (error-message-string err)))))
                                        (when (buffer-live-p response)
                                          (kill-buffer response)))))
@@ -695,7 +683,7 @@ read requests without a transaction header if preparation fails."
            (funcall send (chirp-x-transaction-id material verb path))
          (error
           (if required
-              (funcall error-fn (chirp-x--sanitize-error
+              (funcall error-fn (chirp-redact-http-error
                                  (error-message-string sign-err)))
             (funcall send nil)))))
      (lambda (reason)
@@ -732,7 +720,7 @@ fall back gracefully if transaction preparation fails."
                                  :credentials credentials
                                  :required write-p))
     (error (funcall (or errback #'message)
-                    (chirp-x--sanitize-error (error-message-string err))))))
+                    (chirp-redact-http-error (error-message-string err))))))
 
 (cl-defun chirp-x-api-request
     (service path callback &key (method 'get) query form errback)
@@ -762,7 +750,7 @@ for POST writes, best-effort for GET reads)."
              :errback error-fn
              :required (eq method 'post))))
       (error
-       (funcall error-fn (chirp-x--sanitize-error (error-message-string err)))
+       (funcall error-fn (chirp-redact-http-error (error-message-string err)))
        nil))))
 
 (defun chirp-x--upload-media-type (file)
@@ -973,7 +961,7 @@ mutation is retried automatically."
                  :credentials credentials :errback #'fail
                  :required t)))))
       (error
-       (funcall error-fn (chirp-x--sanitize-error (error-message-string err)))
+       (funcall error-fn (chirp-redact-http-error (error-message-string err)))
        nil))))
 
 (provide 'chirp-x)

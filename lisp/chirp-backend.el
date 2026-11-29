@@ -261,36 +261,9 @@ When zero or negative, the in-memory read cache is disabled."
    (t
     (format "%s" target))))
 
-(defun chirp-backend--thread-cache-key (tweet-or-url)
-  "Return the cache key for thread TWEET-OR-URL."
-  (list :thread (or (chirp-backend--tweet-id-from-target tweet-or-url)
-                    (format "%s" tweet-or-url))))
-
 (defun chirp-backend--article-cache-key (tweet-id)
   "Return the cache key for TWEET-ID article fetches."
   (list :article (format "%s" tweet-id)))
-
-(defun chirp-backend--user-cache-key (handle)
-  "Return the cache key for HANDLE profile metadata."
-  (list :user (chirp-backend--normalize-handle handle)))
-
-(defun chirp-backend--user-posts-cache-key (handle)
-  "Return the cache key for HANDLE recent posts."
-  (list :user-posts (chirp-backend--normalize-handle handle)))
-
-(defun chirp-backend--profile-timeline-cache-key (handle mode)
-  "Return the cache key for HANDLE profile timeline MODE."
-  (list :profile-timeline
-        (chirp-backend--normalize-handle handle)
-        mode))
-
-(defun chirp-backend--followers-cache-key (handle)
-  "Return the cache key for HANDLE followers."
-  (list :followers (chirp-backend--normalize-handle handle)))
-
-(defun chirp-backend--following-users-cache-key (handle)
-  "Return the cache key for HANDLE following users."
-  (list :following-users (chirp-backend--normalize-handle handle)))
 
 (defun chirp-backend-list-id (target)
   "Return a likely list id extracted from TARGET, or TARGET as-is."
@@ -299,13 +272,18 @@ When zero or negative, the in-memory read cache is disabled."
         (match-string 1 text)
       text)))
 
+(defun chirp-backend--invalidate-pages (kind target)
+  "Forget cached pages for KIND and TARGET across page sizes and cursors."
+  (maphash (lambda (key _)
+             (when (and (eq (car key) kind) (equal (cadr key) target))
+               (remhash key chirp-backend--read-cache)))
+           chirp-backend--read-cache))
+
 (defun chirp-backend-invalidate-thread (tweet-or-url)
   "Drop cached thread and article data for TWEET-OR-URL."
-  (let ((thread-key (chirp-backend--thread-cache-key tweet-or-url))
-        (tweet-id (chirp-backend--tweet-id-from-target tweet-or-url)))
-    (remhash thread-key chirp-backend--read-cache)
-    (when tweet-id
-      (chirp-backend-invalidate-article tweet-id))))
+  (when-let* ((id (chirp-backend--tweet-id-from-target tweet-or-url)))
+    (chirp-backend--invalidate-pages :thread id)
+    (chirp-backend-invalidate-article id)))
 
 (defun chirp-backend-invalidate-article (tweet-id)
   "Drop cached article data for TWEET-ID."
@@ -313,15 +291,8 @@ When zero or negative, the in-memory read cache is disabled."
     (remhash key chirp-backend--read-cache)))
 
 (defun chirp-backend-invalidate-user (handle)
-  "Drop cached profile metadata and posts for HANDLE."
-  (dolist (key (list (chirp-backend--user-cache-key handle)
-                     (chirp-backend--user-posts-cache-key handle)
-                     (chirp-backend--profile-timeline-cache-key handle 'replies)
-                     (chirp-backend--profile-timeline-cache-key handle 'highlights)
-                     (chirp-backend--profile-timeline-cache-key handle 'media)
-                     (chirp-backend--followers-cache-key handle)
-                     (chirp-backend--following-users-cache-key handle)))
-    (remhash key chirp-backend--read-cache)))
+  "Drop cached profile metadata, posts, and user lists for HANDLE."
+  (chirp-backend--invalidate-pages :user (chirp-backend--normalize-handle handle)))
 
 (defun chirp-backend--cache-entry-live-p (entry now)
   "Return non-nil when cached ENTRY is still fresh at NOW."
@@ -358,38 +329,40 @@ When zero or negative, the in-memory read cache is disabled."
 (defun chirp-backend--cached-read (key fetcher callback &optional errback)
   "Fetch KEY via FETCHER and serve CALLBACK from the short-lived read cache.
 
-ERRBACK handles failures.  FETCHER is called with success and error callbacks."
-  (if-let* ((entry (chirp-backend--cached-result key)))
-      (funcall callback
-               (copy-tree (plist-get entry :value))
-               (copy-tree (plist-get entry :envelope)))
-    (let ((pending (gethash key chirp-backend--pending-read-requests))
-          (waiters (list (cons callback errback))))
-      (if pending
-          (nconc pending waiters)
-        (puthash key waiters chirp-backend--pending-read-requests)
-        (cl-labels
-            ((take-waiters ()
-               (when (eq waiters (gethash key chirp-backend--pending-read-requests))
-                 (remhash key chirp-backend--pending-read-requests)
-                 waiters))
-             (fail (reason)
-               (chirp-backend--dispatch-read (take-waiters) 'error reason)))
-          (condition-case err
-              (funcall
-               fetcher
-               (lambda (value envelope)
-                 (when (take-waiters)
-                   (when (> chirp-backend-read-cache-ttl 0)
-                     (chirp-cache-put key
-                                      (list :value (copy-tree value)
-                                            :envelope (copy-tree envelope)
-                                            :expires-at (+ (float-time)
-                                                           chirp-backend-read-cache-ttl))
-                                      chirp-backend--read-cache))
-                   (chirp-backend--dispatch-read waiters 'success value envelope)))
-               #'fail)
-            (error (fail (error-message-string err)))))))))
+A nil KEY fetches without caching or coalescing.  ERRBACK handles failures.
+FETCHER is called with success and error callbacks."
+  (let ((entry (and key (chirp-backend--cached-result key)))
+        (pending (gethash key chirp-backend--pending-read-requests))
+        (waiters (list (cons callback errback))))
+    (cond
+     ((null key) (funcall fetcher callback (or errback (lambda (reason) (message "%s" reason)))))
+     (entry (funcall callback (copy-tree (plist-get entry :value))
+                     (copy-tree (plist-get entry :envelope))))
+     (pending (nconc pending waiters))
+     (t
+      (puthash key waiters chirp-backend--pending-read-requests)
+      (cl-labels
+          ((take-waiters ()
+             (when (eq waiters (gethash key chirp-backend--pending-read-requests))
+               (remhash key chirp-backend--pending-read-requests)
+               waiters))
+           (fail (reason)
+             (chirp-backend--dispatch-read (take-waiters) 'error reason)))
+        (condition-case err
+            (funcall
+             fetcher
+             (lambda (value envelope)
+               (when (take-waiters)
+                 (when (> chirp-backend-read-cache-ttl 0)
+                   (chirp-cache-put key
+                                    (list :value (copy-tree value)
+                                          :envelope (copy-tree envelope)
+                                          :expires-at (+ (float-time)
+                                                         chirp-backend-read-cache-ttl))
+                                    chirp-backend--read-cache))
+                 (chirp-backend--dispatch-read waiters 'success value envelope)))
+             #'fail)
+          (error (fail (error-message-string err)))))))))
 
 (defun chirp-backend--codepoint-in-ranges-p (codepoint ranges)
   "Return non-nil when CODEPOINT belongs to one of RANGES."
@@ -1184,25 +1157,9 @@ a human-readable error message."
 (defun chirp-backend-likes (handle callback &optional errback max-results cursor)
   "Fetch liked tweets for HANDLE and call CALLBACK, or ERRBACK on failure.
 MAX-RESULTS sets the page size and CURSOR selects the next page."
-  (let ((error-fn (or errback (lambda (message) (message "%s" message)))))
-    (chirp-backend-user
-     handle
-     (lambda (user _envelope)
-       (if-let* ((user-id (plist-get user :id)))
-           (let ((limit (chirp-backend--timeline-limit max-results)))
-             (chirp-backend--request-timeline
-              'likes
-              `(,@(when cursor (list (cons "cursor" cursor))) ("userId" . ,user-id)
-                ("count" . ,limit)
-                ("includePromotedContent" . :json-false)
-                ("withClientEventToken" . :json-false)
-                ("withBirdwatchNotes" . :json-false)
-                ("withVoice" . t))
-              chirp-backend--user-timeline-paths limit
-              (apply-partially #'chirp-backend--saved-page :liked-p callback)
-              :errback error-fn :label "the likes timeline"))
-         (funcall error-fn "X profile did not include a user ID")))
-     error-fn)))
+  (chirp-backend--profile-timeline
+   'likes handle (apply-partially #'chirp-backend--saved-page :liked-p callback)
+   errback (or max-results chirp-default-max-results) cursor))
 
 (defun chirp-backend--normalize-list-info (item source)
   "Normalize X list ITEM tagged with SOURCE, or return nil."
@@ -1334,31 +1291,29 @@ MAX-RESULTS sets the page size and CURSOR selects the next page."
 CURSOR continues a previously fetched thread."
   (let ((tweet-id (chirp-backend--tweet-id-from-target tweet-or-url))
         (limit (chirp-backend--timeline-limit chirp-thread-max-results)))
-    (funcall (if cursor
-                 (lambda (_key fetch ok fail) (funcall fetch ok fail))
-               #'chirp-backend--cached-read)
-             (chirp-backend--thread-cache-key tweet-or-url)
-             (lambda (success error)
-               (if (not tweet-id)
-                   (funcall error "Tweet target does not contain a numeric ID")
-                 (chirp-backend--request-timeline
-                  'thread
-                  `(,@(when cursor (list (cons "cursor" cursor))) ("focalTweetId" . ,tweet-id)
-                    ("count" . ,limit)
-                    ("referrer" . "tweet")
-                    ("with_rux_injections" . :json-false)
-                    ("includePromotedContent" . t)
-                    ("rankingMode" . "Relevance")
-                    ("withCommunity" . :json-false)
-                    ("withQuickPromoteEligibilityTweetFields" . :json-false)
-                    ("withBirdwatchNotes" . :json-false)
-                    ("withVoice" . :json-false))
-                  '(("data" "tweetResult" "result" "timeline")
-                    ("data" "threaded_conversation_with_injections_v2"))
-                  limit success :focus-id (unless cursor tweet-id)
-                  :errback error :label "the tweet conversation")))
-             callback
-             errback)))
+    (chirp-backend--cached-read
+     (unless cursor (list :thread tweet-id limit))
+     (lambda (success error)
+       (if (not tweet-id)
+           (funcall error "Tweet target does not contain a numeric ID")
+         (chirp-backend--request-timeline
+          'thread
+          `(,@(when cursor (list (cons "cursor" cursor))) ("focalTweetId" . ,tweet-id)
+            ("count" . ,limit)
+            ("referrer" . "tweet")
+            ("with_rux_injections" . :json-false)
+            ("includePromotedContent" . t)
+            ("rankingMode" . "Relevance")
+            ("withCommunity" . :json-false)
+            ("withQuickPromoteEligibilityTweetFields" . :json-false)
+            ("withBirdwatchNotes" . :json-false)
+            ("withVoice" . :json-false))
+          '(("data" "tweetResult" "result" "timeline")
+            ("data" "threaded_conversation_with_injections_v2"))
+          limit success :focus-id (unless cursor tweet-id)
+          :errback error :label "the tweet conversation")))
+     callback
+     errback)))
 
 (defun chirp-backend-tweet (tweet-id callback &optional errback)
   "Fetch TWEET-ID and call CALLBACK, or ERRBACK on failure."
@@ -1403,7 +1358,7 @@ CURSOR continues a previously fetched thread."
   "Fetch profile data for HANDLE and call CALLBACK, or ERRBACK on failure."
   (let ((clean-handle (string-remove-prefix "@" handle)))
     (chirp-backend--cached-read
-     (chirp-backend--user-cache-key clean-handle)
+     (list :user (chirp-backend--normalize-handle clean-handle))
      (lambda (success error)
        (chirp-x-graphql-request
         (chirp-backend--operation 'user)
@@ -1423,99 +1378,58 @@ CURSOR continues a previously fetched thread."
 (defun chirp-backend--profile-timeline-variables
     (operation-key user-id limit cursor)
   "Return profile OPERATION-KEY variables for USER-ID, LIMIT, and CURSOR."
-  (append
-   (pcase operation-key
-     ('user-tweets
-      `(("userId" . ,user-id)
-        ("count" . ,limit)
-        ("includePromotedContent" . :json-false)
-        ("latestControlAvailable" . t)
-        ("requestContext" . "launch")
-        ("withQuickPromoteEligibilityTweetFields" . t)
-        ("withVoice" . t)))
-     ('user-replies
-      `(("userId" . ,user-id) ("count" . ,limit) ("includePromotedContent" . :json-false)
-        ("withCommunity" . t) ("withVoice" . t)))
-     ('user-highlights
-      `(("userId" . ,user-id)
-        ("count" . ,limit)
-        ("includePromotedContent" . t)
-        ("withVoice" . t)))
-     ('user-media
-      `(("userId" . ,user-id)
-        ("count" . ,limit)
-        ("includePromotedContent" . :json-false)
-        ("withClientEventToken" . :json-false)
-        ("withBirdwatchNotes" . :json-false)
-        ("withVoice" . t)))
-     (_ (error "Unknown profile timeline operation: %S" operation-key)))
-   (when cursor
-     `(("cursor" . ,cursor)))))
+  `(("userId" . ,user-id) ("count" . ,limit) ("withVoice" . t)
+    ("includePromotedContent" . ,(if (eq operation-key 'user-highlights) t :json-false))
+    ,@(pcase operation-key
+        ('user-tweets '(("latestControlAvailable" . t) ("requestContext" . "launch")
+                        ("withQuickPromoteEligibilityTweetFields" . t)))
+        ('user-replies '(("withCommunity" . t)))
+        ((or 'user-media 'likes) '(("withClientEventToken" . :json-false)
+                                   ("withBirdwatchNotes" . :json-false)))
+        ('user-highlights nil)
+        (_ (error "Unknown profile timeline operation: %S" operation-key)))
+    ,@(when cursor (list (cons "cursor" cursor)))))
 
-(defun chirp-backend--profile-timeline
-    (timeline-kind cache-key handle callback &optional errback max-results cursor)
-  "Fetch profile TIMELINE-KIND using CACHE-KEY for HANDLE.
-
-CALLBACK receives tweets and an envelope.  ERRBACK handles failures,
-MAX-RESULTS limits the response, and CURSOR bypasses the initial-page cache."
+(defun chirp-backend--profile-timeline (operation handle callback errback max-results cursor)
+  "Fetch profile OPERATION for HANDLE and pass a page to CALLBACK.
+ERRBACK receives failures.  MAX-RESULTS and CURSOR select the page."
   (let* ((clean-handle (string-remove-prefix "@" handle))
-         (limit (chirp-backend--timeline-limit
-                 (or max-results chirp-profile-post-limit)))
-         (fetch-page
-          (lambda (success error)
-            (chirp-backend-user
-             clean-handle
-             (lambda (user _envelope)
-               (if-let* ((user-id (plist-get user :id)))
-                   (chirp-backend--request-timeline
-                    timeline-kind
-                    (chirp-backend--profile-timeline-variables
-                     timeline-kind user-id limit cursor)
-                    chirp-backend--user-timeline-paths limit success
-                    :errback error :label "the profile timeline")
-                 (funcall error "X profile did not include a user ID")))
-             error))))
-    (if cursor
-        (funcall fetch-page callback
-                 (or errback (lambda (message) (message "%s" message))))
-      (chirp-backend--cached-read cache-key fetch-page callback errback))))
+         (limit (chirp-backend--timeline-limit (or max-results chirp-profile-post-limit))))
+    (chirp-backend--cached-read
+     (unless (or cursor (eq operation 'likes))
+       (list :user (chirp-backend--normalize-handle handle) operation limit))
+     (lambda (success fail)
+       (chirp-backend-user
+        clean-handle
+        (lambda (user _envelope)
+          (if-let* ((id (plist-get user :id)))
+              (chirp-backend--request-timeline
+               operation (chirp-backend--profile-timeline-variables operation id limit cursor)
+               chirp-backend--user-timeline-paths limit success :errback fail
+               :label (if (eq operation 'likes) "the likes timeline" "the profile timeline"))
+            (funcall fail "X profile did not include a user ID")))
+        fail))
+     callback errback)))
 
 (defun chirp-backend-user-posts (handle callback &optional errback max-results cursor)
-  "Fetch posts for HANDLE and call CALLBACK.
-
-ERRBACK handles failures and MAX-RESULTS limits the response.  When CURSOR is
-non-nil, continue from it without using the short-lived read cache."
-  (chirp-backend--profile-timeline
-   'user-tweets (chirp-backend--user-posts-cache-key handle)
-   handle callback errback max-results cursor))
+  "Fetch posts for HANDLE and call CALLBACK, reporting failures to ERRBACK.
+MAX-RESULTS sets the page size, and CURSOR selects the next page."
+  (chirp-backend--profile-timeline 'user-tweets handle callback errback max-results cursor))
 
 (defun chirp-backend-user-replies (handle callback &optional errback max-results cursor)
-  "Fetch replies by HANDLE and call CALLBACK.
-
-ERRBACK handles failures, MAX-RESULTS limits the response, and CURSOR continues
-pagination."
-  (chirp-backend--profile-timeline
-   'user-replies (chirp-backend--profile-timeline-cache-key handle 'replies)
-   handle callback errback max-results cursor))
+  "Fetch replies for HANDLE and call CALLBACK, reporting failures to ERRBACK.
+MAX-RESULTS sets the page size, and CURSOR selects the next page."
+  (chirp-backend--profile-timeline 'user-replies handle callback errback max-results cursor))
 
 (defun chirp-backend-user-highlights (handle callback &optional errback max-results cursor)
-  "Fetch highlights for HANDLE and call CALLBACK.
-
-ERRBACK handles failures, MAX-RESULTS limits the response, and CURSOR continues
-pagination."
-  (chirp-backend--profile-timeline
-   'user-highlights
-   (chirp-backend--profile-timeline-cache-key handle 'highlights)
-   handle callback errback max-results cursor))
+  "Fetch highlights for HANDLE and call CALLBACK, reporting failures to ERRBACK.
+MAX-RESULTS sets the page size, and CURSOR selects the next page."
+  (chirp-backend--profile-timeline 'user-highlights handle callback errback max-results cursor))
 
 (defun chirp-backend-user-media (handle callback &optional errback max-results cursor)
-  "Fetch media posts for HANDLE and call CALLBACK.
-
-ERRBACK handles failures, MAX-RESULTS limits the response, and CURSOR continues
-pagination."
-  (chirp-backend--profile-timeline
-   'user-media (chirp-backend--profile-timeline-cache-key handle 'media)
-   handle callback errback max-results cursor))
+  "Fetch media for HANDLE and call CALLBACK, reporting failures to ERRBACK.
+MAX-RESULTS sets the page size, and CURSOR selects the next page."
+  (chirp-backend--profile-timeline 'user-media handle callback errback max-results cursor))
 
 (defun chirp-backend--collect-users (data)
   "Normalize DATA into a list of user plists."
@@ -1524,56 +1438,53 @@ pagination."
     nil))
 
 (defun chirp-backend--user-collection
-    (kind cache-key handle callback &optional errback cursor)
-  "Fetch user collection KIND through CACHE-KEY for HANDLE.
+    (kind handle callback errback cursor)
+  "Fetch user collection KIND for HANDLE.
 
 CALLBACK receives normalized users and an optional pagination envelope.
 ERRBACK receives failures.  CURSOR selects the next page."
-  (chirp-backend--cached-read
-   (if cursor (cons cursor cache-key) cache-key)
-   (lambda (success error)
-     (chirp-backend-user
-      handle
-      (lambda (user _envelope)
-        (if-let* ((user-id (plist-get user :id)))
-            (chirp-x-api-request
-             'web
-             (format "1.1/%s/list.json"
-                     (pcase kind
-                       ('followers "followers")
-                       ('following "friends")
-                       (_ (error "Unknown user collection: %S" kind))))
-             (lambda (payload)
-               (let* ((users (chirp-backend--collect-users
-                              (chirp-get payload "users")))
-                      (cursor (chirp-get payload
-                                         "next_cursor_str" "next_cursor")))
-                 (funcall
-                  success users
-                  (and cursor (not (equal (format "%s" cursor) "0"))
-                       `(("pagination" . (("nextCursor" . ,cursor))))))))
-             :query `(("user_id" . ,user-id)
-                      ("count" . ,chirp-default-max-results)
-                      ("cursor" . ,(or cursor "-1"))
-                      ("skip_status" . "true")
-                      ("include_user_entities" . "false"))
-             :errback error)
-          (funcall error "X profile did not include a user ID")))
-      error))
-   callback
-   errback))
+  (let ((limit chirp-default-max-results))
+    (chirp-backend--cached-read
+     (list :user (chirp-backend--normalize-handle handle) kind limit cursor)
+     (lambda (success error)
+       (chirp-backend-user
+        handle
+        (lambda (user _envelope)
+          (if-let* ((user-id (plist-get user :id)))
+              (chirp-x-api-request
+               'web
+               (format "1.1/%s/list.json"
+                       (pcase kind
+                         ('followers "followers")
+                         ('following "friends")
+                         (_ (error "Unknown user collection: %S" kind))))
+               (lambda (payload)
+                 (let* ((users (chirp-backend--collect-users
+                                (chirp-get payload "users")))
+                        (cursor (chirp-get payload
+                                           "next_cursor_str" "next_cursor")))
+                   (funcall
+                    success users
+                    (and cursor (not (equal (format "%s" cursor) "0"))
+                         `(("pagination" . (("nextCursor" . ,cursor))))))))
+               :query `(("user_id" . ,user-id)
+                        ("count" . ,limit)
+                        ("cursor" . ,(or cursor "-1"))
+                        ("skip_status" . "true")
+                        ("include_user_entities" . "false"))
+               :errback error)
+            (funcall error "X profile did not include a user ID")))
+        error))
+     callback
+     errback)))
 
 (defun chirp-backend-followers (handle callback &optional errback cursor)
   "Fetch followers for HANDLE at CURSOR, calling CALLBACK or ERRBACK."
-  (chirp-backend--user-collection
-   'followers (chirp-backend--followers-cache-key handle)
-   handle callback errback cursor))
+  (chirp-backend--user-collection 'followers handle callback errback cursor))
 
 (defun chirp-backend-following-users (handle callback &optional errback cursor)
   "Fetch accounts followed by HANDLE at CURSOR, calling CALLBACK or ERRBACK."
-  (chirp-backend--user-collection
-   'following (chirp-backend--following-users-cache-key handle)
-   handle callback errback cursor))
+  (chirp-backend--user-collection 'following handle callback errback cursor))
 
 (provide 'chirp-backend)
 

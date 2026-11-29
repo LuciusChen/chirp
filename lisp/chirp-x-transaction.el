@@ -14,6 +14,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'chirp-core)
 (require 'dom)
 (require 'subr-x)
 (require 'url)
@@ -327,18 +328,6 @@ and RANDOM-BYTE override current time and the random mask byte for tests."
             raw
           (decode-coding-string raw 'utf-8))))))
 
-(defun chirp-x-transaction--sanitize-error (message)
-  "Redact sensitive HTTP headers if MESSAGE includes a raw request dump."
-  (if (not (stringp message))
-      "X transaction request failed"
-    (let ((case-fold-search t))
-      (if (string-match-p "\\`Multibyte text in HTTP request:" message)
-          "X transaction request encoding error"
-        (replace-regexp-in-string
-         "^\\(Authorization\\|Cookie\\|X-Csrf-Token\\):[^\r\n]*"
-         "\\1: <redacted>"
-         message)))))
-
 (defun chirp-x-transaction--fetch (stage url headers user-agent accept on-success on-error)
   "Fetch STAGE URL with HEADERS, USER-AGENT, and ACCEPT.
 
@@ -367,8 +356,7 @@ Call ON-SUCCESS with the decoded response body or ON-ERROR with a message."
                         (unwind-protect
                             (condition-case err
                                 (list :ok (chirp-x-transaction--extract-body stage status))
-                              (error (list :err (chirp-x-transaction--sanitize-error
-                                                 (error-message-string err)))))
+                              (error (list :err (error-message-string err))))
                           (when (buffer-live-p response)
                             (kill-buffer response)))))
                    (if (eq (car result) :ok)
@@ -421,7 +409,7 @@ error string.  Fresh cookie-scoped cache hits invoke CALLBACK synchronously."
                  (dolist (listener listeners)
                    (funcall (if ok (car listener) (cdr listener)) value))))
              (fail (message)
-               (settle nil (chirp-x-transaction--sanitize-error message)))
+               (settle nil (chirp-redact-http-error message "X transaction request")))
              (handle-script (bootstrap script-body)
                (condition-case err
                    (let ((material (chirp-x-transaction-material bootstrap script-body)))

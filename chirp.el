@@ -319,14 +319,8 @@ for the source of the imported session."
 (defun chirp-me ()
   "Open the authenticated account's profile."
   (interactive)
-  (chirp--open
-   #'chirp-backend-whoami
-   (lambda (user _envelope)
-     (if-let* ((handle (plist-get user :handle)))
-         (chirp-profile-open handle)
-       (message "X returned a whoami payload Chirp could not parse.")))
-   (lambda (message)
-     (message "%s" message))))
+  (chirp--open #'chirp-visit-view 'me
+               (lambda (view) (chirp-open-own-profile-view view #'chirp-profile-open))))
 
 ;;;###autoload
 (defun chirp-list (&optional list-id-or-url)

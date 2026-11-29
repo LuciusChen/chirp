@@ -18,6 +18,7 @@
 (autoload 'chirp-x-session-key "chirp-x")
 
 (declare-function chirp-open-url "chirp" (url &optional new-window))
+(declare-function chirp-backend-whoami "chirp-backend" (callback &optional errback))
 (declare-function chirp-backend-envelope-next-cursor "chirp-backend" (envelope))
 (declare-function chirp-backend-tweet "chirp-backend" (tweet-id callback &optional errback))
 (declare-function chirp-profile-open "chirp-profile" (handle &optional buffer mode))
@@ -53,6 +54,20 @@
 (defgroup chirp nil
   "Browse X/Twitter from Emacs."
   :group 'applications)
+
+(defcustom chirp-translation-language "zh"
+  "Target language code for manual and automatic tweet translations."
+  :type 'string
+  :group 'chirp)
+
+(defcustom chirp-auto-translate-except nil
+  "Languages to leave in the original when automatically translating posts.
+A nonempty list enables translation into `chirp-translation-language'.
+A code such as \"en\" also matches regional variants such as \"en-GB\".
+The target language and posts without an identified language are skipped.
+Nil leaves translation manual."
+  :type '(repeat string)
+  :group 'chirp)
 
 (defcustom chirp-buffer-name "*chirp*"
   "Base buffer name used for newly created Chirp views."
@@ -186,9 +201,6 @@ commands still work, and displays alt text when X provides it."
 (defvar-local chirp--profile-view-mode nil
   "Current profile subview mode for the active profile buffer.")
 
-(defvar-local chirp--profile-view-modes nil
-  "Available profile subview modes for the active profile buffer.")
-
 (defvar-local chirp--profile-switch-mode-function nil
   "Function used to switch the current profile buffer to another subview.")
 
@@ -211,19 +223,7 @@ commands still work, and displays alt text when X provides it."
   "Overlay highlighting the active entry header line.")
 
 (put 'chirp--request-token 'permanent-local t)
-(put 'chirp--timeline-kind 'permanent-local t)
-(put 'chirp--timeline-limit 'permanent-local t)
-(put 'chirp--timeline-next-cursor 'permanent-local t)
-(put 'chirp--timeline-load-more-function 'permanent-local t)
-(put 'chirp--timeline-exhausted-p 'permanent-local t)
-(put 'chirp--rerender-function 'permanent-local t)
 (put 'chirp--expanded-tweet-ids 'permanent-local t)
-(put 'chirp--entry-wrap-navigation 'permanent-local t)
-(put 'chirp--profile-handle 'permanent-local t)
-(put 'chirp--profile-view-mode 'permanent-local t)
-(put 'chirp--profile-view-modes 'permanent-local t)
-(put 'chirp--profile-switch-mode-function 'permanent-local t)
-(put 'chirp--toggle-hidden-replies-function 'permanent-local t)
 (put 'chirp--status-text 'permanent-local t)
 (put 'chirp--status-kind 'permanent-local t)
 (put 'chirp--status-start-time 'permanent-local t)
@@ -404,9 +404,47 @@ commands still work, and displays alt text when X provides it."
   "Create and return a fresh Chirp buffer."
   (generate-new-buffer chirp-buffer-name))
 
-(defun chirp-display-buffer (buffer)
-  "Display BUFFER in the selected window."
-  (unless (eq (window-buffer (selected-window)) buffer)
+(defvar-local chirp--menu-view nil
+  "Menu destination retained by this buffer across redraws.")
+(put 'chirp--menu-view 'permanent-local t)
+
+(defun chirp-visit-view (key open)
+  "Switch to the current account's view for KEY, loading it with OPEN once.
+OPEN receives the new buffer.  Explicit refreshes use the view's own command."
+  (let* ((session (chirp-x-session-key))
+         (existing (seq-find (lambda (buf)
+                               (and (equal key (buffer-local-value 'chirp--menu-view buf))
+                                    (equal session (buffer-local-value 'chirp-view-session buf))))
+                             (buffer-list)))
+         (buffer (or existing (chirp-buffer))))
+    (unless existing
+      (with-current-buffer buffer
+        (chirp-view-mode)
+        (setq chirp--menu-view key chirp-view-session session
+              chirp--refresh-function (lambda () (funcall open buffer)))))
+    (chirp-display-buffer buffer)
+    (unless existing (funcall open buffer))))
+
+(defun chirp-open-own-profile-view (buffer open)
+  "Resolve the current account and call OPEN with its handle and BUFFER."
+  (let* ((title (if (eq (buffer-local-value 'chirp--menu-view buffer) 'me) "Me" "Liked"))
+         (retry (lambda () (chirp-open-own-profile-view buffer open)))
+         (token (chirp-begin-background-request buffer title)))
+    (cl-flet ((fail (reason)
+                (when (chirp-request-current-p buffer token)
+                  (chirp-show-error buffer title retry reason))))
+      (chirp-backend-whoami
+       (lambda (user _)
+         (when (chirp-request-current-p buffer token)
+           (if-let* ((handle (plist-get user :handle))) (funcall open handle buffer)
+             (fail "X returned no account handle"))))
+       #'fail))))
+
+(defun chirp-display-buffer (buffer &optional loaded)
+  "Display BUFFER in the selected window.
+When LOADED is non-nil, a menu buffer has already been presented."
+  (unless (or (eq (window-buffer (selected-window)) buffer)
+              (and loaded (buffer-local-value 'chirp--menu-view buffer)))
     (switch-to-buffer buffer)))
 
 (defun chirp--persistent-timeline-buffer-p (&optional buffer)
@@ -421,14 +459,16 @@ revisited later."
 (defun chirp-quit-current-buffer ()
   "Close the current Chirp buffer."
   (interactive)
-  (quit-window (not (chirp--persistent-timeline-buffer-p))))
+  (quit-window (not (or chirp--menu-view (chirp--persistent-timeline-buffer-p)))))
 
 (defun chirp-begin-background-request (buffer title)
   "Start an async request for BUFFER titled TITLE without displaying it yet."
   (with-current-buffer buffer
     (let ((session (chirp-x-session-key)))
       (when (and (derived-mode-p 'chirp-view-mode) (not (equal chirp-view-session session)))
+        (setq chirp--menu-view nil)
         (chirp-render-into-buffer buffer title chirp--refresh-function #'ignore))
+      (when chirp--menu-view (chirp--apply-buffer-name buffer title))
       (setq chirp--auto-page-attempt nil
             chirp-view-session session)))
   (chirp-set-status buffer (format "Loading %s..." title))
@@ -450,23 +490,11 @@ revisited later."
 (defun chirp-render-into-buffer (buffer title refresh render-fn)
   "Render BUFFER with TITLE using REFRESH and RENDER-FN."
   (with-current-buffer buffer
+    (when (timerp chirp--rerender-timer)
+      (cancel-timer chirp--rerender-timer))
     (chirp-view-mode)
     (setq-local chirp--view-title title)
     (setq-local chirp--refresh-function refresh)
-    (setq-local chirp--timeline-kind nil)
-    (setq-local chirp--timeline-limit nil)
-    (setq-local chirp--timeline-next-cursor nil)
-    (setq-local chirp--timeline-load-more-function nil)
-    (setq-local chirp--timeline-exhausted-p nil)
-    (setq-local chirp--rerender-function nil)
-    (setq-local chirp--entry-wrap-navigation t)
-    (setq-local chirp--profile-handle nil)
-    (setq-local chirp--profile-view-mode nil)
-    (setq-local chirp--profile-view-modes nil)
-    (setq-local chirp--profile-switch-mode-function nil)
-    (when (timerp chirp--rerender-timer)
-      (cancel-timer chirp--rerender-timer))
-    (setq-local chirp--rerender-timer nil)
     (setq-local header-line-format nil)
     (chirp--apply-buffer-name buffer title)
     (let ((inhibit-read-only t))
@@ -502,7 +530,7 @@ KIND identifies the view."
                  (cond
                   ((not page)
                    (chirp-render-into-buffer buffer title refresh #'redraw)
-                   (chirp-display-buffer buffer))
+                   (chirp-display-buffer buffer t))
                   ((chirp--entry-position-forward (point-min))
                    (let ((inhibit-read-only t))
                      (save-excursion (goto-char (point-max)) (mapc insert-row new))))
@@ -594,7 +622,7 @@ DELAY defaults to `chirp-rerender-idle-delay'.  Zero queues an immediate redraw.
      buffer title refresh
      (lambda ()
        (insert "Unable to load data.\n\n" message "\n\ng retry · x actions\n")))
-    (chirp-display-buffer buffer)))
+    (chirp-display-buffer buffer t)))
 
 (defun chirp-refresh ()
   "Refresh the current Chirp buffer."
@@ -746,6 +774,15 @@ Automatic scrolling follows the reader's current position during the request."
       (with-current-buffer buffer (chirp-capture-point-anchor))
     anchor))
 
+(defun chirp--goto-entry (pos)
+  "Move to the entry at POS, landing on a notification's reply context."
+  (goto-char pos)
+  (when (and (eq (car-safe chirp--timeline-kind) 'notifications)
+             (eq (plist-get (get-text-property pos 'chirp-entry-item) :kind) 'tweet)
+             (get-text-property pos 'chirp-author-handle))
+    (forward-line 1))
+  (point))
+
 (defun chirp-next-entry ()
   "Move to the next entry."
   (interactive)
@@ -755,15 +792,14 @@ Automatic scrolling follows the reader's current position during the request."
                    (min (point-max) (1+ current-start)))
                 (chirp--entry-position-forward (point-min)))))
     (cond
-     (pos
-     (goto-char pos))
+     (pos (chirp--goto-entry pos))
      ((and chirp--timeline-load-more-function
            (chirp-entry-at-point))
       (chirp-load-more (chirp-entry-id-at-point)))
      ((not chirp--entry-wrap-navigation)
       (user-error "Already at last entry"))
      ((setq pos (chirp--entry-position-forward (point-min)))
-      (goto-char pos))
+      (chirp--goto-entry pos))
      (t
       (user-error "No entries in this buffer")))))
 
@@ -779,7 +815,7 @@ Automatic scrolling follows the reader's current position during the request."
     (unless pos
       (setq pos (chirp--entry-position-backward (point-max))))
     (if pos
-        (goto-char pos)
+        (chirp--goto-entry pos)
       (user-error "No entries in this buffer"))))
 
 (defun chirp-entry-at-point ()
@@ -806,7 +842,7 @@ Automatic scrolling follows the reader's current position during the request."
 (defun chirp-goto-entry-id (id)
   "Move point to the entry whose id equals ID."
   (when-let* ((pos (chirp-entry-position-by-id id)))
-    (goto-char pos)
+    (chirp--goto-entry pos)
     t))
 
 (defun chirp-entry-url-at-point ()
@@ -994,6 +1030,20 @@ Automatic scrolling follows the reader's current position during the request."
                      (not (string-blank-p value)))
            return value))
 
+(defun chirp-language-matches-p (source language)
+  "Return non-nil if SOURCE matches LANGUAGE or one of its variants."
+  (when (and (chirp-first-nonblank source) (chirp-first-nonblank language))
+    (let ((tag (subst-char-in-string ?_ ?- (downcase (string-trim language))))
+          (source (subst-char-in-string ?_ ?- (downcase (string-trim source)))))
+      (or (equal tag source) (string-prefix-p (concat tag "-") source)))))
+
+(defun chirp-auto-translate-language-p (source target)
+  "Return non-nil when SOURCE is eligible for automatic translation to TARGET."
+  (and chirp-auto-translate-except (chirp-first-nonblank source)
+       (chirp-first-nonblank target)
+       (not (seq-some (apply-partially #'chirp-language-matches-p source)
+                      (append (list target "und" "zxx" "mul") chirp-auto-translate-except)))))
+
 (defun chirp-decode-html-entities (text)
   "Decode common HTML entities in TEXT."
   (replace-regexp-in-string
@@ -1008,6 +1058,19 @@ Automatic scrolling follows the reader's current position during the request."
                 (string code)
               entity)))))
    text t t))
+
+(defun chirp-redact-http-error (message &optional request)
+  "Redact credentials from an HTTP error MESSAGE.
+REQUEST describes the operation in generic error messages."
+  (if (not (stringp message))
+      (concat (or request "X request") " failed")
+    (let ((case-fold-search t))
+      (if (string-match-p "\\`Multibyte text in HTTP request:" message)
+          (concat (or request "X request") " encoding error")
+        (replace-regexp-in-string
+         "^\\(Authorization\\|Cookie\\|X-Csrf-Token\\):[^\r\n]*"
+         "\\1: <redacted>"
+         message)))))
 
 (defun chirp-clean-text (value)
   "Normalize VALUE into a human-readable string."
@@ -2107,6 +2170,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
             :retweeted-p (chirp-plist-override state-overrides :retweeted-p retweeted-p)
             :liked-p (chirp-plist-override state-overrides :liked-p liked-p)
             :bookmarked-p (chirp-plist-override state-overrides :bookmarked-p bookmarked-p)
+            :translation-auto-source (plist-get state-overrides :translation-auto-source)
             :translation (chirp-plist-override state-overrides :translation nil)
             :translation-language
             (chirp-plist-override state-overrides :translation-language nil)
@@ -2163,7 +2227,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
 (defun chirp-move-point-to-first-entry ()
   "Move point to the first entry in the current buffer."
   (when-let* ((pos (chirp--entry-position-forward (point-min))))
-    (goto-char pos)))
+    (chirp--goto-entry pos)))
 
 (provide 'chirp-core)
 

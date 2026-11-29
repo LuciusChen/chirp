@@ -98,79 +98,79 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 
 (ert-deftest chirp-backend-thread-cache-reuses-fresh-results ()
   "Fresh cached thread results should avoid a second backend request."
-  (let ((chirp-backend-read-cache-ttl 15)
+  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
+        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
+        (chirp-backend-read-cache-ttl 15)
         (now 1000)
         (request-count 0)
         first second third)
-    (unwind-protect
-        (progn
-          (chirp-backend-clear-cache)
-          (cl-letf (((symbol-function 'float-time)
-                     (lambda (&rest _args)
-                       now))
-                    ((symbol-function 'chirp-x-graphql-request)
-                     (lambda (_operation _variables callback &rest _options)
-                       (setq request-count (1+ request-count))
-                       (funcall
-                        callback
-                        (chirp-backend-test--thread-payload
-                         (list
-                          (chirp-backend-test--timeline-entry
-                           '(("rest_id" . "123")
-                             ("legacy" . (("full_text" . "hello")))))))))))
-            (chirp-backend-thread "123"
-                                  (lambda (tweets _envelope)
-                                    (setq first tweets)))
-            (chirp-backend-thread "123"
-                                  (lambda (tweets _envelope)
-                                    (setq second tweets)))
-            (should (= request-count 1))
-            (should (equal first second))
-            (should-not (eq first second))
-            (setf (plist-get (car first) :text) "changed")
-            (chirp-backend-thread "123"
-                                  (lambda (tweets _envelope)
-                                    (setq third tweets)))
-            (should (equal (plist-get (car third) :text) "hello"))
-            (chirp-backend-invalidate-thread "123")
-            (chirp-backend-thread "123" #'ignore)
-            (should (= request-count 2))
-            (setq now 1016)
-            (chirp-backend-thread "123" #'ignore)
-            (should (= request-count 3))))
-      (chirp-backend-clear-cache))))
+    (cl-letf (((symbol-function 'float-time)
+               (lambda (&rest _args)
+                 now))
+              ((symbol-function 'chirp-x-graphql-request)
+               (lambda (_operation _variables callback &rest _options)
+                 (setq request-count (1+ request-count))
+                 (funcall
+                  callback
+                  (chirp-backend-test--thread-payload
+                   (list
+                    (chirp-backend-test--timeline-entry
+                     '(("rest_id" . "123")
+                       ("legacy" . (("full_text" . "hello")))))))))))
+      (chirp-backend-thread "123"
+                            (lambda (tweets _envelope)
+                              (setq first tweets)))
+      (chirp-backend-thread "123"
+                            (lambda (tweets _envelope)
+                              (setq second tweets)))
+      (should (= request-count 1))
+      (should (equal first second))
+      (should-not (eq first second))
+      (setf (plist-get (car first) :text) "changed")
+      (chirp-backend-thread "123"
+                            (lambda (tweets _envelope)
+                              (setq third tweets)))
+      (should (equal (plist-get (car third) :text) "hello"))
+      (let ((chirp-thread-max-results (1+ chirp-thread-max-results)))
+        (chirp-backend-thread "123" #'ignore)
+        (should (= request-count 2))
+        (chirp-backend-invalidate-thread "https://x.com/alice/status/123")
+        (chirp-backend-thread "123" #'ignore))
+      (chirp-backend-thread "123" #'ignore)
+      (should (= request-count 4))
+      (setq now 1016)
+      (chirp-backend-thread "123" #'ignore)
+      (should (= request-count 5)))))
 
 (ert-deftest chirp-backend-user-cache-coalesces-inflight-requests ()
   "Concurrent profile requests for the same handle should share one backend call."
-  (let ((chirp-backend-read-cache-ttl 15)
+  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
+        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
+        (chirp-backend-read-cache-ttl 15)
         (request-count 0)
         success-callback
         results)
-    (unwind-protect
-        (progn
-          (chirp-backend-clear-cache)
-          (cl-letf (((symbol-function 'chirp-x-graphql-request)
-                     (lambda (_operation _variables callback &rest _options)
-                       (setq request-count (1+ request-count)
-                             success-callback callback))))
-            (chirp-backend-user "@Alice"
-                                (lambda (user _envelope)
-                                  (push user results)))
-            (chirp-backend-user "alice"
-                                (lambda (user _envelope)
-                                  (push user results)))
-            (should (= request-count 1))
-            (should (functionp success-callback))
-            (funcall success-callback
-                     (chirp-backend-test--user-payload "alice" "42"))
-            (should (= (length results) 2))
-            (should (equal (plist-get (car results) :handle) "alice"))
-            (should (equal (plist-get (cadr results) :handle) "alice"))
-            (should-not (eq (car results) (cadr results)))
-            (chirp-backend-invalidate-user "alice")
-            (chirp-backend-user "alice" #'ignore)
-            (should (= request-count 2))))
-      (chirp-backend-clear-cache))))
+    (cl-letf (((symbol-function 'chirp-x-graphql-request)
+               (lambda (_operation _variables callback &rest _options)
+                 (setq request-count (1+ request-count)
+                       success-callback callback))))
+      (chirp-backend-user "@Alice"
+                          (lambda (user _envelope)
+                            (push user results)))
+      (chirp-backend-user "alice"
+                          (lambda (user _envelope)
+                            (push user results)))
+      (should (= request-count 1))
+      (should (functionp success-callback))
+      (funcall success-callback
+               (chirp-backend-test--user-payload "alice" "42"))
+      (should (= (length results) 2))
+      (should (equal (plist-get (car results) :handle) "alice"))
+      (should (equal (plist-get (cadr results) :handle) "alice"))
+      (should-not (eq (car results) (cadr results)))
+      (chirp-backend-invalidate-user "alice")
+      (chirp-backend-user "alice" #'ignore)
+      (should (= request-count 2)))))
 
 (ert-deftest chirp-backend-feed-uses-x-graphql-and-preserves-pagination ()
   "Home feeds should use direct X GraphQL with normalized pagination metadata."
@@ -407,59 +407,57 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 
 (ert-deftest chirp-backend-lists-merge-direct-collections-and-use-cache ()
   "The catalog should contain only owned and followed lists, deduplicated by ID."
-  (let ((chirp-backend-read-cache-ttl 15)
+  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
+        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
+        (chirp-backend-read-cache-ttl 15)
         (now 1000)
         (request-count 0)
         first second)
-    (unwind-protect
-        (progn
-          (chirp-backend-clear-cache)
-          (cl-letf
-              (((symbol-function 'float-time)
-                (lambda (&rest _args)
-                  now))
-               ((symbol-function 'chirp-backend-whoami)
-                (lambda (callback &optional _errback)
-                  (funcall callback '(:id "42") nil)))
-               ((symbol-function 'chirp-x-api-request)
-                (lambda (_service path callback &rest _options)
-                  (setq request-count (1+ request-count))
-                  (funcall
-                   callback
-                   (cond
-                    ((string-match-p "ownerships" path)
-                     '(("lists" .
-                        ((("id_str" . "1") ("name" . "Owned"))
-                         (("id_str" . "2") ("name" . "Shared"))))
-                       ("next_cursor_str" . "0")))
-                    ((string-match-p "subscriptions" path)
-                     '(("lists" .
-                        ((("id_str" . "2") ("name" . "Shared"))
-                         (("id_str" . "3") ("name" . "Subscribed"))))
-                       ("next_cursor_str" . "0")))
-                    (t (ert-fail (format "Unexpected list endpoint: %s" path))))))))
-            (chirp-backend-lists
-             (lambda (lists _envelope)
-               (setq first lists)))
-            (chirp-backend-lists
-             (lambda (lists _envelope)
-               (setq second lists)))
-            (should (= request-count 2))
-            (should (equal first second))
-            (should-not (eq first second))
-            (should
-             (equal (chirp-get
-                     (cl-find "2" first
-                              :key (lambda (item) (chirp-get item "id"))
-                              :test #'equal)
-                     "sources")
-                    '("owned" "subscribed")))
-            (should (equal (mapcar (lambda (item) (chirp-get item "id")) first)
-                           '("1" "2" "3")))
-            (setq now 1016)
-            (chirp-backend-lists #'ignore)
-            (should (= request-count 4))))
-      (chirp-backend-clear-cache))))
+    (cl-letf
+        (((symbol-function 'float-time)
+          (lambda (&rest _args)
+            now))
+         ((symbol-function 'chirp-backend-whoami)
+          (lambda (callback &optional _errback)
+            (funcall callback '(:id "42") nil)))
+         ((symbol-function 'chirp-x-api-request)
+          (lambda (_service path callback &rest _options)
+            (setq request-count (1+ request-count))
+            (funcall
+             callback
+             (cond
+              ((string-match-p "ownerships" path)
+               '(("lists" .
+                  ((("id_str" . "1") ("name" . "Owned"))
+                   (("id_str" . "2") ("name" . "Shared"))))
+                 ("next_cursor_str" . "0")))
+              ((string-match-p "subscriptions" path)
+               '(("lists" .
+                  ((("id_str" . "2") ("name" . "Shared"))
+                   (("id_str" . "3") ("name" . "Subscribed"))))
+                 ("next_cursor_str" . "0")))
+              (t (ert-fail (format "Unexpected list endpoint: %s" path))))))))
+      (chirp-backend-lists
+       (lambda (lists _envelope)
+         (setq first lists)))
+      (chirp-backend-lists
+       (lambda (lists _envelope)
+         (setq second lists)))
+      (should (= request-count 2))
+      (should (equal first second))
+      (should-not (eq first second))
+      (should
+       (equal (chirp-get
+               (cl-find "2" first
+                        :key (lambda (item) (chirp-get item "id"))
+                        :test #'equal)
+               "sources")
+              '("owned" "subscribed")))
+      (should (equal (mapcar (lambda (item) (chirp-get item "id")) first)
+                     '("1" "2" "3")))
+      (setq now 1016)
+      (chirp-backend-lists #'ignore)
+      (should (= request-count 4)))))
 
 (ert-deftest chirp-backend-search-users-uses-direct-typeahead ()
   "User completion should normalize and deduplicate direct typeahead results."
@@ -521,35 +519,33 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 
 (ert-deftest chirp-backend-whoami-cache-reuses-fresh-results ()
   "Fresh cached whoami results should avoid a second backend request."
-  (let ((chirp-backend-read-cache-ttl 15)
+  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
+        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
+        (chirp-backend-read-cache-ttl 15)
         (request-count 0)
         first second)
-    (unwind-protect
-        (progn
-          (chirp-backend-clear-cache)
-          (cl-letf (((symbol-function 'chirp-x-graphql-request)
-                     (lambda (_operation _variables callback &rest _options)
-                       (setq request-count (1+ request-count))
-                       (funcall callback
-                                (chirp-backend-test--viewer-payload
-                                 "alice" "42")))))
-            (chirp-backend-whoami
-             (lambda (user _envelope)
-               (setq first user)))
-            (chirp-backend-whoami
-             (lambda (user _envelope)
-               (setq second user)))
-            (should (= request-count 1))
-            (should (equal first second))
-            (should-not (eq first second))))
-      (chirp-backend-clear-cache))))
+    (cl-letf (((symbol-function 'chirp-x-graphql-request)
+               (lambda (_operation _variables callback &rest _options)
+                 (setq request-count (1+ request-count))
+                 (funcall callback
+                          (chirp-backend-test--viewer-payload
+                           "alice" "42")))))
+      (chirp-backend-whoami
+       (lambda (user _envelope)
+         (setq first user)))
+      (chirp-backend-whoami
+       (lambda (user _envelope)
+         (setq second user)))
+      (should (= request-count 1))
+      (should (equal first second))
+      (should-not (eq first second)))))
 
 (ert-deftest chirp-backend-likes-resolves-user-id-and-marks-results ()
   "Likes should resolve the handle and mark every direct timeline result."
   (let (operation variables tweets)
     (cl-letf (((symbol-function 'chirp-backend-user)
                (lambda (handle callback &optional _errback)
-                 (should (equal handle "@Alice"))
+                 (should (equal (string-remove-prefix "@" handle) "Alice"))
                  (funcall callback '(:id "42") nil)))
               ((symbol-function 'chirp-x-graphql-request)
                (lambda (request-operation request-variables callback &rest _options)
@@ -615,108 +611,61 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
             (funcall chirp--refresh-function)
             (should-not (chirp-entry-position-by-id "123"))))))))
 
-(ert-deftest chirp-backend-user-replies-shapes-direct-request ()
-  "Use the profile Replies tab and its cursor."
-  (let (operation variables)
+(ert-deftest chirp-backend-profile-pages-route-by-tab-and-cache-by-size ()
+  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
+        (chirp-backend-read-cache-ttl 60)
+        requests)
     (cl-letf (((symbol-function 'chirp-backend-user)
-               (lambda (handle ok _err)
+               (lambda (handle ok _error)
                  (should (equal handle "Alice"))
                  (funcall ok '(:id "42") nil)))
               ((symbol-function 'chirp-x-graphql-request)
-               (lambda (op args ok &rest _)
-                 (setq operation op variables args)
+               (lambda (op vars ok &rest _)
+                 (push (list (plist-get op :name) (chirp-get vars "count")
+                             (chirp-get vars "cursor") (chirp-get vars "includePromotedContent"))
+                       requests)
+                 (should (equal (chirp-get vars "userId") "42"))
                  (funcall ok (chirp-backend-test--user-timeline-payload nil)))))
-      (chirp-backend-user-replies "@Alice" #'ignore nil 10 "cursor-prev"))
-    (should (equal (plist-get operation :name) "UserRepliesTimeline"))
-    (should (equal (chirp-get variables "userId") "42"))
-    (should (equal (chirp-get variables "count") 10))
-    (should (equal (chirp-get variables "cursor") "cursor-prev"))))
+      (dolist (tab '((chirp-backend-user-replies "UserRepliesTimeline" :json-false)
+                     (chirp-backend-user-highlights "UserHighlightsTweets" t)
+                     (chirp-backend-user-media "UserMedia" :json-false)))
+        (setq requests nil)
+        (pcase-let ((`(,fetch ,operation ,promoted) tab))
+          (dolist (size '(3 7 3))
+            (funcall fetch "@Alice" #'ignore #'ert-fail size))
+          (funcall fetch "@Alice" #'ignore #'ert-fail 7 "older")
+          (chirp-backend-invalidate-user "@ALICE")
+          (funcall fetch "@Alice" #'ignore #'ert-fail 3)
+          (should (equal (nreverse requests)
+                         `((,operation 3 nil ,promoted) (,operation 7 nil ,promoted)
+                           (,operation 7 "older" ,promoted) (,operation 3 nil ,promoted)))))))))
 
-(ert-deftest chirp-backend-user-highlights-shapes-direct-request ()
-  "Highlights should select their X operation and requested count."
-  (let (operation variables)
+(ert-deftest chirp-backend-profile-user-lists-refresh-all-pages ()
+  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
+        (chirp-backend-read-cache-ttl 60) requests users next)
     (cl-letf (((symbol-function 'chirp-backend-user)
-               (lambda (_handle callback &optional _errback)
-                 (funcall callback '(:id "42") nil)))
-              ((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall callback
-                          (chirp-backend-test--user-timeline-payload nil)))))
-      (chirp-backend-user-highlights "@Alice" #'ignore nil 7))
-    (should (equal (plist-get operation :name) "UserHighlightsTweets"))
-    (should (equal (alist-get "count" variables nil nil #'string=) 7))))
-
-(ert-deftest chirp-backend-user-media-shapes-direct-request ()
-  "Media should select its X operation and disable promoted content."
-  (let (operation variables)
-    (cl-letf (((symbol-function 'chirp-backend-user)
-               (lambda (_handle callback &optional _errback)
-                 (funcall callback '(:id "42") nil)))
-              ((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall callback
-                          (chirp-backend-test--user-timeline-payload nil)))))
-      (chirp-backend-user-media "@Alice" #'ignore nil 6))
-    (should (equal (plist-get operation :name) "UserMedia"))
-    (should (equal (alist-get "count" variables nil nil #'string=) 6))
-    (should (eq (alist-get "includePromotedContent" variables nil nil #'string=)
-                :json-false))))
-
-(ert-deftest chirp-backend-followers-resolve-user-and-normalize-rest-users ()
-  "Followers should resolve the handle before requesting the direct REST list."
-  (let ((chirp-backend-read-cache-ttl 0)
-        service path query users envelope)
-    (cl-letf (((symbol-function 'chirp-backend-user)
-               (lambda (handle callback &optional _errback)
-                 (should (equal handle "@Bob"))
-                 (funcall callback '(:id "42") nil)))
+               (lambda (_handle ok _) (funcall ok '(:id "42") nil)))
               ((symbol-function 'chirp-x-api-request)
-               (lambda (request-service request-path callback &rest options)
-                 (setq service request-service
-                       path request-path
-                       query (plist-get options :query))
-                 (funcall callback
-                          '(("users" .
-                             ((("id_str" . "1")
-                               ("screen_name" . "alice")
-                               ("name" . "Alice"))))
-                            ("next_cursor_str" . "next"))))))
-      (chirp-backend-followers
-       "@Bob"
-       (lambda (items response-envelope)
-         (setq users items
-               envelope response-envelope))))
-    (should (eq service 'web))
-    (should (equal path "1.1/followers/list.json"))
-    (should (equal (alist-get "user_id" query nil nil #'string=) "42"))
-    (should (equal (plist-get (car users) :handle) "alice"))
-    (should (equal (chirp-backend-envelope-next-cursor envelope) "next"))))
-
-(ert-deftest chirp-backend-following-users-use-the-friends-rest-list ()
-  "Following users should share the direct relationship-list adapter."
-  (let ((chirp-backend-read-cache-ttl 0)
-        path users)
-    (cl-letf (((symbol-function 'chirp-backend-user)
-               (lambda (_handle callback &optional _errback)
-                 (funcall callback '(:id "42") nil)))
-              ((symbol-function 'chirp-x-api-request)
-               (lambda (_service request-path callback &rest _options)
-                 (setq path request-path)
-                 (funcall callback
-                          '(("users" .
-                             ((("id_str" . "1")
-                               ("screen_name" . "alice")
-                               ("name" . "Alice")))))))))
-      (chirp-backend-following-users
-       "@Bob"
-       (lambda (items _envelope)
-         (setq users items))))
-    (should (equal path "1.1/friends/list.json"))
-    (should (equal (plist-get (car users) :handle) "alice"))))
+               (lambda (service path ok &rest options)
+                 (let ((query (plist-get options :query)))
+                   (should (eq service 'web))
+                   (should (equal (chirp-get query "user_id") "42"))
+                   (push (list path (chirp-get query "cursor")) requests))
+                 (funcall ok '((users . (((id_str . "1") (screen_name . "alice") (name . "Alice"))))
+                               (next_cursor_str . "next"))))))
+      (dolist (tab '((chirp-backend-followers "1.1/followers/list.json")
+                     (chirp-backend-following-users "1.1/friends/list.json")))
+        (setq requests nil)
+        (pcase-let ((`(,fetch ,path) tab))
+          (funcall fetch "@Bob" (lambda (items envelope)
+                                  (setq users items next (chirp-backend-envelope-next-cursor envelope))))
+          (should (equal (plist-get (car users) :handle) "alice"))
+          (should (equal next "next"))
+          (funcall fetch "bob" #'ignore #'ert-fail next)
+          (funcall fetch "@Bob" #'ignore #'ert-fail next)
+          (chirp-backend-invalidate-user "@BOB")
+          (funcall fetch "bob" #'ignore #'ert-fail next)
+          (should (equal (nreverse requests) `((,path "-1") (,path "next") (,path "next")))))))))
 
 (ert-deftest chirp-backend-list-normalizes-list-urls ()
   "List requests should pass a URL's numeric id to direct X GraphQL."
@@ -1127,10 +1076,10 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
     (should (string-match-p (regexp-quote (concat "User-Agent: " chirp-x-user-agent "\r\n"))
                             raw-request))
     (should-not (string-match-p "URL/Emacs" raw-request))
-    (should (equal (chirp-x--sanitize-error "Multibyte text in HTTP request: Cookie: auth_token=secret")
+    (should (equal (chirp-redact-http-error "Multibyte text in HTTP request: Cookie: auth_token=secret")
                    "X request encoding error"))
     (should-not (string-match-p "secret"
-                                (chirp-x--sanitize-error "Cookie: auth_token=secret\nX-Csrf-Token: secret")))))
+                                (chirp-redact-http-error "Cookie: auth_token=secret\nX-Csrf-Token: secret")))))
 
 (ert-deftest chirp-backend-search-http-error-is-a-read-failure ()
   (let ((material (list :key (make-string 48 ?a) :animation "1234abcd"))
@@ -1715,7 +1664,6 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                 (setq running nil default nil chrome-touched nil)
                 (let ((imported (chirp-x-cookies-import)))
                   (should chrome-touched)
-                  (should (equal (chirp-x-cookies-last-denied-browsers) '("Chrome")))
                   (should (string-match-p "Chrome" (chirp-x-cookies-last-diagnostic)))
                   (should (equal (plist-get imported :auth-token) "dia-personal")))
                 ;; 3. Available-sources disambiguates both Dia profiles and survives Chrome TCC.
@@ -1723,7 +1671,7 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                   (should (= (length sources) 2))
                   (should (equal (sort (mapcar (lambda (s) (plist-get s :label)) sources) #'string<)
                                  '("Dia (Personal)" "Dia (Work)")))
-                  (should (equal (chirp-x-cookies-last-denied-browsers) '("Chrome"))))
+                  (should (string-match-p "Chrome" (chirp-x-cookies-last-diagnostic))))
                 ;; 4. Selecting one profile explicitly imports only that profile.
                 (let ((imported (chirp-x-cookies-import 'dia "Work")))
                   (should (equal (plist-get imported :auth-token) "dia-work"))
