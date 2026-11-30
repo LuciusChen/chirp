@@ -782,6 +782,17 @@ function run(argv) {
                           "-e" chirp-compose--macos-paste-image-script
                           "--")
               :extension ".png")))
+     ((eq system-type 'windows-nt)
+      (when (setq program (executable-find "powershell.exe"))
+        (list :kind 'stdout :program program :extension ".png"
+              :args '("-NoProfile" "-NonInteractive" "-STA" "-Command"
+                      "$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+$image = [System.Windows.Forms.Clipboard]::GetImage()
+if ($null -eq $image) { exit 1 }
+$png = New-Object System.IO.MemoryStream
+$image.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
+$png.WriteTo([Console]::OpenStandardOutput())"))))
      ((setq program (and (getenv "WAYLAND_DISPLAY")
                          (executable-find "wl-paste")))
       (when-let* ((mime-type (chirp-compose--first-image-type

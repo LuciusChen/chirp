@@ -4,6 +4,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Paste screenshots and other clipboard images into drafts on Windows with `C-c C-v`.
+
 - Give inline post links a theme accent color when the theme only underlines links.
 
 - Make `M-x chirp` available on a fresh `use-package :vc` installation.

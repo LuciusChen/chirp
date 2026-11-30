@@ -22,7 +22,27 @@ For a manual checkout at `~/chirp`, add this to your init file:
 (require 'chirp)
 ```
 
-Run `M-x chirp` to open For You. Chirp looks for a signed-in browser session. If it can’t find one, paste an X request copied as cURL or its Cookie header. See [Sign-in](#sign-in) for other options.
+On Windows, [sign in from the clipboard](#sign-in) on first use. On macOS and Linux, run `M-x chirp` to import your browser session and open For You.
+
+## Sign-in
+
+**Windows.** Use the browser where you normally sign in to X.
+
+1. Sign in to X, open Developer Tools (`F12`), select **Network**, and reload your timeline.
+2. Right-click a signed-in request to `x.com` and copy it as cURL. Depending on the browser, the menu item may say **Copy as cURL** or **Copy as cURL (cmd)**. You can also copy the request’s `Cookie` header.
+3. In Emacs, run `M-x chirp-login` and confirm the clipboard import. Once Chirp verifies and saves the session, you can close the browser.
+
+**macOS and Linux.** Automatic browser import supports Firefox, Zen, Chrome, Chromium, Brave, Edge, and Vivaldi. On macOS it also supports Arc and Dia, and on Linux, LibreWolf. Chirp prioritizes running browsers and the system default. Use `C-u M-x chirp-login` to choose the source yourself, or set `chirp-x-cookie-browser` to prefer one browser.
+
+Automatic import needs Emacs SQLite support. Encrypted Chromium cookies also need GnuTLS AES-128-CBC and access to the system keychain where applicable.
+
+Other browsers can also supply a request copied as cURL or its `Cookie` header. If the clipboard is unavailable, paste it at Chirp’s masked prompt, which also works over SSH.
+
+Chirp checks credentials in this order:
+
+1. The environment variables `TWITTER_AUTH_TOKEN` and `TWITTER_CT0`. Unset both to switch away from that account.
+2. `chirp-x-auth-file`, normally `~/.emacs.d/chirp/auth.json`. Chirp sets file mode `0600` on macOS and Linux. `M-x chirp-logout` removes this file.
+3. `auth-source` entries for host `x.com` with users `auth_token` and `ct0`.
 
 ## Commands
 
@@ -93,7 +113,7 @@ Drafts open below your timeline. Sending or cancelling restores the previous win
 | Key | Action |
 | --- | --- |
 | `C-c C-a` / `C-c C-d` | Attach an image (up to four per post) / remove an attachment. |
-| `C-c C-v` | Paste an image using `pngpaste` or AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11. |
+| `C-c C-v` | Paste a clipboard image using Windows PowerShell, `pngpaste` or AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11. |
 | `M-TAB` | Complete an `@handle` at point. |
 | `C-c C-c` | Send in the background. From a Chirp view, `x v` opens the confirmed post. |
 | `C-c C-o` | Open your profile to check whether a post appeared before retrying. |
@@ -159,18 +179,6 @@ Expanded X Articles preserve headings, emphasis, links, and lists. Embedded Mark
 | `chirp-media-download-directory` | `~/Downloads/` | Where to save downloaded files. |
 | `chirp-media-render-from-cache-only` / `chirp-media-prefetch-images` | `t` / `t` | Show cached images immediately and fetch missing previews in the background. |
 | `chirp-backend-read-cache-ttl` | `15` | Seconds to cache thread, profile, and article reads. |
-
-## Sign-in
-
-Browser import on macOS and Linux supports Firefox, Zen, Chrome, Chromium, Brave, Edge, and Vivaldi. On macOS it also supports Arc and Dia, and on Linux, LibreWolf. Chirp prioritizes running browsers and the system default. Use `C-u M-x chirp-login` to choose the source yourself, or set `chirp-x-cookie-browser` to prefer one browser.
-
-Automatic import needs Emacs SQLite support. Encrypted Chromium cookies also need GnuTLS AES-128-CBC and access to the system keychain where applicable. For other browsers, copy an X request as cURL or copy its Cookie header and use the clipboard or masked paste prompt. Masked paste also works over SSH.
-
-Chirp checks credentials in this order:
-
-1. The environment variables `TWITTER_AUTH_TOKEN` and `TWITTER_CT0`. Unset both to switch away from that account.
-2. `chirp-x-auth-file`, normally `~/.emacs.d/chirp/auth.json`. Chirp saves verified imports with mode `0600`. `M-x chirp-logout` removes this file.
-3. `auth-source` entries for host `x.com` with users `auth_token` and `ct0`.
 
 ## X API notes
 

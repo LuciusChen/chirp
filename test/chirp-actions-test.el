@@ -207,29 +207,34 @@ Return a list of (compose source foreign)."
           (kill-buffer source))))))
 
 (ert-deftest chirp-compose-paste-image-uses-chirp-temp-directory ()
-  "Clipboard pastes should create temporary files under Chirp's own cache tree."
+  "Paste Windows clipboard bytes into a temporary draft attachment."
   (pcase-let ((`(,compose . ,source)
                (chirp-test--make-compose-buffer "")))
     (let* ((temp-root (make-temp-file "chirp-compose-dir-" t))
            (chirp-compose-temporary-directory temp-root)
-           pasted-path)
+           (png (unibyte-string 137 80 78 71 13 10 26 10 0 255)))
       (unwind-protect
-          (progn
+          (let ((backend
+                 (let ((system-type 'windows-nt))
+                   (cl-letf (((symbol-function 'executable-find)
+                              (lambda (name) (and (equal name "powershell.exe") name))))
+                     (chirp-compose--clipboard-image-backend)))))
             (cl-letf (((symbol-function 'chirp-compose--clipboard-image-backend)
-                       (lambda ()
-                         '(:kind stdout :program "fake" :args nil :extension ".png")))
-                      ((symbol-function 'chirp-compose--paste-image-to-file)
-                       (lambda (_backend file)
-                         (setq pasted-path file)
-                         (with-temp-file file
-                           (insert "png"))
-                         t)))
+                       (lambda () backend))
+                      ((symbol-function 'process-file)
+                       (lambda (program _in out _display &rest _args)
+                         (should (equal program "powershell.exe"))
+                         (with-current-buffer out (insert png))
+                         0)))
               (with-current-buffer compose
-                (chirp-compose-paste-image)
-                (should (string-prefix-p (file-name-as-directory temp-root)
-                                         pasted-path))
-                (should (member pasted-path chirp-compose-attachments))
-                (should (member pasted-path chirp-compose-temp-attachments)))))
+                (call-interactively (key-binding (kbd "C-c C-v")))
+                (let ((file (car chirp-compose-attachments)))
+                  (should (file-in-directory-p file temp-root))
+                  (should (member file chirp-compose-temp-attachments))
+                  (with-temp-buffer
+                    (set-buffer-multibyte nil)
+                    (insert-file-contents-literally file)
+                    (should (equal (buffer-string) png)))))))
         (when (buffer-live-p compose)
           (kill-buffer compose))
         (when (buffer-live-p source)
