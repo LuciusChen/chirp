@@ -228,18 +228,10 @@
     ("data" "user" "result" "timeline_v2" "timeline"))
   "Alternative paths to an X user timeline object.")
 
-(defcustom chirp-backend-query-ids nil
-  "Optional overrides for X operation IDs, keyed by operation symbol."
-  :type '(alist :key-type symbol :value-type string)
-  :group 'chirp)
-
 (defun chirp-backend--operation (key)
   "Return the persisted X operation identified by KEY."
-  (let ((operation (or (cdr (assq key chirp-backend--operations))
-                       (error "Unknown X operation: %S" key))))
-    (if-let* ((id (alist-get key chirp-backend-query-ids)))
-        (plist-put (copy-sequence operation) :query-id id)
-      operation)))
+  (or (cdr (assq key chirp-backend--operations))
+      (error "Unknown X operation: %S" key)))
 
 (defcustom chirp-backend-read-cache-ttl 15
   "Seconds to keep successful thread/profile/article reads in memory.
@@ -253,6 +245,9 @@ When zero or negative, the in-memory read cache is disabled."
 
 (defvar chirp-backend--pending-read-requests (make-hash-table :test #'equal)
   "Map cache keys to queued Chirp read callbacks while a request is in flight.")
+
+(defvar chirp-backend--read-session nil
+  "Session owning the cached and pending reads.")
 
 (defun chirp-backend-clear-cache (&optional session-change)
   "Clear cached reads and discard pending reads on SESSION-CHANGE."
@@ -351,6 +346,11 @@ When zero or negative, the in-memory read cache is disabled."
 
 A nil KEY fetches without caching or coalescing.  ERRBACK handles failures.
 FETCHER is called with success and error callbacks."
+  (when key
+    (let ((session (chirp-x-session-key)))
+      (unless (equal session chirp-backend--read-session)
+        (chirp-backend-clear-cache t)
+        (setq chirp-backend--read-session session))))
   (let ((entry (and key (chirp-backend--cached-result key)))
         (pending (gethash key chirp-backend--pending-read-requests))
         (waiters (list (cons callback errback))))
@@ -885,7 +885,8 @@ USERS selects profile entries."
                              payload paths (or label (plist-get operation :name)) users)))
                  (when focus-id
                    (if-let* ((focus (seq-find (lambda (tweet)
-                                                (chirp-backend--tweet-matches-id-p tweet focus-id))
+                                                (or (equal (plist-get tweet :id) focus-id)
+                                                    (equal (plist-get tweet :wrapper-id) focus-id)))
                                               tweets)))
                        (pcase-let ((`(,parents . ,others)
                                     (chirp-thread-context focus (remq focus tweets))))
@@ -1067,18 +1068,15 @@ ERRBACK receives request failures."
        'web "1.1/search/typeahead.json"
        (lambda (payload)
          (let ((seen (make-hash-table :test #'equal))
+               (matches (chirp-get payload "users"))
                users)
-           (dolist (user (chirp-backend--collect-users
-                          (chirp-get payload "users")))
-             (let ((key (or (plist-get user :id)
-                            (plist-get user :handle))))
+           (while (and (consp matches) (< (hash-table-count seen) limit))
+             (let* ((user (chirp-normalize-user (pop matches)))
+                    (key (or (plist-get user :id) (plist-get user :handle))))
                (when (and key (not (gethash key seen)))
                  (puthash key t seen)
                  (push user users))))
-           (setq users (nreverse users))
-           (when (> (length users) limit)
-             (setq users (cl-subseq users 0 limit)))
-           (funcall callback users nil)))
+           (funcall callback (nreverse users) nil)))
        :query `(("q" . ,clean-query)
                 ("src" . "search_box")
                 ("result_type" . "users")
@@ -1381,13 +1379,9 @@ MAX-RESULTS sets the page size and CURSOR selects the next page."
      '(("data" "list" "tweets_timeline" "timeline"))
      limit callback :errback errback :label "the list timeline")))
 
-(defun chirp-backend--tweet-matches-id-p (tweet tweet-id)
-  "Return non-nil when TWEET or its raw wrapper identifies TWEET-ID."
-  (or (equal (plist-get tweet :id) tweet-id)
-      (equal (plist-get tweet :wrapper-id) tweet-id)))
-
 (defun chirp-backend-thread (tweet-or-url callback &optional errback cursor)
   "Fetch TWEET-OR-URL for CALLBACK, reporting failures to ERRBACK.
+The initial page starts with the requested post.
 CURSOR continues a previously fetched thread."
   (let ((tweet-id (chirp-backend--tweet-id-from-target tweet-or-url))
         (limit (chirp-backend--timeline-limit chirp-thread-max-results)))
@@ -1419,15 +1413,7 @@ CURSOR continues a previously fetched thread."
   "Fetch TWEET-ID and call CALLBACK, or ERRBACK on failure."
   (chirp-backend-thread
    tweet-id
-   (lambda (tweets envelope)
-     (if-let* ((tweet (or (cl-find-if
-                           (lambda (item)
-                             (chirp-backend--tweet-matches-id-p item tweet-id))
-                           tweets)
-                          (car tweets))))
-         (funcall callback tweet envelope)
-       (funcall (or errback #'ignore)
-                "X returned tweet detail Chirp could not parse.")))
+   (lambda (tweets envelope) (funcall callback (car tweets) envelope))
    errback))
 
 (defun chirp-backend-article (tweet-id callback &optional errback)
@@ -1534,12 +1520,6 @@ MAX-RESULTS sets the page size, and CURSOR selects the next page."
   "Fetch media for HANDLE and call CALLBACK, reporting failures to ERRBACK.
 MAX-RESULTS sets the page size, and CURSOR selects the next page."
   (chirp-backend--profile-timeline 'user-media handle callback errback max-results cursor))
-
-(defun chirp-backend--collect-users (data)
-  "Normalize DATA into a list of user plists."
-  (if (listp data)
-      (delq nil (mapcar #'chirp-normalize-user data))
-    nil))
 
 (defun chirp-backend-followers (handle callback &optional errback cursor)
   "Fetch followers for HANDLE at CURSOR, calling CALLBACK or ERRBACK."

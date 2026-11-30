@@ -207,35 +207,25 @@ When nil, Chirp falls back to a text placeholder for video-like media."
             (when source-anchor
               (chirp-restore-point-anchor source-anchor)))))))
 
-(defvar chirp-media-view-mode-map
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map special-mode-map)
-    (define-key map (kbd "n") #'chirp-media-next)
-    (define-key map (kbd "p") #'chirp-media-previous)
-    (define-key map (kbd "c") #'chirp-media-copy-image)
-    (define-key map (kbd "w") #'chirp-media-copy-image)
-    (define-key map (kbd "D") #'chirp-media-download-at-point)
-    (define-key map (kbd "v") #'chirp-media-play)
-    (define-key map (kbd "o") #'chirp-media-browse)
-    (define-key map (kbd "q") #'chirp-media-quit)
-    map)
+(defun chirp-media--viewer-keymap (parent)
+  "Return a fresh media viewer keymap inheriting from PARENT."
+  (define-keymap :parent parent
+    "n" #'chirp-media-next
+    "p" #'chirp-media-previous
+    "c" #'chirp-media-copy-image
+    "w" #'chirp-media-copy-image
+    "D" #'chirp-media-download-at-point
+    "v" #'chirp-media-play
+    "o" #'chirp-media-browse
+    "q" #'chirp-media-quit))
+
+(defvar chirp-media-view-mode-map (chirp-media--viewer-keymap special-mode-map)
   "Keymap for `chirp-media-view-mode'.")
 
 (define-derived-mode chirp-media-view-mode special-mode "Chirp-Media"
   "Major mode for large media in Chirp.")
 
-(defvar chirp-media-image-mode-map
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map image-mode-map)
-    (define-key map (kbd "n") #'chirp-media-next)
-    (define-key map (kbd "p") #'chirp-media-previous)
-    (define-key map (kbd "c") #'chirp-media-copy-image)
-    (define-key map (kbd "w") #'chirp-media-copy-image)
-    (define-key map (kbd "D") #'chirp-media-download-at-point)
-    (define-key map (kbd "v") #'chirp-media-play)
-    (define-key map (kbd "o") #'chirp-media-browse)
-    (define-key map (kbd "q") #'chirp-media-quit)
-    map)
+(defvar chirp-media-image-mode-map (chirp-media--viewer-keymap image-mode-map)
   "Keymap for `chirp-media-image-mode'.")
 
 (define-derived-mode chirp-media-image-mode image-mode "Chirp-Image"
@@ -515,6 +505,11 @@ Use FALLBACK-EXT when URL has no recognizable extension."
           (kill-buffer (process-buffer process)))
         (chirp-media--thumbnail-finish thumbnail-file ok)))))
 
+(defun chirp-media--thumbnail-args (input output)
+  "Return ffmpeg arguments to extract one frame from INPUT into OUTPUT."
+  (list "-y" "-loglevel" "error" "-ss" (number-to-string chirp-video-thumbnail-offset)
+        "-i" input "-frames:v" "1" output))
+
 (defun chirp-media--prefetch-video-thumbnail-from-file (media video-file buffer)
   "Extract a thumbnail for MEDIA from VIDEO-FILE and rerender BUFFER on success."
   (let* ((thumbnail-file (chirp-media--video-thumbnail-file media))
@@ -523,13 +518,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
                (file-exists-p video-file))
       (chirp-media--queue-thumbnail-extraction
        thumbnail-file
-       (list chirp-video-thumbnail-command
-             "-y"
-             "-loglevel" "error"
-             "-ss" (number-to-string chirp-video-thumbnail-offset)
-             "-i" video-file
-             "-frames:v" "1"
-             thumbnail-file)
+       (cons chirp-video-thumbnail-command (chirp-media--thumbnail-args video-file thumbnail-file))
        callback))))
 
 (defun chirp-media--prefetch-video-thumbnail-from-url (media buffer &optional fallback)
@@ -545,13 +534,7 @@ When FALLBACK is non-nil, call it if remote extraction fails."
                (not (string-empty-p url)))
       (chirp-media--queue-thumbnail-extraction
        thumbnail-file
-       (list chirp-video-thumbnail-command
-             "-y"
-             "-loglevel" "error"
-             "-ss" (number-to-string chirp-video-thumbnail-offset)
-             "-i" url
-             "-frames:v" "1"
-             thumbnail-file)
+       (cons chirp-video-thumbnail-command (chirp-media--thumbnail-args url thumbnail-file))
        (lambda (success path)
          (when callback
            (funcall callback success path))
@@ -1221,14 +1204,8 @@ function run(argv) {
   "Extract a thumbnail from VIDEO-FILE into THUMBNAIL-FILE."
   (when (and chirp-video-thumbnail-command
              (file-exists-p video-file))
-    (let ((status (call-process chirp-video-thumbnail-command
-                                nil nil nil
-                                "-y"
-                                "-loglevel" "error"
-                                "-ss" (number-to-string chirp-video-thumbnail-offset)
-                                "-i" video-file
-                                "-frames:v" "1"
-                                thumbnail-file)))
+    (let ((status (apply #'call-process chirp-video-thumbnail-command nil nil nil
+                         (chirp-media--thumbnail-args video-file thumbnail-file))))
       (and (zerop status)
            (file-exists-p thumbnail-file)
            thumbnail-file))))

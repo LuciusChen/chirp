@@ -103,20 +103,14 @@ Each entry has the form `(OPERATION-NAME . QUERY-ID)', for example
 (defvar chirp-x--client-uuid (chirp-x--make-uuid)
   "Process-local client UUID sent with X web API requests.")
 
-(defun chirp-x--nonblank-string (value)
-  "Return VALUE when it is a nonblank string, otherwise nil."
-  (and (stringp value)
-       (not (string-blank-p value))
-       value))
-
 (defun chirp-x--environment-value (name)
   "Return nonblank environment variable NAME, or nil."
-  (chirp-x--nonblank-string (getenv name)))
+  (chirp-first-nonblank (getenv name)))
 
 (defun chirp-x--session-cookie-values-valid-p (auth-token ct0)
   "Return non-nil when AUTH-TOKEN and CT0 are safe X cookie values."
-  (and (chirp-x--nonblank-string auth-token)
-       (chirp-x--nonblank-string ct0)
+  (and (chirp-first-nonblank auth-token)
+       (chirp-first-nonblank ct0)
        (not (string-match-p "[^[:ascii:]]\\|[[:cntrl:];]" auth-token))
        (not (string-match-p "[^[:ascii:]]\\|[[:cntrl:];]" ct0))))
 
@@ -250,7 +244,7 @@ Return nil when signed out.  Rotating the CSRF token preserves the key."
   "Return the effective GraphQL query ID for OPERATION."
   (let ((name (plist-get operation :name)))
     (or (and (stringp name)
-             (chirp-x--nonblank-string
+             (chirp-first-nonblank
               (cdr (assoc name chirp-x-query-id-overrides))))
         (plist-get operation :query-id))))
 
@@ -312,7 +306,7 @@ Return nil when signed out.  Rotating the CSRF token preserves the key."
   (let ((base-url (cdr (assq service chirp-x--rest-base-urls))))
     (unless base-url
       (error "Unknown X API service: %S" service))
-    (unless (and (chirp-x--nonblank-string path)
+    (unless (and (chirp-first-nonblank path)
                  (not (string-prefix-p "/" path))
                  (not (string-match-p "[?#\r\n\\\\]" path))
                  (not (string-match-p
@@ -450,11 +444,11 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
     (let* ((first-error
             (or (cl-find-if
                  (lambda (item)
-                   (chirp-x--nonblank-string (chirp-get item "message")))
+                   (chirp-first-nonblank (chirp-get item "message")))
                  errors)
                 (car errors)))
            (message
-            (or (chirp-x--nonblank-string
+            (or (chirp-first-nonblank
                  (chirp-get first-error "message"))
                 "GraphQL returned an error")))
       (if-let* ((code (chirp-get first-error "code")))

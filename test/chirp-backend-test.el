@@ -212,9 +212,7 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                (lambda (request-operation _variables callback &rest _options)
                  (setq operation request-operation)
                  (funcall callback
-                          (chirp-backend-test--home-timeline-payload nil))))
-              ((symbol-function 'chirp-collect-top-level-tweets)
-               (lambda (_items) nil)))
+                          (chirp-backend-test--home-timeline-payload nil)))))
       (chirp-backend-feed #'ignore t))
     (should (equal (plist-get operation :name) "HomeLatestTimeline"))))
 
@@ -232,29 +230,6 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
          (setq failure message))))
     (should-not success)
     (should (equal failure "X did not return a home timeline"))))
-
-(ert-deftest chirp-backend-bookmarks-uses-direct-v2-timeline ()
-  "Bookmarks should accept X's v2 timeline path without a CLI process."
-  (let (operation variables tweets)
-    (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--timeline-payload
-                   '("data" "bookmark_timeline_v2" "timeline")
-                   (list
-                    (chirp-backend-test--timeline-entry
-                     '(("rest_id" . "1")
-                       ("legacy" . (("full_text" . "saved")))))))))))
-      (chirp-backend-bookmarks
-       (lambda (items _envelope)
-         (setq tweets items))))
-    (should (equal (plist-get operation :name) "Bookmarks"))
-    (should (equal (alist-get "count" variables nil nil #'string=) 20))
-    (should (equal (mapcar (lambda (tweet) (plist-get tweet :id)) tweets)
-                   '("1")))))
 
 (ert-deftest chirp-backend-search-uses-post-and-normalizes-modules ()
   "Search should use direct POST and retain tweets nested in modules."
@@ -476,12 +451,13 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                                ("name" . "Duplicate"))
                               (("id_str" . "2")
                                ("screen_name" . "emacslife")
-                               ("name" . "Emacs Life")))))))))
+                               ("name" . "Emacs Life"))
+                              (("id_str" . "3") ("screen_name" . "extra")))))))))
       (chirp-backend-search-users
        "@em"
        (lambda (items _envelope)
          (setq users items))
-       nil 5))
+       nil 2))
     (should (eq service 'web))
     (should (equal path "1.1/search/typeahead.json"))
     (should (equal (alist-get "q" query nil nil #'string=) "em"))
@@ -982,11 +958,12 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
         (should chirp--timeline-exhausted-p)))))
 
 (ert-deftest chirp-backend-bookmarks-continues-an-oversized-page ()
-  "A page larger than requested must not skip bookmarks on continuation."
-  (let (requests ids cursor)
+  "Read the v2 bookmark timeline and exhaust local items before fetching again."
+  (let ((chirp-default-max-results 1) requests ids cursor)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_op variables cb &rest _)
-                 (push (cdr (assoc "cursor" variables)) requests)
+               (lambda (op variables cb &rest _)
+                 (push (list (plist-get op :name) (chirp-get variables "count")
+                             (chirp-get variables "cursor")) requests)
                  (funcall cb
                           (chirp-backend-test--timeline-payload
                            '("data" "bookmark_timeline_v2" "timeline")
@@ -1002,9 +979,9 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
          (lambda (tweets envelope)
            (push (plist-get (car tweets) :id) ids)
            (setq cursor (chirp-backend-envelope-next-cursor envelope)))
-         #'ert-fail 1 cursor)))
+         #'ert-fail nil cursor)))
     (should (equal (nreverse ids) '("71" "72")))
-    (should (equal requests '(nil)))
+    (should (equal requests '(("Bookmarks" 1 nil))))
     (should (equal cursor "remote"))))
 
 (ert-deftest chirp-backend-bookmark-transport-reads-http-response ()
@@ -1195,26 +1172,40 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
       (insert body)
       (should (equal (chirp-x--decode-response nil nil 'post) (list :error expected))))))
 
-(ert-deftest chirp-backend-account-change-isolates-pending-viewer-reads ()
-  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
+(ert-deftest chirp-backend-account-change-isolates-viewer-reads ()
+  "Switching accounts must isolate both cached and in-flight Viewer reads."
+  (let ((chirp-backend--read-session nil)
+        (chirp-backend--read-cache (make-hash-table :test #'equal))
         (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
         (chirp-backend-read-cache-ttl 60)
+        (process-environment (copy-sequence process-environment))
         replies received)
+    (setenv "TWITTER_CT0" "test")
+    (setenv "TWITTER_AUTH_TOKEN" "first")
     (cl-letf (((symbol-function 'chirp-x-clear-credentials) #'ignore)
-              ((symbol-function 'chirp-x-credentials) #'ignore)
               ((symbol-function 'chirp-backend--viewer-request)
                (lambda (ok fail) (push (cons ok fail) replies))))
       (chirp-backend-whoami #'ert-fail #'ert-fail)
       (chirp-logout)
-      (cl-flet ((receive (user _) (push user received)))
-        (chirp-backend-whoami #'receive #'ert-fail)
+      (cl-flet ((read-viewer ()
+                  (chirp-backend-whoami (lambda (user _) (push user received)) #'ert-fail)))
+        (read-viewer)
         (should (= (length replies) 2))
-        (funcall (car (cadr replies)) "old" nil)
-        (chirp-backend-whoami #'receive #'ert-fail)
-        (funcall (caar replies) "new" nil)
-        (chirp-backend-whoami #'receive #'ert-fail)
-        (should (equal received '("new" "new" "new")))
-        (should (= (length replies) 2))))))
+        (funcall (car (cadr replies)) "before logout" nil)
+        (read-viewer)
+        (funcall (caar replies) "first" nil)
+        (read-viewer)
+        (should (equal received '("first" "first" "first")))
+        (setenv "TWITTER_AUTH_TOKEN" "second")
+        (read-viewer)
+        (should (= (length replies) 3))
+        (setenv "TWITTER_AUTH_TOKEN" "third")
+        (read-viewer)
+        (should (= (length replies) 4))
+        (funcall (caadr replies) "second" nil)
+        (funcall (caar replies) "third" nil)
+        (read-viewer)
+        (should (equal received '("third" "third" "first" "first" "first")))))))
 
 (ert-deftest chirp-x-recognizes-created-post-in-partial-response ()
   (dolist (case '((200 "123" :success) (403 "123" :error)

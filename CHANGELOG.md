@@ -14,7 +14,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 - Switch between home and pinned timelines, and add X topics, lists or communities directly from the timeline menu.
 
-- Connect to X directly without `twitter-cli`, using a single native `url.el` transport, pure-Elisp `X-Client-Transaction-Id` signing for GraphQL writes, `chirp-x-query-id-overrides` for hot-fixing rotated GraphQL IDs, zero-dependency local browser cookie import with running/default browser prioritization, expiration filtering, multi-profile failover, and clipboard `Copy as cURL` fallback (Firefox, Zen, LibreWolf, Chrome, Dia, Arc, Brave, Edge, Chromium, Vivaldi), and unified authentication across GUI, terminal, and SSH Emacs (`M-x chirp-login`, `M-x chirp-logout`, `~/.emacs.d/chirp/auth.json`, `auth-source`, or environment variables), adapted from [`emacs-apps/chirp`](https://github.com/emacs-apps/chirp).
+- Replace `twitter-cli` with a native Emacs backend for X reads and writes. Sign in with `M-x chirp-login` using a local browser session or a copied X request. The backend was adapted from the [`emacs-apps/chirp` fork](https://github.com/emacs-apps/chirp).
 
 ### Breaking Changes
 
@@ -45,6 +45,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
+- Discard cached and pending reads when the active X account changes through the environment.
 - Honor the requested page size on cached profile and thread reads. Refreshing a profile also clears older pages in its follower and following lists. Cancel pending background redraws when a view is rendered again.
 - Give each Timeline menu destination its own per-account buffer. Switching between loaded views with the menu or between For You and Following with `TAB` restores the existing buffer and reading position.
 - Keep the cursor out of post and notification margins, including quoted cards and media slices. Keep avatar and overflow badge widths consistent with their reserved space when Emacs scales images.

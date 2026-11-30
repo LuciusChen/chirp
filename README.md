@@ -6,22 +6,20 @@
 
 Chirp requires GNU Emacs 29.1 or newer with built-in libxml HTML support. GUI Emacs and `emacs -nw` use the same login flow.
 
-Run `M-x chirp` to open Home. On first use, Chirp checks local browser profiles, starting with running browsers and the system default. It supports Firefox, Zen, LibreWolf, Dia, Arc, Chrome, Brave, Edge, Chromium, and Vivaldi on macOS and Linux. Browser import uses Emacs SQLite support. Encrypted Chromium cookies also require GnuTLS AES-128-CBC in Emacs and the system keychain where applicable.
-
-If no profile provides a working session, the same login offers clipboard import or masked paste. On a desktop, either accepts a copied X request as cURL or its Cookie header containing the session cookies. Over SSH, paste into the terminal when the remote Emacs cannot see the desktop clipboard. Use `C-u M-x chirp-login` to choose a source explicitly, or `chirp-x-cookie-browser` to set a preferred browser.
-
-Chirp saves a verified import to `~/.emacs.d/chirp/auth.json` with mode `0600`. Set `chirp-x-auth-file` to change the path or run `M-x chirp-logout` to remove the file. Credentials take precedence in this order: the environment pair `TWITTER_AUTH_TOKEN` and `TWITTER_CT0`, the saved file, then `auth-source` (host `x.com`, users `auth_token` and `ct0`). When the environment supplies the account, `M-x chirp-login` verifies it without saving a copy. Unset both variables to select a different account.
-
-Set `chirp-x-query-id-overrides` if X rotates a GraphQL query ID.
-
-### Load Chirp
+Load Chirp and run `M-x chirp` to open the For You timeline.
 
 ```elisp
 (add-to-list 'load-path "~/chirp")
 (require 'chirp)
 ```
 
-Run `M-x chirp` to open the For You timeline.
+On first use, Chirp checks local browser profiles, starting with running browsers and the system default. It supports Firefox, Zen, LibreWolf, Dia, Arc, Chrome, Brave, Edge, Chromium, and Vivaldi on macOS and Linux. Browser import uses Emacs SQLite support. Encrypted Chromium cookies also require GnuTLS AES-128-CBC in Emacs and the system keychain where applicable.
+
+If no profile provides a working session, the same login offers clipboard import or masked paste. On a desktop, either accepts a copied X request as cURL or its Cookie header containing the session cookies. Over SSH, paste into the terminal when the remote Emacs cannot see the desktop clipboard. Use `C-u M-x chirp-login` to choose a source explicitly, or `chirp-x-cookie-browser` to set a preferred browser.
+
+Chirp saves a verified import to `~/.emacs.d/chirp/auth.json` with mode `0600`. Set `chirp-x-auth-file` to change the path or run `M-x chirp-logout` to remove the file. Credentials take precedence in this order: the environment pair `TWITTER_AUTH_TOKEN` and `TWITTER_CT0`, the saved file, then `auth-source` (host `x.com`, users `auth_token` and `ct0`). When the environment supplies the account, `M-x chirp-login` verifies it without saving a copy. Unset both variables to select a different account.
+
+Set `chirp-x-query-id-overrides` if X rotates a GraphQL query ID.
 
 ## Entry Points
 
@@ -211,7 +209,7 @@ Point `chirp-video-player-command` at another player or set it to `nil` to alway
 
 ## Acknowledgments
 
-The native X web API backend (`lisp/chirp-x.el`, the `X-Client-Transaction-Id` protocol in `lisp/chirp-x-transaction.el`, and the X GraphQL/REST adapters in `lisp/chirp-backend.el`) was adapted and ported from the [`emacs-apps/chirp`](https://github.com/emacs-apps/chirp) fork. Many thanks to its maintainers for building the native backend work that made dropping `twitter-cli` possible.
+Chirp’s native X web API backend, including transaction signing and the GraphQL and REST adapters, was adapted from the [`emacs-apps/chirp` fork](https://github.com/emacs-apps/chirp).
 
 ## License
 

@@ -1228,7 +1228,7 @@ Return a list of (compose source foreign)."
   (let* ((author '((screenName . "alice") (name . "Alice") (privacy (protected . t))))
          (post `((rest_id . "17") (legacy (full_text . "test")) (author . ,author)))
          (raw `((tweet . ,post) (limitedActionResults (limited_actions ((action . "Reply"))))))
-         (tweet (chirp-normalize-tweet (chirp-backend--timeline-tweet raw nil))))
+         (tweet (chirp-normalize-tweet raw)))
     (should (chirp-tweet-like-p raw))
     (should (equal (plist-get tweet :id) "17"))
     (chirp-test--with-entry
