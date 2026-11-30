@@ -197,7 +197,7 @@ Each entry has the form `(OPERATION-NAME . QUERY-ID)', for example
           (rename-file temporary file t)
           (setq temporary nil))
       (when temporary
-        (ignore-errors (delete-file temporary))))
+        (ignore-error file-error (delete-file temporary))))
     (chirp-x-transaction-clear-cache)
     file))
 

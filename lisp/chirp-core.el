@@ -586,7 +586,7 @@ DELAY defaults to `chirp-rerender-idle-delay'.  Zero queues an immediate redraw.
 (defun chirp--text-property-at-point (property)
   "Return PROPERTY at point or before it within the line or at buffer end."
   (or (get-text-property (point) property)
-      (and (> (point) (point-min)) (or (eobp) (not (bolp)))
+      (and (not (bobp)) (or (eobp) (not (bolp)))
            (get-text-property (1- (point)) property))))
 
 (defun chirp-author-handle-at-point ()

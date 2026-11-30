@@ -842,16 +842,12 @@ function run(argv) {
   (when (member file chirp-compose-temp-attachments)
     (setq-local chirp-compose-temp-attachments
                 (delete file chirp-compose-temp-attachments))
-    (ignore-errors
-      (when (file-exists-p file)
-        (delete-file file)))))
+    (ignore-error file-error (delete-file file))))
 
 (defun chirp-compose--cleanup-temp-attachments ()
   "Delete all temporary attachments owned by the current compose buffer."
   (dolist (file chirp-compose-temp-attachments)
-    (ignore-errors
-      (when (file-exists-p file)
-        (delete-file file))))
+    (ignore-error file-error (delete-file file)))
   (setq chirp-compose-temp-attachments nil))
 
 (defun chirp-compose--add-attachment (path &optional temporary)
@@ -901,9 +897,7 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
           (setq attached t)
           (message "Pasted %s" (file-name-nondirectory file)))
       (unless attached
-        (ignore-errors
-          (when (and file (file-exists-p file))
-            (delete-file file)))))))
+        (ignore-error file-error (delete-file file))))))
 
 (defun chirp-compose-remove-image ()
   "Remove one image attachment from the current draft."

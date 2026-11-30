@@ -128,7 +128,7 @@ Existing `@handle' rules continue to match locally."
              (string-prefix-p "/" trimmed)
              (string-suffix-p "/" trimmed))
         (let ((pattern (substring trimmed 1 -1)))
-          (when (ignore-errors (string-match-p pattern "") t)
+          (when (ignore-error invalid-regexp (string-match-p pattern "") t)
             (list :kind 'regexp :label trimmed :value pattern))))
        ((string-match-p " && " trimmed)
         (let* ((parts (split-string trimmed " && "))
@@ -240,7 +240,7 @@ Existing `@handle' rules continue to match locally."
   (let ((start (point)))
     (chirp-spam-rules--mute-heading-position)
     (goto-char (point-min))
-    (while (< (point) (point-max))
+    (while (not (eobp))
       (when-let* ((line (chirp-spam-rules--normalize-line
                          (buffer-substring-no-properties (point) (line-end-position))))
                   ((not (string-prefix-p "#" line))))
@@ -429,7 +429,7 @@ Existing `@handle' rules continue to match locally."
                                   (cl-every (lambda (frag)
                                               (string-match-p (regexp-quote frag) content))
                                             value)
-                                (ignore-errors (string-match-p value content)))
+                                (ignore-error invalid-regexp (string-match-p value content)))
                          return (plist-get rule :label))))))))
 
 (defun chirp-spam-rules--reply-exempt-p (tweet &optional focus-handle user-only-p)

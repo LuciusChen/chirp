@@ -349,7 +349,7 @@ Optional LABEL identifies the browser for permission-error reporting."
             (error nil))
         (when db
           (ignore-errors (sqlite-close db)))
-        (ignore-errors (delete-directory tmp-dir t))))))
+        (ignore-error file-error (delete-directory tmp-dir t))))))
 
 (defun chirp-x-cookies--profile-db-files (spec)
   "Return existing cookie SQLite paths for browser SPEC, newest first."

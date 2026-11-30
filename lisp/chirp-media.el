@@ -239,19 +239,19 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 (defun chirp-media-at-point ()
   "Return the media item stored at point, or nil."
   (or (get-text-property (point) 'chirp-media-item)
-      (and (> (point) (point-min))
+      (and (not (bobp))
            (get-text-property (1- (point)) 'chirp-media-item))))
 
 (defun chirp-media-index-at-point ()
   "Return the media index stored at point, or nil."
   (or (get-text-property (point) 'chirp-media-index)
-      (and (> (point) (point-min))
+      (and (not (bobp))
            (get-text-property (1- (point)) 'chirp-media-index))))
 
 (defun chirp-media-list-at-point ()
   "Return the media list stored at point, or nil."
   (or (get-text-property (point) 'chirp-media-list)
-      (and (> (point) (point-min))
+      (and (not (bobp))
            (get-text-property (1- (point)) 'chirp-media-list))))
 
 (defun chirp-media--cache-subdir (kind)
@@ -498,9 +498,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
       (let ((ok (and (zerop (process-exit-status process))
                      (file-exists-p thumbnail-file))))
         (unless ok
-          (ignore-errors
-            (when (file-exists-p thumbnail-file)
-              (delete-file thumbnail-file))))
+          (ignore-error file-error (delete-file thumbnail-file)))
         (when (buffer-live-p (process-buffer process))
           (kill-buffer (process-buffer process)))
         (chirp-media--thumbnail-finish thumbnail-file ok)))))
@@ -980,9 +978,7 @@ For an article cover, COVER-SIZE gives its displayed width and height."
       (let ((ok (and (zerop (process-exit-status process))
                      (file-exists-p target))))
         (unless ok
-          (ignore-errors
-            (when (file-exists-p target)
-              (delete-file target))))
+          (ignore-error file-error (delete-file target)))
         (when (buffer-live-p (process-buffer process))
           (kill-buffer (process-buffer process)))
         (message "%s"
@@ -1085,9 +1081,7 @@ function run(argv) {
             (url-copy-file url target t)
             (message "Downloaded %s" (abbreviate-file-name target)))
         (error
-         (ignore-errors
-           (when (file-exists-p target)
-             (delete-file target)))
+         (ignore-error file-error (delete-file target))
          (user-error "Download failed: %s" (error-message-string err))))))))
 
 (defun chirp-media--variant-bitrate (variant)
