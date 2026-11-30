@@ -4,6 +4,17 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Open your lists from the timeline menu with `x M`.
+- Update individual entries as media, translations, and quoted posts arrive while reading.
+
+- Show the repost icon before `retweeted by` above the original post.
+
+- Fold long posts and quotes behind **Show more**. Use X’s preview when available and expand the full text and translation inline.
+
+- Refit inline media slices when the buffer text size changes, preserve zoom across redraws, and keep media with its post in background windows.
+
+- Show each video’s duration in the lower-left corner of its thumbnail, including while the preview loads.
+
 - Show Like notifications with an avatar-sized heart followed by the liking users' avatars. Use a text heart in terminals and actionable user handles when avatars are hidden or images are unavailable, and keep terminal media as descriptive text entries.
 
 - Show the selected profile's followers and followed accounts with their respective paginated X timelines.
@@ -25,6 +36,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Added
 
+- Show a blue verification badge beside account names by default, with a compact `✪` in text mode. Set `chirp-show-premium-badges` to nil to hide it.
 - Add the author or @mention at point to an owned X list with `a`, and edit a list’s name, description, or visibility with `e`.
 - Automatically translate visible posts and quotes into the configured target language when `chirp-auto-translate-except` specifies which languages to keep in the original.
 - Browse account activity with `M-x chirp-notifications` (`i`), with distinct faces per event type, timestamps, and `N` pagination, plus optional desktop notifications (`chirp-notifications-mode`).
@@ -36,7 +48,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Weighted character count, header-line shortcut hints, shaded reply/quote context cards, on-demand attachment previews, discard confirmation on non-empty drafts, native macOS AppKit clipboard paste, and asynchronous `@handle` completion while composing.
 - Inline tweet translation (`T` or `x T`).
 - Load older entries automatically when scrolling near the bottom of timelines, bookmarks, searches, lists, profiles, threads, notifications, and follower lists. Customize `chirp-auto-load-distance` or use `N` for manual paging.
-- Open X, Twitter, and supported shared links with `M-x chirp-open-url` or an optional URL handler in Emacs or Telega, even before opening Chirp.
+- Open X, Twitter, and supported shared links with `M-x chirp-open-url` or an optional URL handler in Emacs or Telega, even before opening Chirp. Links from other buffers open in a separate window and keep the source visible.
 - Open a reply at point in its thread, with earlier posts above it and subsequent replies below. The reply chain uses timeline spacing and parent links throughout. A control after the visible posts reveals any filtered replies.
 - Gapless row-sliced thumbnails for photos, video/GIF covers, and external link previews, including previews inside quoted posts.
 - Toggle the author’s X block with `k` or `x k`, including inside a quoted post.

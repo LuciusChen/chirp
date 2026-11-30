@@ -44,8 +44,8 @@ cancelled, the attachment is removed, or the send completes."
 (defvar-local chirp-compose-target-url nil
   "Target URL shown in the current Chirp compose buffer.")
 
-(defvar-local chirp-compose--target-name nil
-  "Author display name of the reply or quote target.")
+(defvar-local chirp-compose--target-author-label nil
+  "Formatted author name of the reply or quote target.")
 
 (defvar-local chirp-compose--target-preview nil
   "Short excerpt of the reply or quote target.")
@@ -589,12 +589,11 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   "Return a styled read-only card for the reply or quote target, or nil."
   (when (memq chirp-compose-kind '(reply quote))
     (let* ((bar (propertize "│ " 'face 'chirp-quoted-tweet-block-face))
-           (name (chirp-first-nonblank chirp-compose--target-name))
+           (name chirp-compose--target-author-label)
            (handle (chirp-first-nonblank chirp-compose-target-handle))
            (heading
             (concat
-             (when name
-               (propertize name 'face 'chirp-author-face))
+             name
              (when (and name handle) " ")
              (if handle
                  (propertize (concat "@" handle) 'face 'chirp-handle-face)
@@ -1059,7 +1058,10 @@ When TWEET is non-nil, use it as the reply or quote target."
       (setq-local chirp-compose-target-id (plist-get tweet :id))
       (setq-local chirp-compose-target-handle (plist-get tweet :author-handle))
       (setq-local chirp-compose-target-url (plist-get tweet :url))
-      (setq-local chirp-compose--target-name (plist-get tweet :author-name))
+      (setq-local chirp-compose--target-author-label
+                  (when-let* ((name (chirp-first-nonblank (plist-get tweet :author-name))))
+                    (chirp-render-account-label name 'chirp-author-face
+                                                (plist-get tweet :author-blue-verified-p))))
       (setq-local chirp-compose--target-preview
                   (when-let* ((body (plist-get tweet :text)))
                     (chirp-compose--format-target-preview body)))
@@ -1193,12 +1195,13 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
                    (chirp-set-tweet-state-override tweet-id :translation-auto-source source session)
                    (chirp-set-tweet-state-override tweet-id :translation translation session)
                    (chirp-set-tweet-state-override tweet-id :translation-language destination session)
-                   (chirp-update-tweet-by-id
-                    buffer tweet-id
-                    (lambda (tweet)
-                      (plist-put tweet :translation translation)
-                      (plist-put tweet :translation-language destination)
-                      (plist-put tweet :translation-auto-source source)) t)
+                   (when (chirp-update-tweet-by-id
+                          buffer tweet-id
+                          (lambda (tweet)
+                            (plist-put tweet :translation translation)
+                            (plist-put tweet :translation-language destination)
+                            (plist-put tweet :translation-auto-source source)))
+                     (chirp-request-rerender buffer nil tweet-id))
                    (unless source-tweet (message "Translated to %s." destination)))
                (unless source-tweet (chirp-actions--show-error "No translated text returned by X")))))))
      (if source-tweet #'ignore #'chirp-actions--show-error))))
@@ -1269,6 +1272,7 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
   [["Timeline"
     ("h" "Switch timeline" chirp-switch-timeline)
     ("s" "Add timeline" chirp-add-timeline)
+    ("M" "My lists" chirp-list)
     ("u" "Me" chirp-me)
     ("b" "Bookmarks" chirp-bookmarks)
     ("L" "Liked" chirp-likes)

@@ -758,10 +758,10 @@ Return a list of (compose source foreign)."
                                    ("destinationLanguage" . "zh"))
                                  nil)))
                      ((symbol-function 'chirp-request-rerender)
-                      (lambda (&optional _buffer _delay)
-                        (setq rerendered t))))
+                      (lambda (_buffer _delay id)
+                        (setq rerendered id))))
              (chirp-translate-at-point)
-             (should rerendered)
+             (should (equal rerendered "123"))
              (should (equal (plist-get (chirp-entry-at-point) :translation)
                             "你好"))
              (should (equal
@@ -958,7 +958,6 @@ Return a list of (compose source foreign)."
              requests)
         (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () 'account))
                   ((symbol-function 'window-end) (lambda (&rest _) (point-max)))
-                  ((symbol-function 'chirp-request-rerender) #'ignore)
                   ((symbol-function 'chirp-backend-translate)
                    (lambda (id _target ok &optional _fail)
                      (push id requests)
@@ -972,7 +971,8 @@ Return a list of (compose source foreign)."
           (setq chirp-view-session 'account)
           (chirp-timeline--render (current-buffer) "For You" #'ignore posts :kind 'home)
           (chirp-actions--translate-visible (current-buffer))
-          (funcall chirp--rerender-function)
+          (cancel-timer chirp--rerender-timer)
+          (chirp--run-pending-redraw (current-buffer))
           (chirp-actions--translate-visible (current-buffer))
           (should (equal (nreverse requests) '("1" "2" "4")))
           (should (= (how-many "^Translation" (point-min) (point-max)) 1))
@@ -986,6 +986,7 @@ Return a list of (compose source foreign)."
                      ("b" . chirp-bookmarks)
                      ("L" . chirp-likes)
                      ("s" . chirp-add-timeline)
+                     ("M" . chirp-list)
                      ("a" . chirp-add-to-list-at-point)
                      ("e" . chirp-edit-list)
                      ("+" . chirp-toggle-follow-user-at-point)
@@ -1099,13 +1100,15 @@ Return a list of (compose source foreign)."
 
 (ert-deftest chirp-compose-quote-places-card-below-body ()
   "Quote buffers should leave one editable blank line above the quoted card."
-  (pcase-let* ((`(,compose ,source ,foreign)
+  (pcase-let* ((chirp-show-premium-badges t)
+               (`(,compose ,source ,foreign)
                 (chirp-test--open-compose-from-foreign-current-buffer
                  'quote
                  (list :kind 'tweet
                        :id "123"
                        :author-name "Alice"
                        :author-handle "alice"
+                       :author-blue-verified-p t
                        :text "First line\nSecond line"
                        :url "https://x.com/alice/status/123"
                        :media '((:type "photo") (:type "photo"))))))
@@ -1113,7 +1116,7 @@ Return a list of (compose source foreign)."
         (with-current-buffer compose
           (should (= (point) (point-min)))
           (should (= (marker-position chirp-compose-body-start-marker) (point-min)))
-          (should (string-prefix-p "\n\n│ Alice @alice · 2 photos\n" (buffer-string)))
+          (should (string-prefix-p "\n\n│ Alice ✪ @alice · 2 photos\n" (buffer-string)))
           (should (string-match-p "C-c C-c" (chirp-compose--header-line)))
           (should (string-match-p "│ First line\n│ Second line" (buffer-string)))
           (should-not (string-match-p "https://x.com/alice/status/123" (buffer-string)))

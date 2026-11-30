@@ -280,13 +280,18 @@ Use this predicate with `browse-url-handlers' and `chirp-open-url'."
            ('("highlights") (list #'chirp-profile-open handle nil 'highlights))))))))
 
 ;;;###autoload
-(defun chirp-open-url (url &optional _new-window)
+(defun chirp-open-url (url &optional new-window)
   "Open the supported X or Twitter URL in Chirp.
-NEW-WINDOW is accepted for compatibility with `browse-url'."
+Links from other buffers open in another window.  NEW-WINDOW requests
+another window from within a Chirp view as well."
   (interactive (browse-url-interactive-arg "X URL: "))
-  (if-let* ((target (chirp-url-target url)))
-      (apply #'chirp--open target)
-    (user-error "Unsupported X URL: %s" url)))
+  (let ((target (or (chirp-url-target url) (user-error "Unsupported X URL: %s" url)))
+        (origin (when (or new-window (not (derived-mode-p 'chirp-view-mode)))
+                  (cons (selected-window) (window-buffer)))))
+    (chirp--open
+     (lambda ()
+       (let ((chirp--url-origin origin))
+         (apply (car target) (cdr target)))))))
 
 (put 'chirp-open-url 'browse-url-browser-kind 'internal)
 

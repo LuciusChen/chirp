@@ -44,7 +44,7 @@ To open `x.com`, `twitter.com`, `fixupx.com`, and `fxtwitter.com` links from Tel
   (add-to-list 'browse-url-handlers '(chirp-url-target . chirp-open-url)))
 ```
 
-Press `q` to leave the Chirp view or `o` to open the item in your browser. Other URLs use your usual browser.
+Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp reports the buffer name so you can open it with `C-x b`. Press `q` to dismiss the view or `o` to open the item in your browser. Other URLs use your usual browser.
 
 ## Keybindings
 
@@ -57,6 +57,7 @@ Press `q` to leave the Chirp view or `o` to open the item in your browser. Other
 | `RET` or `t` | Open the item at point. In a thread, activate a “replying to … above” line to jump to the parent post. |
 | `TAB` | Choose a timeline, toggle Top/Latest search results, or cycle profile or notification tabs. |
 | `x h` / `x s` | Switch timelines / add a pinned timeline. |
+| `x M` | Browse a list you own or follow. |
 | `/` / `i` | Search X with minibuffer history / open notifications. |
 | `q` | Leave the view. Timeline menu buffers keep their position and loaded pages for the current account. |
 | `c` / `r` / `Q` | Compose a post, reply, or quote. |
@@ -74,7 +75,9 @@ Press `q` to leave the Chirp view or `o` to open the item in your browser. Other
 
 Open timelines keep their position and loaded pages. Press `g` for fresh posts. Paging starts within `chirp-auto-load-distance` characters of the end (`160` by default). Use `0` to wait for the bottom or `nil` for manual paging with `N`.
 
-Clicking ordinary post text places point. Handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable.
+Long posts open as previews. Click **Show more** or press `RET` on it to read the full text and its translation inline. Quoted posts expand independently.
+
+Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point. Handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable.
 
 ### Composing
 
@@ -132,13 +135,14 @@ To suggest a new built-in rule, see the [default patterns](lisp/chirp-spam-rules
 
 ## Appearance and media
 
-Graphical Emacs shows avatars, inline media, X articles, and website cards. Media thumbnails share a single row. Press `RET` on `+N` to open the first item that didn’t fit. In `emacs -nw`, media entries show text and any available alt text. The same opening and download keys work there.
+Graphical Emacs shows avatars, inline media, X articles, and website cards. Media thumbnails share a single row and adjust their slices when you change the buffer’s text size. Each video shows its duration in the lower-left corner when X supplies it. Press `RET` on `+N` to open the first item that didn’t fit. In `emacs -nw`, media entries show text and any available alt text. The same opening and download keys work there.
 
 Press `RET` on a photo to open it in `image-mode`, on a video to play it with `mpv` or in your browser, or on an X article card to read it. In the media viewer, `n` / `p` switches items, `c` or `w` copies the photo, `v` plays a video, `D` downloads, `o` opens the browser, and `q` closes the viewer.
 
 | Option | Default | Controls |
 | --- | --- | --- |
 | `chirp-highlight-current-entry` | `t` | Highlight the current entry’s header. |
+| `chirp-show-premium-badges` | `t` | Show a blue verification badge beside the account name (`✪` in text mode). |
 | `chirp-show-avatars` / `chirp-show-tweet-media` | `t` / `t` | Show avatars and media thumbnails independently. |
 | `chirp-media-strip-max-width` | `540` | Maximum width of a thumbnail row in pixels. |
 | `chirp-link-card-max-per-tweet` | `1` | Set to `0` to show only inline links for websites. |

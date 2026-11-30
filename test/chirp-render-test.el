@@ -367,8 +367,7 @@
 (ert-deftest chirp-open-at-point-expands-the-article-card ()
   "RET on the card expands its body while RET on the post opens the thread."
   (let ((tweet (chirp-test--sample-article-tweet))
-        opened-thread
-        (rerender-count 0))
+        opened-thread)
     (with-temp-buffer
       (chirp-view-mode)
       (cl-letf (((symbol-function 'chirp-media-avatar-image)
@@ -381,21 +380,11 @@
                          (list (plist-get tweet-or-url :id) focus-id)))))
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet tweet))
-        (setq-local
-         chirp--rerender-function
-         (let ((buffer (current-buffer)))
-           (lambda ()
-             (cl-incf rerender-count)
-             (chirp-render-into-buffer
-              buffer "Test" nil
-              (lambda ()
-                (chirp-render-insert-tweet tweet))))))
         (goto-char (point-min))
         (search-forward "Read this")
         (goto-char (match-beginning 0))
         (chirp-open-at-point)
         (should (equal opened-thread '("123" "123")))
-        (should (zerop rerender-count))
         (setq opened-thread nil)
         (goto-char (point-min))
         (should (search-forward "Longform title" nil t))
@@ -403,7 +392,6 @@
         (should (equal (get-text-property (point) 'chirp-expand-tweet-id)
                        "123"))
         (chirp-open-at-point)
-        (should (= rerender-count 1))
         (should-not opened-thread)
         (should (gethash "123" chirp--expanded-tweet-ids))
         (should (string-match-p "Second paragraph" (buffer-string)))
@@ -472,10 +460,43 @@
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet tweet)))
       (goto-char (point-min))
-      (should (search-forward "retweeted by @dotey" nil t))
-      (should (chirp-test--face-member-p
-               'chirp-social-context-face
-               (get-text-property (match-beginning 0) 'face))))))
+      (should (looking-at (regexp-quote
+                           (concat (if (fboundp 'nerd-icons-faicon)
+                                       (nerd-icons-faicon "nf-fa-retweet") "⇄")
+                                   " retweeted by @dotey"))))
+      (search-forward "retweeted by ")
+      (should (eq (get-text-property (1- (point)) 'face) 'chirp-social-context-face))
+      (should (equal (get-text-property (point) 'chirp-mention) "@dotey")))))
+
+(ert-deftest chirp-render-premium-badges-follow-the-author-and-display-option ()
+  "The same account should keep its blue checkmark across posts, quotes and profiles."
+  (let* ((user '(("core" . (("name" . "Alice") ("screen_name" . "alice")))
+                 ("is_blue_verified" . t)))
+         (post (chirp-normalize-tweet
+                `(("rest_id" . "1") ("legacy" . (("full_text" . "Hello")))
+                  ("core" . (("user_results" . (("result" . ,user))))))))
+         (quote-post (list :kind 'tweet :id "2" :author-name "Bob" :author-handle "bob"
+                           :text "See below" :quoted-tweet post))
+         (chirp-show-avatars nil))
+    (dolist (chirp-show-premium-badges '(t nil))
+      (with-temp-buffer
+        (chirp-render-insert-user-summary (chirp-normalize-user user))
+        (chirp-render-insert-tweet post)
+        (chirp-render-insert-tweet quote-post)
+        (goto-char (point-min))
+        (should (= (how-many "Alice ✪ @alice") (if chirp-show-premium-badges 2 0)))
+        (should (= (how-many "Quoted @alice (Alice) ✪") (if chirp-show-premium-badges 1 0)))
+        (should (search-forward "Bob @bob" nil t))))))
+
+(ert-deftest chirp-user-premium-badge-requires-a-blue-checkmark ()
+  "Old verification, organization checkmarks and explicit false values should stay unbadged."
+  (dolist (fields '((("legacy" . (("verified" . t))))
+                    (("is_blue_verified" . chirp-json-false))
+                    (("is_blue_verified" . t) ("verification" . (("verified_type" . "Business"))))
+                    (("is_blue_verified" . t) ("legacy" . (("verified_type" . "Government"))))))
+    (should-not (plist-get (chirp-normalize-user (cons '("screen_name" . "alice")
+                                                       (cons '("name" . "Alice") fields)))
+                           :blue-verified-p))))
 
 (ert-deftest chirp-render-insert-tweet-can-hide-avatar-and-keep-author-text ()
   "Hiding avatars should leave the display name and handle visible."
@@ -1319,11 +1340,11 @@
                  (lambda (id ok &optional _err)
                    (funcall ok (list :id id :media (list photo)) nil)))
                 ((symbol-function 'chirp-request-rerender)
-                 (lambda (target &optional _delay) (setq rerendered target)))
+                 (lambda (target _delay id) (setq rerendered (list target id))))
                 ((symbol-function 'chirp-media-prefetch-tweet)
                  (lambda (quoted _buffer) (setq prefetched (plist-get quoted :media)))))
         (chirp-enrich-quoted-tweets (list tweet) (current-buffer))
-        (should (eq rerendered (current-buffer)))
+        (should (equal rerendered (list (current-buffer) "456")))
         (should (equal prefetched (list photo)))
         (should (plist-get (plist-get tweet :quoted-tweet) :chirp-enriched-p))
         (should (equal (plist-get (chirp-normalize-quoted-tweet preview) :media) (list photo)))
@@ -1492,6 +1513,66 @@
       (should (= (length (get-text-property (point) 'chirp-media-list)) 5))
       (should (equal (plist-get (get-text-property (point) 'chirp-media-item) :url)
                      "img-2.jpg")))))
+
+(ert-deftest chirp-render-background-media-stays-with-its-author ()
+  "Measuring a thumbnail in another window must preserve the insertion point."
+  (save-window-excursion
+    (let ((other (split-window-right))
+          (chirp-show-avatars nil)
+          (chirp-show-tweet-media t))
+      (with-temp-buffer
+        (set-window-buffer other (current-buffer))
+        (chirp-view-mode)
+        (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+                  ((symbol-function 'chirp-media-thumbnail-image) #'ignore))
+          (let ((inhibit-read-only t))
+            (chirp-render-insert-tweet-list
+             '((:id "1" :author-name "First" :text "First body" :media ((:type "photo")))
+               (:id "2" :author-name "Second" :text "Second body" :media ((:type "photo"))))))
+          (goto-char (point-min))
+          (dolist (label '("First body" "[image]" "Second body" "[image]"))
+            (should (search-forward label nil t))))))))
+
+(ert-deftest chirp-render-hidden-view-uses-its-own-row-height ()
+  "A link opened from a zoomed source uses the target view's font."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (text-scale-set 2)
+      (with-temp-buffer
+        (chirp-view-mode)
+        (cl-letf (((symbol-function 'display-graphic-p) #'ignore)
+                  ((symbol-function 'display-multi-font-p) #'ignore)
+                  ((symbol-function 'frame-char-height)
+                   (lambda (&optional _frame) (if text-scale-mode 32 16))))
+          (should (= (car (chirp-render--thumbnail-row-metrics)) 16)))))))
+
+(ert-deftest chirp-render-media-reslices-on-buffer-zoom ()
+  "Zoom changes slice heights at a fixed window width and survives a redraw."
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((chirp-show-avatars nil) (chirp-show-tweet-media t)
+            (chirp-view-mode-hook (list (lambda () (text-scale-set 2))))
+            (tweet '(:id "1" :text "Reading here" :media ((:type "photo") (:type "video")))))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+                  ((symbol-function 'window-body-width) (lambda (&rest _) 600))
+                  ((symbol-function 'frame-char-height) (lambda (&rest _) 16))
+                  ((symbol-function 'chirp-render--thumbnail-row-metrics)
+                   (lambda (&rest _) (cons (+ 16 (* 4 text-scale-mode-amount)) 75)))
+                  ((symbol-function 'chirp-media-thumbnail-image) (lambda (_) '(image :type png)))
+                  ((symbol-function 'image-size) (lambda (&rest _) '(48 . 80))))
+          (cl-flet ((draw () (chirp-render-insert-tweet tweet)))
+            (chirp-render-into-buffer (current-buffer) "Following" #'ignore #'draw)
+            (should (= text-scale-mode-amount 2))
+            (dolist (level '(1 -1 0))
+              (text-scale-set level)
+              (let* ((height (+ 16 (* 4 level)))
+                     (slices (chirp-test--slice-displays)))
+                (should (= (length slices) (* 2 (ceiling 80 height))))
+                (dolist (slice slices) (should (= (nth 4 (cadr slice)) height))))
+              (chirp-render-into-buffer (current-buffer) "Following" #'ignore #'draw)
+              (should (= text-scale-mode-amount level)))))))))
 
 (ert-deftest chirp-render-gallery-refits-on-window-changes ()
   "Refit overflowing slices in the resize hook, preserving nearby posts."

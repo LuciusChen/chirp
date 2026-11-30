@@ -6,6 +6,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'dom)
 (require 'cl-lib)
 (require 'chirp-core)
 (require 'chirp-media)
@@ -263,52 +264,53 @@ rerender and creates a CPU loop."
   (should (equal (chirp-media--thumbnail-dimensions 3000 300 128)
                  '(320 . 128))))
 
-(ert-deftest chirp-media-thumbnail-image-uses-photo-thumbnail-wrapper ()
-  "Photo thumbnails should prefer the uniform-height SVG wrapper renderer."
-  (let ((chirp-media-render-from-cache-only t)
-        rendered-file)
-    (cl-letf (((symbol-function 'chirp-media-cached-file)
-               (lambda (&rest _args)
-                 "/tmp/chirp-photo-thumb.jpg"))
-              ((symbol-function 'chirp-media--photo-thumbnail-image)
-               (lambda (file height)
-                 (setq rendered-file (list file height))
-                 'photo-image)))
-      (should (eq (chirp-media-thumbnail-image
-                   '(:type "photo"
-                     :url "https://example.com/photo.jpg"))
-                  'photo-image))
-      (should (equal rendered-file
-                     '("/tmp/chirp-photo-thumb.jpg" 128))))))
+(defun chirp-test--thumbnail-dom (image)
+  "Return the SVG tree of the thumbnail IMAGE."
+  (with-temp-buffer
+    (insert (image-property image :data))
+    (libxml-parse-xml-region (point-min) (point-max))))
 
-(ert-deftest chirp-media-thumbnail-image-badges-video-like-media ()
-  "Video-like thumbnails should use the play-badge renderer."
-  (let ((chirp-media-render-from-cache-only t)
-        rendered-file)
-    (cl-letf (((symbol-function 'chirp-media-cached-file)
-               (lambda (&rest _args)
-                 "/tmp/chirp-video-thumb.jpg"))
-              ((symbol-function 'chirp-media--video-badged-thumbnail-image)
-               (lambda (file size)
-                 (setq rendered-file (list file size))
-                 'badge-image)))
-      (should (eq (chirp-media-thumbnail-image
-                   '(:type "video"
-                     :preview-url "https://example.com/preview.jpg"))
-                  'badge-image))
-      (should (equal rendered-file
-                     '("/tmp/chirp-video-thumb.jpg" 128))))))
+(ert-deftest chirp-media-thumbnails-reserve-duration-for-each-video ()
+  "Each video keeps its own lower-left label before and after the cover loads."
+  (let ((cover (make-temp-file "chirp-cover-" nil ".svg"
+                               "<svg xmlns='http://www.w3.org/2000/svg' width='72' height='128'/>"))
+        (chirp-media-render-from-cache-only t)
+        (photo '(:type "photo" :url "photo.jpg")))
+    (unwind-protect
+        (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+                  ((symbol-function 'image-size) (lambda (&rest _) '(72 . 128)))
+                  ((symbol-function 'chirp-media-cached-file) (lambda (&rest _) cover)))
+          (dolist (case '((21501 "0:21") (23846 "0:23") (3723000 "1:02:03") (nil nil)))
+            (let ((item (chirp-normalize-media-item
+                         `((type . "video") (media_url_https . "cover.jpg")
+                           (video_info . ((duration_millis . ,(car case))))))))
+              (dolist (render '(chirp-media-thumbnail-image chirp-media-thumbnail-placeholder-image))
+                (let* ((svg (chirp-test--thumbnail-dom (funcall render item)))
+                       (label (car (dom-by-tag svg 'text))))
+                  (should (dom-by-tag svg 'polygon))
+                  (should (eq (not (null (dom-by-tag svg 'image)))
+                              (eq render 'chirp-media-thumbnail-image)))
+                  (should (equal (and label (string-trim (car (dom-children label)))) (cadr case)))
+                  (when label
+                    (should (< (string-to-number (dom-attr label 'x))
+                               (/ (string-to-number (dom-attr svg 'width)) 2)))
+                    (should (> (string-to-number (dom-attr label 'y))
+                               (/ (string-to-number (dom-attr svg 'height)) 2))))))))
+          (let ((svg (chirp-test--thumbnail-dom (chirp-media-thumbnail-image photo))))
+            (should (dom-by-tag svg 'image))
+            (should-not (dom-by-tag svg 'polygon)))
+          (let ((svg (chirp-test--thumbnail-dom (chirp-media-thumbnail-image photo '(250 . 100)))))
+            (should (equal (dom-attr svg 'width) "250"))
+            (should (equal (dom-attr svg 'height) "100"))
+            (should (equal (string-trim (car (dom-children (car (dom-by-tag svg 'text))))) "X Article")))
+          (should-not (chirp-media-thumbnail-placeholder-image photo))
+          (let* ((gif (chirp-media-thumbnail-placeholder-image '(:type "animated_gif")))
+                 (label (car (dom-by-tag (chirp-test--thumbnail-dom gif) 'text))))
+            (should (equal (string-trim (car (dom-children label))) "GIF"))))
+      (delete-file cover))))
 
-(ert-deftest chirp-media-thumbnail-placeholder-image-exists-for-video-like-media ()
-  "Video-like media should reserve thumbnail space before the real preview arrives."
-  (cl-letf (((symbol-function 'display-images-p)
-             (lambda () t)))
-    (should (chirp-media-thumbnail-placeholder-image
-             '(:type "video" :url "https://example.com/video.mp4")))
-    (should (chirp-media-thumbnail-placeholder-image
-             '(:type "animated_gif" :url "https://example.com/anim.mp4")))
-    (should-not (chirp-media-thumbnail-placeholder-image
-                 '(:type "photo" :url "https://example.com/photo.jpg")))
+(ert-deftest chirp-media-overflow-badge-requires-hidden-items ()
+  (cl-letf (((symbol-function 'display-images-p) (lambda () t)))
     (should (chirp-media-overflow-badge-image 2 48 128))
     (should-not (chirp-media-overflow-badge-image 0 48 128))))
 

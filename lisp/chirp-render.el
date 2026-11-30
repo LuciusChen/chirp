@@ -12,6 +12,7 @@
 (require 'cl-lib)
 (require 'subr-x)
 (require 'svg)
+(require 'seq)
 (require 'text-property-search)
 (require 'url-parse)
 (require 'chirp-core)
@@ -21,6 +22,13 @@
 (defface chirp-author-face
   '((t :inherit (bold font-lock-keyword-face)))
   "Face used for author names."
+  :group 'chirp)
+
+(defface chirp-premium-badge-face
+  '((((class color) (background light)) :foreground "#0969da")
+    (((class color) (background dark)) :foreground "#1d9bf0")
+    (t :inherit bold))
+  "Face used for X Premium blue checkmarks."
   :group 'chirp)
 
 (defface chirp-handle-face
@@ -321,6 +329,12 @@ Preserve the more specific indentation of nested cards."
             (add-text-properties start next props))
           (setq start next))))))
 
+(defun chirp-render--retweet-icon (face fallback)
+  "Return the repost icon in FACE, using FALLBACK when Nerd Icons is absent."
+  (if (fboundp 'nerd-icons-faicon)
+      (nerd-icons-faicon "nf-fa-retweet" :face face)
+    (propertize fallback 'face face)))
+
 (defun chirp-render--metric-string (label value &optional active)
   "Return a metric string for LABEL and VALUE.
 
@@ -333,9 +347,7 @@ When ACTIVE is non-nil, emphasize the metric."
                  (nerd-icons-faicon "nf-fa-reply" :face face)
                "Replies"))
             ('retweet
-             (if (fboundp 'nerd-icons-faicon)
-                 (nerd-icons-faicon "nf-fa-retweet" :face face)
-               (if active "RTed" "RT")))
+             (chirp-render--retweet-icon face (if active "RTed" "RT")))
             ('like
              (if (fboundp 'nerd-icons-faicon)
                  (nerd-icons-faicon "nf-fa-heart" :face face)
@@ -428,8 +440,8 @@ When ACTIVE is non-nil, emphasize the metric."
   "Insert TEXT using FACE and end the line."
   (insert (propertize text 'face face) "\n"))
 
-(defun chirp-render--insert-translation (tweet)
-  "Insert the cached translation for TWEET if it adds readable text."
+(defun chirp-render--translation-text (tweet)
+  "Return the cached translation for TWEET if it adds readable text."
   (let ((source (plist-get tweet :translation-auto-source))
         (language (plist-get tweet :translation-language)))
     (when-let* ((translation (chirp-first-nonblank (plist-get tweet :translation)))
@@ -438,12 +450,10 @@ When ACTIVE is non-nil, emphasize the metric."
                 ((or (null source)
                      (and (chirp-language-matches-p language chirp-translation-language)
                           (chirp-auto-translate-language-p source chirp-translation-language)))))
-      (chirp-render--insert-face-text
-       (if language (format "Translation · %s" language) "Translation") 'chirp-meta-face)
-      (chirp-render--insert-face-text translation 'chirp-translation-face))))
+      translation)))
 
-(defun chirp-render--insert-tweet-body (tweet &optional preview)
-  "Insert TWEET text, shortening it for PREVIEW."
+(defun chirp-render--tweet-body-text (tweet)
+  "Return TWEET text with any trailing card link omitted."
   (let* ((text (or (plist-get tweet :text) ""))
          (end (length text))
          (trailing (and (> end 0) (get-text-property (1- end) 'chirp-link-url text)))
@@ -456,13 +466,35 @@ When ACTIVE is non-nil, emphasize the metric."
       (setq text (string-trim-right
                   (substring text 0 (previous-single-property-change
                                      end 'chirp-link-url text 0)))))
-    (when preview
-      (setq text (replace-regexp-in-string
-                  "[ \t\n\r]+" " " text t))
-      (when (> (length text) 140)
-        (setq text (concat (string-trim-right (substring text 0 137)) "..."))))
-    (unless (string-empty-p text)
-      (chirp-render--insert-filled-text text))))
+    text))
+
+(defun chirp-render--insert-tweet-body (tweet &optional quoted)
+  "Insert the text and translation of TWEET, using a shorter preview if QUOTED."
+  (let* ((id (plist-get tweet :id))
+         (limit (and id (not (chirp--tweet-expanded-p tweet)) (if quoted 140 280)))
+         (text (chirp-render--tweet-body-text tweet))
+         (translation (chirp-render--translation-text tweet))
+         folded)
+    (cl-flet ((preview (value max-length)
+                (if (and max-length (> (length value) max-length))
+                    (progn
+                      (setq folded t)
+                      (concat (string-trim-right (substring value 0 max-length)) "…"))
+                  value)))
+      (unless (string-empty-p text)
+        (setq text (preview text (and limit (min limit (or (plist-get tweet :preview-length) limit)))))
+        (chirp-render--insert-filled-text
+         (if (and quoted limit) (replace-regexp-in-string "[ \t\n\r]+" " " text t) text)))
+      (when translation
+        (chirp-render--insert-face-text
+         (if-let* ((lang (plist-get tweet :translation-language)))
+             (format "Translation · %s" lang) "Translation")
+         'chirp-meta-face)
+        (chirp-render--insert-face-text (preview translation limit) 'chirp-translation-face)))
+    (when folded
+      (insert (propertize "Show more" 'face 'chirp-link-face 'pointer 'hand
+                          'mouse-face 'highlight 'chirp-expand-tweet-id id)
+              "\n"))))
 
 (defun chirp-render--article-card-text (text columns &optional excerpt)
   "Wrap TEXT to COLUMNS and limit an EXCERPT to three lines."
@@ -486,6 +518,9 @@ When ACTIVE is non-nil, emphasize the metric."
 
 (defvar-local chirp-render--layout-width nil
   "Narrowest window body width used to lay out cards and media strips.")
+
+(defvar-local chirp-render--layout-scale 0
+  "Text scale used for the current media slices.")
 
 (defun chirp-render--insert-article-card (tweet prefix &optional quoted)
   "Insert TWEET's article card with PREFIX.
@@ -635,6 +670,31 @@ COVER-WIDTH sizes an article cover to the window at its 5:2 aspect ratio."
       (chirp-render--insert-face-text domain 'chirp-meta-face))
     (chirp-render--mark-url-region start (point) url)))
 
+(defun chirp-render--verified-badge ()
+  "Return a blue verification badge sized to the surrounding text."
+  (let ((badge (propertize "✪" 'face 'chirp-premium-badge-face)))
+    (when (and (display-images-p) (image-type-available-p 'svg))
+      (let* ((size (max 1 (round (* 0.8 (default-font-height)))))
+             (svg (svg-create size size :viewBox "0 0 24 24")))
+        (svg-node svg 'path
+                  :d (concat "M12 3 Q15 0 17 4 Q21 3 21 8 Q25 10 22 13 "
+                             "Q24 17 19.5 18.5 Q19.5 23 15 21.5 Q12 25 9 21.5 "
+                             "Q4.5 23 4.5 18.5 Q0 17 2 13 Q-1 10 3 8 "
+                             "Q3 3 7 4 Q9 0 12 3Z")
+                  :fill (face-foreground 'chirp-premium-badge-face nil t))
+        (svg-node svg 'path :d "M7.5 12l3 3 6-6" :fill "none" :stroke "white"
+                  :stroke-width 2.2 :stroke-linecap "round" :stroke-linejoin "round")
+        (put-text-property 0 1 'display (svg-image svg :scale 1.0 :ascent 'center) badge)))
+    badge))
+
+(defun chirp-render-account-label (label face blue-verified-p)
+  "Style LABEL with FACE and show a Premium checkmark when BLUE-VERIFIED-P.
+`chirp-show-premium-badges' controls whether the checkmark is visible."
+  (let ((name (propertize label 'face face)))
+    (if (and chirp-show-premium-badges blue-verified-p)
+        (concat name " " (chirp-render--verified-badge))
+      name)))
+
 (defun chirp-render--insert-quoted-tweet (tweet prefix)
   "Insert the quoted post inside TWEET, nesting it below PREFIX."
   (when-let* ((quoted (plist-get tweet :quoted-tweet)) ((not (chirp-post-deleted-p quoted))))
@@ -651,13 +711,13 @@ COVER-WIDTH sizes an article cover to the window at its 5:2 aspect ratio."
                     (format "Quoted %s" name))
                    (t
                     "Quoted tweet"))))
-      (insert (propertize label 'pointer 'hand 'mouse-face 'highlight
-                          'help-echo "Open quoted post"
-                          'face '(chirp-quoted-tweet-face
-                                  chirp-quoted-tweet-block-face)))
+      (insert (propertize
+               (chirp-render-account-label
+                label '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face)
+                (plist-get quoted :author-blue-verified-p))
+               'pointer 'hand 'mouse-face 'highlight 'help-echo "Open quoted post"))
       (insert "\n")
       (chirp-render--insert-tweet-body quoted t)
-      (chirp-render--insert-translation quoted)
       (chirp-render--insert-article-card quoted quoted-prefix t)
       (chirp-render-insert-media-strip (plist-get quoted :media) quoted-prefix)
       (when-let* ((card (chirp-media-tweet-link-card quoted)))
@@ -733,13 +793,14 @@ Use an avatar-sized heart on graphical displays and a text heart in terminals."
     (insert (propertize "♥ " 'face 'chirp-liked-metric-face))
     (concat prefix (make-string (string-width "♥ ") ?\s))))
 
-(defun chirp-render-insert-author (name handle avatar-url)
-  "Insert an author header with NAME, HANDLE and AVATAR-URL."
+(defun chirp-render-insert-author (name handle avatar-url &optional blue-verified-p)
+  "Insert an author header with NAME, HANDLE, AVATAR-URL and BLUE-VERIFIED-P."
   (let ((start (point)))
     (when-let* ((size (chirp-render--author-avatar-size)))
       (chirp-render--insert-avatar avatar-url size)
       (insert " "))
-    (insert (propertize (or name handle "Unknown") 'face 'chirp-author-face))
+    (insert (chirp-render-account-label (or name handle "Unknown") 'chirp-author-face
+                                        blue-verified-p))
     (when handle
       (insert " " (propertize (concat "@" handle) 'face 'chirp-handle-face)))
     (chirp-render--mark-author-region start (point) handle)))
@@ -784,15 +845,13 @@ Use an avatar-sized heart on graphical displays and a text heart in terminals."
 
 The result is (HEIGHT . ASCENT).  HEIGHT is in pixels and ASCENT is an image
 ascent percentage, or nil when final-layout measurement is unavailable."
-  (let* ((window (or (get-buffer-window (current-buffer) t) (selected-window)))
-         (frame (window-frame window))
-         (minimum-height
-          (max 1 (ceiling
-                  (or (window-font-height window 'default)
-                      (frame-char-height frame)))))
-         (text (or prefix "")))
+  (let* ((window (get-buffer-window (current-buffer) t))
+         ;; Measuring a displayed buffer's font can move its insertion point.
+         (height (if window (save-excursion (window-font-height window))
+                   (default-font-height)))
+         (minimum-height (max 1 (ceiling height))))
     (or (chirp-render--rendered-thumbnail-row-metrics
-         text minimum-height window)
+         (or prefix "") minimum-height (or window (selected-window)))
         (cons minimum-height nil))))
 
 (defun chirp-render--thumbnail-cell (image row-metrics)
@@ -894,42 +953,65 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
         (setcdr chirp-render--fit-range (min (cdr chirp-render--fit-range) (+ inset high)))))))
 
 (defun chirp-render-fit-entry (draw &rest args)
-  "Insert a newline-terminated entry with DRAW and ARGS.
-Remember how to refit it if any of its contents depend on window width."
+  "Insert an entry with DRAW and ARGS, recording what can change its layout."
   (if chirp-render--fit-range
       (apply draw args)
-    (let ((start (point)) (chirp-render--fit-range (cons 0 most-positive-fixnum)))
+    (let ((start (point)) (chirp-render--fit-range (cons 0 most-positive-fixnum))
+          (chirp-media-missing-files nil))
       (apply draw args)
-      (pcase-let ((`(,low . ,high) chirp-render--fit-range))
-        (when (and (< start (point)) (or (> low 0) (< high most-positive-fixnum)))
-          (put-text-property start (point) 'chirp-render--fit (list low high draw args)))))))
+      (when (< start (point))
+        (let ((entry (get-text-property start 'chirp-entry-item))
+              (keys chirp-media-missing-files))
+          (when (eq (plist-get entry :kind) 'tweet)
+            (dolist (post (list entry (plist-get entry :quoted-tweet)))
+              (when-let* ((id (plist-get post :id))) (push id keys))))
+          (pcase-let ((`(,low . ,high) chirp-render--fit-range))
+            (when (or keys (> low 0) (< high most-positive-fixnum))
+              (put-text-property start (point) 'chirp-render--fit
+                                 (list low high draw args keys)))))))))
 
-(defun chirp-render--refit-window ()
-  "Refit entries before redisplay can wrap their slices at the new width."
-  (let* ((windows (get-buffer-window-list (current-buffer) nil 'visible))
-         (width (chirp-render--narrowest-window-width windows))
-         match changed)
-    (when (and width (not (equal width chirp-render--layout-width)))
-      (setq chirp-render--layout-width width)
-      (save-excursion
-        (goto-char (point-min))
-        (while (setq match (text-property-search-forward 'chirp-render--fit))
-          (pcase-let ((`(,low ,high . ,_) (prop-match-value match)))
-            (unless (<= low width high)
-              (push match changed)))))
-      (when changed
-        (let ((states (mapcar #'chirp-capture-window-state windows))
-              (inhibit-read-only t))
-          (save-excursion
-            (atomic-change-group
-              ;; Work backwards so each remaining range keeps its positions.
-              (dolist (region changed)
-                (pcase-let ((`(,_ ,_ ,draw ,args) (prop-match-value region)))
-                  (goto-char (prop-match-beginning region))
-                  (delete-region (point) (prop-match-end region))
-                  (apply #'chirp-render-fit-entry draw args)))))
+(defun chirp-render--refit-entries (predicate)
+  "Redraw entries whose recorded layout satisfies PREDICATE."
+  (let (match changed)
+    (save-excursion
+      (goto-char (point-min))
+      (while (setq match (text-property-search-forward 'chirp-render--fit))
+        (when (funcall predicate (prop-match-value match))
+          (push match changed))))
+    (when changed
+      (let* ((states (mapcar #'chirp-capture-window-state
+                             (get-buffer-window-list (current-buffer) nil t)))
+             (anchor (unless states (chirp-capture-point-anchor)))
+             (inhibit-read-only t))
+        (save-excursion
+          (atomic-change-group
+            ;; Work backwards so each remaining range keeps its positions.
+            (dolist (region changed)
+              (pcase-let ((`(,_ ,_ ,draw ,args . ,_) (prop-match-value region)))
+                (goto-char (prop-match-beginning region))
+                (delete-region (point) (prop-match-end region))
+                (apply #'chirp-render-fit-entry draw args)))))
+        (if anchor (chirp-restore-point-anchor anchor)
           (mapc #'chirp-restore-window-state states)
           (chirp--update-current-entry-overlay))))))
+
+(defun chirp-render-refresh-entries (changes)
+  "Redraw entries affected by CHANGES, a list of post IDs and media paths."
+  (chirp-render--refit-entries
+   (lambda (fit) (seq-some (lambda (key) (member key changes)) (nth 4 fit)))))
+
+(defun chirp-render--refit-window ()
+  "Refit entries when window width or buffer text scale changes."
+  (let* ((windows (get-buffer-window-list (current-buffer) nil 'visible))
+         (width (chirp-render--narrowest-window-width windows))
+         (scale (chirp-buffer-text-scale))
+         (reslice (not (equal scale chirp-render--layout-scale))))
+    (when (and width (or reslice (not (equal width chirp-render--layout-width))))
+      (setq chirp-render--layout-width width chirp-render--layout-scale scale)
+      (chirp-render--refit-entries
+       (pcase-lambda (`(,low ,high . ,_))
+         (if reslice (or (> low 0) (< high most-positive-fixnum))
+           (not (<= low width high))))))))
 
 (defun chirp-render--media-grid-max-width (prefix &optional natural-width terminal)
   "Measure space after PREFIX for graphical content.
@@ -947,7 +1029,9 @@ growing.  TERMINAL supplies the corresponding limit in character columns."
                      minimize (max 1 (- (window-body-width window t)
                                         (car (buffer-text-pixel-size nil window t))))))))
     (unless chirp-render--layout-width
-      (setq chirp-render--layout-width (chirp-render--narrowest-window-width windows))
+      (setq chirp-render--layout-width (chirp-render--narrowest-window-width windows)
+            chirp-render--layout-scale (chirp-buffer-text-scale))
+      (add-hook 'text-scale-mode-hook #'chirp-render--refit-window nil t)
       (add-hook 'window-configuration-change-hook #'chirp-render--refit-window nil t))
     (let ((space (or available chirp-render--layout-width))
           (limit (if available natural-width (and terminal (+ terminal (string-width (or prefix "")))))))
@@ -978,9 +1062,9 @@ With INLINE, omit the final newline.  Return non-nil if anything was inserted."
                do (let ((from (point)))
                     (if images
                         (chirp-render--insert-avatar (plist-get actor :avatar-url) size)
-                      (insert (propertize (if handle (concat "@" handle)
-                                            (or (plist-get actor :name) "Unknown"))
-                                          'face 'chirp-handle-face)))
+                      (insert (chirp-render-account-label
+                               (if handle (concat "@" handle) (or (plist-get actor :name) "Unknown"))
+                               'chirp-handle-face (plist-get actor :blue-verified-p))))
                     (chirp-render--mark-author-region from (point) handle)))
       (when (> (point) start)
         (unless inline (insert "\n"))
@@ -1125,11 +1209,13 @@ reply with its matched rule."
                           'face 'chirp-thread-related-context))
       (insert "\n"))
     (when retweeted-by
-      (insert (propertize "retweeted by " 'face 'chirp-social-context-face))
+      (insert (chirp-render--retweet-icon 'chirp-social-context-face "⇄")
+              (propertize " retweeted by " 'face 'chirp-social-context-face))
       (chirp-render--insert-mention-handle retweeted-by)
       (insert "\n"))
     (setq header-start (point))
-    (chirp-render-insert-author author handle (plist-get tweet :author-avatar-url))
+    (chirp-render-insert-author author handle (plist-get tweet :author-avatar-url)
+                                (plist-get tweet :author-blue-verified-p))
     (when created-at
       (insert "  ")
       (insert (chirp-render-timestamp created-at)))
@@ -1146,7 +1232,6 @@ reply with its matched rule."
         (when (stringp show-reply-context)
           (chirp-render--insert-face-text show-reply-context 'chirp-thread-reply-context-face))))
     (chirp-render--insert-tweet-body tweet)
-    (chirp-render--insert-translation tweet)
     (if (and (eq article-mode 'full) (plist-get tweet :article-text))
         (chirp-render--insert-article-body tweet prefix)
       (chirp-render--insert-article-card tweet prefix))
@@ -1225,11 +1310,15 @@ The first post in TAIL is the last previously displayed post."
           "\n\n"))
 
 (defun chirp-render-insert-user-summary (user)
-  "Insert USER summary."
+  "Insert USER summary and update its avatar when it arrives."
+  (chirp-render-fit-entry #'chirp-render--insert-user-summary user))
+
+(defun chirp-render--insert-user-summary (user)
+  "Draw the summary for USER."
   (let* ((start (point))
          (prefix (chirp-render--author-prefix (chirp-render--author-avatar-size))))
     (chirp-render-insert-author (plist-get user :name) (plist-get user :handle)
-                                (plist-get user :avatar-url))
+                                (plist-get user :avatar-url) (plist-get user :blue-verified-p))
     (insert "\n")
     (when-let* ((bio (plist-get user :bio)))
       (unless (string-empty-p bio)

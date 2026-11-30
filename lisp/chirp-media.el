@@ -315,15 +315,24 @@ When nil, Chirp falls back to a text placeholder for video-like media."
            (chirp-media--url-extension url fallback-ext))
    (chirp-media--cache-subdir kind)))
 
+(defvar chirp-media-missing-files :ignore
+  "Dynamically bind to nil while drawing to collect missing preview paths.")
+
+(defun chirp-media--cached-preview (path)
+  "Return nonempty PATH, recording a cache miss for the entry being drawn."
+  (if (chirp-media--nonempty-file-p path)
+      path
+    (unless (eq chirp-media-missing-files :ignore)
+      (push path chirp-media-missing-files))
+    nil))
+
 (defun chirp-media-cached-file (url kind &optional fallback-ext)
   "Return the cached local file for URL of KIND, or nil when absent.
 
 Use FALLBACK-EXT when URL has no recognizable extension."
   (when (and (stringp url)
              (not (string-empty-p url)))
-    (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
-      (when (chirp-media--nonempty-file-p path)
-        path))))
+    (chirp-media--cached-preview (chirp-media--cache-file url kind (or fallback-ext "bin")))))
 
 (defun chirp-media--download-file (url path)
   "Download URL to PATH if needed."
@@ -479,10 +488,10 @@ Use FALLBACK-EXT when URL has no recognizable extension."
 (defun chirp-media--prefetch-callback (buffer)
   "Return a callback that requests a rerender of BUFFER after media arrives."
   (when (buffer-live-p buffer)
-    (lambda (success _path)
-      (when (and success
-                 (buffer-live-p buffer))
-        (chirp-request-rerender buffer)))))
+    (lambda (success path)
+      (when (and success (buffer-live-p buffer))
+        (with-current-buffer buffer
+          (chirp-request-rerender buffer nil (and chirp-media-render-from-cache-only path)))))))
 
 (defun chirp-media-prefetch-avatar (url buffer)
   "Prefetch avatar URL for BUFFER."
@@ -563,10 +572,10 @@ When FALLBACK is non-nil, call it if remote extraction fails."
        preview-url
        "video-thumbnails"
        "jpg"
-       (lambda (success _path)
+       (lambda (success path)
          (if success
              (when-let* ((callback (chirp-media--prefetch-callback buffer)))
-               (funcall callback t nil))
+               (funcall callback t path))
            (or (chirp-media--prefetch-video-thumbnail-from-url media buffer download-fallback)
                (funcall download-fallback))))))
      ((chirp-media--prefetch-video-thumbnail-from-url media buffer download-fallback))
@@ -715,22 +724,6 @@ For an ARTICLE cover, badge the lower left corner when it fits."
                    :rx radius :ry radius :fill "none" :stroke stroke :stroke-width 1)
     svg))
 
-(defun chirp-media--photo-thumbnail-image (file target-height)
-  "Render FILE as a uniform-height SVG thumbnail of TARGET-HEIGHT pixels."
-  (when (and file
-             (display-images-p))
-    (condition-case nil
-        (let ((base-image (create-image file)))
-          (when base-image
-            (pcase-let* ((`(,width . ,height) (image-size base-image t))
-                         (`(,target-width . ,resolved-height)
-                          (chirp-media--thumbnail-dimensions
-                           width height target-height))
-                         (svg (chirp-media--rounded-thumbnail-svg
-                               file target-width resolved-height)))
-              (svg-image svg :scale 1.0 :ascent 'center))))
-      (error nil))))
-
 (defun chirp-media--draw-play-button (svg width height fill stroke)
   "Draw a play button on SVG of WIDTH by HEIGHT, using FILL and STROKE."
   (let* ((cx (/ width 2.0)) (cy (/ height 2.0))
@@ -741,33 +734,49 @@ For an ARTICLE cover, badge the lower left corner when it fits."
     (svg-polygon svg (list (cons left (- cy offset)) (cons left (+ cy offset))
                            (cons (+ cx offset) cy)) :fill "white")))
 
-(defun chirp-media--video-badged-thumbnail-image (file target-height)
-  "Return FILE rendered as a TARGET-HEIGHT thumbnail with a play badge."
-  (when (and file
-             (display-images-p))
+(defun chirp-media--draw-video-duration (svg width height duration-ms)
+  "Draw DURATION-MS in the lower left of SVG of size WIDTH by HEIGHT."
+  (when (and (integerp duration-ms) (> duration-ms 0))
+    (let* ((seconds (/ duration-ms 1000))
+           (label (if (< seconds 3600)
+                      (format "%d:%02d" (/ seconds 60) (% seconds 60))
+                    (format "%d:%02d:%02d" (/ seconds 3600)
+                            (% (/ seconds 60) 60) (% seconds 60))))
+           (em-width (* 0.62 (length label)))
+           (size (min 12 (floor (- width 12) em-width) (- height 10))))
+      (when (>= size 8)
+        (svg-rectangle svg 4 (- height size 8) (+ 6 (ceiling (* em-width size))) (+ size 4)
+                       :rx 3 :fill "black" :fill-opacity 0.75)
+        (svg-text svg label :x 7 :y (- height 7) :fill "white"
+                  :font-family "monospace" :font-size size)))))
+
+(defun chirp-media--thumbnail-svg-image (file media cover-size)
+  "Render FILE as a rounded thumbnail for MEDIA, or nil if unavailable.
+COVER-SIZE gives the exact dimensions of an article cover."
+  (when (and (display-images-p) (image-type-available-p 'svg))
     (condition-case nil
-        (let* ((base-image (ignore-errors (create-image file)))
-               (dims (if base-image
-                         (pcase-let ((`(,width . ,height) (image-size base-image t)))
-                           (chirp-media--thumbnail-dimensions
-                            width height target-height))
-                       (cons target-height target-height)))
-               (target-width (car dims))
-               (resolved-height (cdr dims))
-               (svg (chirp-media--rounded-thumbnail-svg
-                     file target-width resolved-height)))
-          (chirp-media--draw-play-button svg target-width resolved-height
-                                         "rgba(0,0,0,0.5)" "rgba(255,255,255,0.85)")
-          (svg-image svg :scale 1.0 :ascent 'center))
+        (let* ((video (chirp-media-video-like-p media))
+               (image (unless cover-size (ignore-errors (create-image file))))
+               (size (cond (cover-size)
+                           (image (pcase-let ((`(,w . ,h) (image-size image t)))
+                                    (chirp-media--thumbnail-dimensions w h chirp-media-thumbnail-size)))
+                           ;; SVG can still embed a video poster Emacs cannot size.
+                           (video (cons chirp-media-thumbnail-size chirp-media-thumbnail-size)))))
+          (when size
+            (pcase-let* ((`(,w . ,h) size)
+                         (svg (chirp-media--rounded-thumbnail-svg file w h cover-size)))
+              (when video
+                (chirp-media--draw-play-button svg w h "rgba(0,0,0,0.5)" "rgba(255,255,255,0.85)")
+                (chirp-media--draw-video-duration svg w h (plist-get media :duration-ms)))
+              (svg-image svg :scale 1.0 :ascent 'center))))
       (error nil))))
 
-(defun chirp-media--video-placeholder-image (size &optional animated-gif-p)
-  "Return a fixed-size placeholder image for video-like media of SIZE.
-
-When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
-  (when (display-images-p)
+(defun chirp-media-thumbnail-placeholder-image (media)
+  "Return a stable thumbnail placeholder image for MEDIA, or nil."
+  (when (and (chirp-media-video-like-p media) (display-images-p))
     (condition-case nil
-        (let* ((svg (svg-create size size))
+        (let* ((size chirp-media-thumbnail-size)
+               (svg (svg-create size size))
                (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
                (bg (if dark-p "#27303a" "#dfe6ec"))
                (bg-accent (if dark-p "#313b46" "#e8eef3"))
@@ -778,7 +787,8 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                          :rx 10 :ry 10 :fill bg-accent)
           (chirp-media--draw-play-button svg size size
                                          "rgba(0,0,0,0.45)" "rgba(255,255,255,0.82)")
-          (when animated-gif-p
+          (chirp-media--draw-video-duration svg size size (plist-get media :duration-ms))
+          (when (equal (plist-get media :type) "animated_gif")
             (svg-text svg
                       "GIF"
                       :x (* size 0.5)
@@ -790,13 +800,6 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                       :fill (if dark-p "#d9e2ea" "#52606d")))
           (svg-image svg :scale 1.0 :ascent 'center))
       (error nil))))
-
-(defun chirp-media-thumbnail-placeholder-image (media)
-  "Return a stable thumbnail placeholder image for MEDIA, or nil."
-  (when (chirp-media-video-like-p media)
-    (chirp-media--video-placeholder-image
-     chirp-media-thumbnail-size
-     (string= (plist-get media :type) "animated_gif"))))
 
 (defun chirp-media-overflow-badge-image (count width height)
   "Return a `+COUNT' overflow card SVG of WIDTH by HEIGHT pixels, or nil."
@@ -846,17 +849,12 @@ For an article cover, COVER-SIZE gives its displayed width and height."
                  (if chirp-media-render-from-cache-only (chirp-media--cached-video-preview-file media)
                    (chirp-media-video-thumbnail-file media))))))
     (when file
-      (if (and photo cover-size)
-          (or (when (image-type-available-p 'svg)
-                (svg-image (chirp-media--rounded-thumbnail-svg
-                            file (car cover-size) (cdr cover-size) t) :scale 1.0 :ascent 'center))
-              (chirp-media--scaled-image file (car cover-size) (cdr cover-size)))
-        (or (funcall (if photo #'chirp-media--photo-thumbnail-image
-                       #'chirp-media--video-badged-thumbnail-image)
-                     file chirp-media-thumbnail-size)
+      (let ((article-size (and photo cover-size)))
+        (or (chirp-media--thumbnail-svg-image file media article-size)
             (chirp-media--scaled-image
-             file (max 1 (round (* chirp-media-thumbnail-size chirp-media--thumbnail-max-aspect)))
-             chirp-media-thumbnail-size))))))
+             file (or (car article-size)
+                      (max 1 (round (* chirp-media-thumbnail-size chirp-media--thumbnail-max-aspect))))
+             (or (cdr article-size) chirp-media-thumbnail-size)))))))
 
 (defun chirp-media-view-image (media)
   "Return a large image descriptor for MEDIA."
@@ -1183,9 +1181,7 @@ function run(argv) {
   "Return a cached still preview file for video-like MEDIA, or nil."
   (or (and-let* ((preview-url (plist-get media :preview-url)))
         (chirp-media-cached-file preview-url "video-thumbnails" "jpg"))
-      (let ((thumbnail-file (chirp-media--video-thumbnail-file media)))
-        (and (file-exists-p thumbnail-file)
-             thumbnail-file))))
+      (chirp-media--cached-preview (chirp-media--video-thumbnail-file media))))
 
 (defun chirp-media--cached-video-preview-image (media)
   "Return a cached still preview image for video-like MEDIA, or nil."

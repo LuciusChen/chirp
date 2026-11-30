@@ -14,6 +14,7 @@
 (require 'seq)
 (require 'subr-x)
 (require 'browse-url)
+(require 'face-remap)
 
 (autoload 'chirp-x-session-key "chirp-x")
 (autoload 'chirp-dispatch "chirp-actions" nil t)
@@ -44,6 +45,7 @@
 (declare-function chirp-toggle-home-following "chirp-timeline" ())
 (declare-function chirp-media-playback-url "chirp-media" (media))
 (declare-function chirp-search "chirp" (query))
+(declare-function chirp-render-refresh-entries "chirp-render" (changes))
 (declare-function chirp-media-at-point "chirp-media" ())
 (declare-function chirp-media-open "chirp-media" (media-list index &optional title buffer))
 (declare-function chirp-media-open-at-point "chirp-media" ())
@@ -143,6 +145,11 @@ buffer.  Set this to zero to wait for the bottom or nil for manual paging."
   :type 'boolean
   :group 'chirp)
 
+(defcustom chirp-show-premium-badges t
+  "When non-nil, show X Premium blue checkmarks beside account names."
+  :type 'boolean
+  :group 'chirp)
+
 (defcustom chirp-show-tweet-media t
   "When non-nil, show tweet media thumbnails in list and thread views.
 
@@ -191,6 +198,9 @@ commands still work, and displays alt text when X provides it."
 
 (defvar-local chirp--rerender-timer nil
   "Pending timer used to coalesce lightweight Chirp rerenders.")
+
+(defvar-local chirp--pending-redraw nil
+  "Post IDs or media paths awaiting redraw, or t when the whole view has changed.")
 
 (defvar-local chirp--entry-wrap-navigation t
   "When non-nil, entry navigation wraps around at buffer boundaries.")
@@ -409,9 +419,18 @@ commands still work, and displays alt text when X provides it."
         (rename-buffer new-name t))))
   buffer)
 
+(defvar chirp--url-origin nil
+  "Source (WINDOW . BUFFER) to preserve while opening an external URL.")
+
+(defvar-local chirp--pending-url-origin nil
+  "Source (WINDOW . BUFFER) saved until an external URL is displayed.")
+(put 'chirp--pending-url-origin 'permanent-local t)
+
 (defun chirp-buffer ()
   "Create and return a fresh Chirp buffer."
-  (generate-new-buffer chirp-buffer-name))
+  (with-current-buffer (generate-new-buffer chirp-buffer-name)
+    (setq chirp--pending-url-origin chirp--url-origin)
+    (current-buffer)))
 
 (defvar-local chirp--menu-view nil
   "Menu destination retained by this buffer across redraws.")
@@ -450,11 +469,30 @@ OPEN receives the new buffer.  Explicit refreshes use the view's own command."
        #'fail))))
 
 (defun chirp-display-buffer (buffer &optional loaded)
-  "Display BUFFER in the selected window.
+  "Display BUFFER, preserving the source window of an external link.
 When LOADED is non-nil, a menu buffer has already been presented."
-  (unless (or (eq (window-buffer (selected-window)) buffer)
-              (and loaded (buffer-local-value 'chirp--menu-view buffer)))
-    (switch-to-buffer buffer)))
+  (unless (and loaded (buffer-local-value 'chirp--menu-view buffer))
+    (let ((origin (or chirp--url-origin
+                      (buffer-local-value 'chirp--pending-url-origin buffer))))
+      (cond
+       (origin
+        (with-current-buffer buffer (setq chirp--pending-url-origin nil))
+        (when (window-live-p (car origin))
+          (let* ((focus (and (eq (car origin) (selected-window))
+                             (eq (cdr origin) (window-buffer))))
+                 (split-height-threshold 0)
+                 (split-width-threshold 0)
+                 (window (with-selected-window (car origin)
+                           (display-buffer
+                            buffer '((display-buffer-reuse-window display-buffer-pop-up-window
+                                      display-buffer-no-window)
+                                     (inhibit-same-window . t) (inhibit-switch-frame . t)
+                                     (allow-no-window . t))))))
+            (if window
+                (when focus (select-window window))
+              (message "No room for another window. See %s" (buffer-name buffer))))))
+       ((not (eq (window-buffer) buffer))
+        (switch-to-buffer buffer))))))
 
 (defun chirp--persistent-timeline-buffer-p (&optional buffer)
   "Return non-nil when BUFFER is a main timeline Chirp buffer.
@@ -496,12 +534,19 @@ revisited later."
        (with-current-buffer buffer
          (eq chirp--request-token token))))
 
+(defun chirp-buffer-text-scale ()
+  "Return the current buffer's active text scale, or zero at normal size."
+  (if text-scale-mode text-scale-mode-amount 0))
+
 (defun chirp-render-into-buffer (buffer title refresh render-fn)
   "Render BUFFER with TITLE using REFRESH and RENDER-FN."
   (with-current-buffer buffer
     (when (timerp chirp--rerender-timer)
       (cancel-timer chirp--rerender-timer))
-    (chirp-view-mode)
+    (let ((scale (and (derived-mode-p 'chirp-view-mode) (chirp-buffer-text-scale))))
+      (chirp-view-mode)
+      (when (and scale (/= scale (chirp-buffer-text-scale)))
+        (text-scale-set scale)))
     (setq-local chirp--view-title title)
     (setq-local chirp--refresh-function refresh)
     (setq-local header-line-format nil)
@@ -568,29 +613,37 @@ KIND identifies the view."
              (funcall fetch #'receive #'fail cursor))))
       (load-page))))
 
-(defun chirp-request-rerender (&optional buffer delay)
+(defun chirp--run-pending-redraw (buffer)
+  "Apply queued changes to BUFFER after scrolling settles."
+  (when (buffer-live-p buffer)
+    (with-current-buffer buffer
+      (let ((pending chirp--pending-redraw))
+        (setq chirp--rerender-timer nil chirp--pending-redraw nil)
+        (when chirp--rerender-function
+          (if (eq pending t)
+              (let ((states (mapcar #'chirp-capture-window-state
+                                    (get-buffer-window-list buffer nil t))))
+                (funcall chirp--rerender-function)
+                (mapc #'chirp-restore-window-state states))
+            (chirp-render-refresh-entries pending)))))))
+
+(defun chirp-request-rerender (&optional buffer delay change)
   "Schedule a cached redraw of BUFFER after DELAY seconds of idle time.
-DELAY defaults to `chirp-rerender-idle-delay'.  Zero queues an immediate redraw."
+DELAY defaults to `chirp-rerender-idle-delay'.  Zero queues an immediate redraw.
+With CHANGE, redraw only entries showing that post ID or waiting for that file."
   (let ((target (or buffer (current-buffer)))
         (wait (or delay chirp-rerender-idle-delay)))
     (when (buffer-live-p target)
       (with-current-buffer target
+        (if (null change)
+            (setq chirp--pending-redraw t)
+          (unless (eq chirp--pending-redraw t)
+            (cl-pushnew change chirp--pending-redraw :test #'equal)))
         (when (timerp chirp--rerender-timer)
           (cancel-timer chirp--rerender-timer))
-        (setq-local
-         chirp--rerender-timer
-         (funcall (if (zerop wait) #'run-at-time #'run-with-idle-timer)
-           wait nil
-           (lambda (buf)
-             (when (buffer-live-p buf)
-               (with-current-buffer buf
-                 (setq-local chirp--rerender-timer nil)
-                 (when chirp--rerender-function
-                   (let ((states (mapcar #'chirp-capture-window-state
-                                         (get-buffer-window-list buf nil t))))
-                     (funcall chirp--rerender-function)
-                     (mapc #'chirp-restore-window-state states))))))
-           target))))))
+        (setq chirp--rerender-timer
+              (funcall (if (zerop wait) #'run-at-time #'run-with-idle-timer)
+                       wait nil #'chirp--run-pending-redraw target))))))
 
 (defun chirp--text-property-at-point (property)
   "Return PROPERTY at point or before it within the line or at buffer end."
@@ -867,13 +920,11 @@ Automatic scrolling follows the reader's current position during the request."
 
 (defun chirp--expand-tweet (tweet-id)
   "Expand TWEET-ID inline and rerender the current view."
-  (unless (functionp chirp--rerender-function)
-    (user-error "This Chirp view cannot expand tweet content"))
   (unless (hash-table-p chirp--expanded-tweet-ids)
     (setq-local chirp--expanded-tweet-ids (make-hash-table :test #'equal)))
   (chirp-media-prefetch-article-body (chirp-entry-at-point) (current-buffer))
   (puthash tweet-id t chirp--expanded-tweet-ids)
-  (funcall chirp--rerender-function))
+  (chirp-render-refresh-entries (list tweet-id)))
 
 (defun chirp-open-at-point ()
   "Open the entry at point."
@@ -1353,7 +1404,7 @@ When MAX-COUNT is non-nil, return at most that many images."
                       (equal session (buffer-local-value 'chirp-view-session buffer)))
              (plist-put tweet :quoted-tweet full-quoted)
              (chirp-media-prefetch-tweet full-quoted buffer)
-             (chirp-request-rerender buffer))))))))
+             (chirp-request-rerender buffer nil quoted-id))))))))
 
 (defun chirp--count-value (&rest values)
   "Return the first scalar count in VALUES or their `count' members."
@@ -1666,6 +1717,11 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
             :handle (and handle (string-remove-prefix "@" handle))
             :bio bio
             :avatar-url avatar-url
+            :blue-verified-p
+            (and (eq (chirp-get user "is_blue_verified") t)
+                 (not (member (or (chirp-get-in user '("verification" "verified_type"))
+                                  (chirp-get legacy "verified_type"))
+                              '("Business" "Government"))))
             :followers followers
             :following following
             :protected-p (chirp-boolean-value
@@ -1815,10 +1871,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                       (chirp-get-in object '("preview" "url"))
                       (chirp-get-in object '("thumbnail" "url"))
                       (chirp-get-in object '("poster" "url"))))
-        (variants (chirp-normalize-media-variants
-                   (chirp-coalesce
-                    (chirp-get object "variants")
-                    (chirp-get-in object '("video_info" "variants")))))
+        (video-info (chirp-get object "video_info"))
         (width (chirp-coalesce
                 (chirp-get object "width")
                 (chirp-get-in object '("original_info" "width"))
@@ -1833,7 +1886,9 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
       (list :type type
             :url url
             :preview-url preview-url
-            :variants variants
+            :variants (chirp-normalize-media-variants
+                       (or (chirp-get object "variants") (chirp-get video-info "variants")))
+            :duration-ms (and (equal type "video") (chirp-get video-info "duration_millis"))
             :width width
             :height height
             :alt alt))))
@@ -2049,7 +2104,8 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
          (note (or (chirp-get-in object '("note_tweet" "note_tweet_results" "result"))
                    (chirp-get object "note_tweet")))
          (full-text (chirp-get legacy "full_text"))
-         (start (car (chirp-get legacy "display_text_range")))
+         (range (chirp-get legacy "display_text_range"))
+         (start (car range))
          (text (chirp-clean-text
                 (chirp-first-nonblank
                  (chirp-get note "text")
@@ -2141,6 +2197,17 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
       (list :kind 'tweet
             :id id
             :text display-text
+            :preview-length
+            (when-let* (((and note (stringp full-text)))
+                        (end (cadr range))
+                        ((and (integerp start) (integerp end) (<= 0 start end (length full-text))))
+                        (excerpt (chirp--tweet-link-text
+                                  (chirp-clean-text (substring full-text start end))
+                                  entities urls media-entities))
+                        (prefix (string-trim-right (string-remove-suffix "…" excerpt)))
+                        ((< 0 (length prefix) (length display-text)))
+                        ((string-prefix-p prefix display-text)))
+              (length prefix))
             :raw-text text
             :language (chirp-first-nonblank (chirp-get legacy "lang") (chirp-get object "lang"))
             :created-at (chirp-first-nonblank
@@ -2158,6 +2225,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
             :retweeted-by retweeted-by
             :author-name (plist-get author-user :name)
             :author-handle author-handle
+            :author-blue-verified-p (plist-get author-user :blue-verified-p)
             :author-avatar-url (plist-get author-user :avatar-url)
             :author-bio (plist-get author-user :bio)
             :block-state (plist-get author-user :block-state)
