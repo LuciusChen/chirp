@@ -1304,44 +1304,31 @@
       (should-error (chirp-previous-entry) :type 'user-error))))
 
 (ert-deftest chirp-enrich-quoted-tweets-upgrades-preview-and-prefetches-media ()
-  "Quoted tweet enrichment should replace the preview and kick media prefetch."
-  (let ((chirp-quoted-tweet-cache (make-hash-table :test #'equal))
-        (tweet (chirp-test--sample-quoted-tweet))
-        rerendered-buffer
-        prefetched-media-url)
-    (unwind-protect
-        (let ((buffer (generate-new-buffer " *chirp-quote-enrich-test*")))
-          (with-current-buffer buffer
-            (chirp-view-mode))
-          (cl-letf (((symbol-function 'chirp-backend-tweet)
-                     (lambda (_tweet-id callback &optional _errback)
-                       (funcall
-                        callback
-                        (chirp-normalize-tweet
-                         '(("id" . "456")
-                           ("text" . "Quoted body text with image")
-                           ("author" . (("screenName" . "bob")
-                                        ("name" . "Bob")))
-                           ("media" . ((("type" . "photo")
-                                        ("url" . "https://example.com/quoted.jpg"))))))
-                        nil)))
-                    ((symbol-function 'chirp-request-rerender)
-                     (lambda (target &optional _delay)
-                       (setq rerendered-buffer target)))
-                    ((symbol-function 'chirp-media-prefetch-tweet)
-                     (lambda (quoted _buffer)
-                       (setq prefetched-media-url
-                             (plist-get (car (plist-get quoted :media)) :url)))))
-            (chirp-enrich-quoted-tweets (list tweet) buffer))
-          (let ((quoted (plist-get tweet :quoted-tweet)))
-            (should (plist-get quoted :chirp-enriched-p))
-            (should (equal rerendered-buffer buffer))
-            (should (equal prefetched-media-url "https://example.com/quoted.jpg"))
-            (should (equal (plist-get (car (plist-get quoted :media)) :url)
-                           "https://example.com/quoted.jpg"))))
-      (dolist (name '(" *chirp-quote-enrich-test*"))
-        (when-let* ((buffer (get-buffer name)))
-          (kill-buffer buffer))))))
+  "Enriched quotes and their media belong to the account that fetched them."
+  (with-temp-buffer
+    (chirp-view-mode)
+    (setq chirp-view-session 'reader)
+    (let ((chirp-quoted-tweet-cache (make-hash-table :test #'equal))
+          (tweet (chirp-test--sample-quoted-tweet))
+          (account 'reader)
+          (preview '((quotedTweet . ((id . "456") (text . "Preview")))))
+          (photo '(:url "https://example.com/quoted.jpg"))
+          rerendered prefetched)
+      (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () account))
+                ((symbol-function 'chirp-backend-tweet)
+                 (lambda (id ok &optional _err)
+                   (funcall ok (list :id id :media (list photo)) nil)))
+                ((symbol-function 'chirp-request-rerender)
+                 (lambda (target &optional _delay) (setq rerendered target)))
+                ((symbol-function 'chirp-media-prefetch-tweet)
+                 (lambda (quoted _buffer) (setq prefetched (plist-get quoted :media)))))
+        (chirp-enrich-quoted-tweets (list tweet) (current-buffer))
+        (should (eq rerendered (current-buffer)))
+        (should (equal prefetched (list photo)))
+        (should (plist-get (plist-get tweet :quoted-tweet) :chirp-enriched-p))
+        (should (equal (plist-get (chirp-normalize-quoted-tweet preview) :media) (list photo)))
+        (setq account 'other)
+        (should-not (plist-get (chirp-normalize-quoted-tweet preview) :media))))))
 
 (ert-deftest chirp-entry-navigation-jumps-between-top-level-tweets ()
   "Entry navigation should move between top-level tweets from nested regions."

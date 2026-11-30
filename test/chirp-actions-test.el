@@ -404,6 +404,28 @@ Return a list of (compose source foreign)."
                   (check-layout)
                   (should (= (length (window-list)) 2)))))))))))
 
+(ert-deftest chirp-compose-failed-send-preserves-another-open-draft ()
+  (save-window-excursion
+    (let (first second fail)
+      (unwind-protect
+          (cl-letf (((symbol-function 'chirp-backend-compose)
+                     (lambda (&rest args) (setq fail (plist-get args :errback)))))
+            (chirp-compose-post)
+            (setq first (current-buffer))
+            (insert "First draft")
+            (chirp-compose-send)
+            (chirp-compose-post)
+            (setq second (current-buffer))
+            (insert "Second draft")
+            (funcall fail "Offline")
+            (should (eq (window-buffer) second))
+            (should (equal (chirp-compose--body-text) "Second draft"))
+            (with-current-buffer first
+              (should-not buffer-read-only)
+              (should (equal (chirp-compose--body-text) "First draft"))))
+        (dolist (buffer (list first second))
+          (when (buffer-live-p buffer) (kill-buffer buffer)))))))
+
 (ert-deftest chirp-compose-restores-a-window-reused-by-display-rules ()
   "An explicit display rule may borrow a window that already shows a timeline."
   (save-window-excursion
@@ -743,7 +765,7 @@ Return a list of (compose source foreign)."
              (should (equal (plist-get (chirp-entry-at-point) :translation)
                             "你好"))
              (should (equal
-                      (plist-get (gethash "123" chirp-tweet-state-overrides)
+                      (plist-get (chirp-normalize-tweet '((id . "123") (text . "Hello")))
                                  :translation-language)
                       "zh")))))
       (clrhash chirp-tweet-state-overrides))))
@@ -915,7 +937,8 @@ Return a list of (compose source foreign)."
           (should (string-match-p "tweetId=6," (car sends)))
           (push "fr" chirp-auto-translate-except)
           (funcall callback '(("translation" . "过期结果")))
-          (should-not (gethash "6" chirp-tweet-state-overrides)))))))
+          (should-not (plist-get (chirp-normalize-tweet '((id . "6") (text . "sample")))
+                                 :translation)))))))
 
 (ert-deftest chirp-auto-translation-omits-identical-and-exempt-results ()
   "Incorrect post language tags should not produce redundant translations."

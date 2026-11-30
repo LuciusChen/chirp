@@ -97,7 +97,7 @@ Inside the compose buffer:
 - `C-c C-v`: paste an image from the clipboard (uses `pngpaste` or built-in macOS AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11).
 - `C-c C-d`: remove an attached image.
 - `M-TAB`: complete `@handle` mentions via your active completion frontend (with built-in completion, press `M-TAB` again if the first lookup is still loading).
-- `C-c C-c` sends the draft in the background and returns to browsing. Posts, replies, and quotes keep your place in the source view. Press `x v` to open the post X just confirmed. If sending fails, Chirp restores the draft and attachments. Use `C-c C-o` to open your profile and check before retrying.
+- `C-c C-c` sends the draft in the background and returns to browsing. Posts, replies, and quotes keep your place in the source view. Press `x v` to open the post X just confirmed. If sending fails, Chirp keeps the draft and attachments. When another draft is open, it stays in its window. Use `C-x b` and the buffer name in the error message to return to the failed draft. Use `C-c C-o` to open your profile and check before retrying.
 - `C-c C-k`: cancel the draft (asks for confirmation when you have entered text or attached images).
 
 You can send an image with an empty text body. Chirp submits drafts over 280 weighted characters as long posts, subject to your account’s X permissions, and checks the 25,000-character limit before upload. A draft opened while signed in belongs to that X session. If you switch sessions before posting, Chirp keeps the draft and its attachments. Open a new draft to post from the new session.
@@ -114,7 +114,7 @@ To enable periodic desktop notifications:
 (chirp-notifications-mode 1)
 ```
 
-The first check after enabling notifications or signing in records existing activity silently. Later checks notify once for each new event and run every five minutes by default (freedesktop notifications over D-Bus on Linux, AppleScript on macOS).
+The first check after enabling notifications or switching accounts records existing activity silently. Later checks notify once for each new event and run every five minutes by default (freedesktop notifications over D-Bus on Linux, AppleScript on macOS).
 
 ```elisp
 (setq chirp-notifications-interval 300

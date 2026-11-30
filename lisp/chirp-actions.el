@@ -261,7 +261,7 @@ ON-ERROR receives failures.  SESSION is the validated initiating account."
 (defun chirp-actions--sync-metric (session id state-key count-key target confirmed)
   "Redraw the metric for ID in views belonging to SESSION.
 When CONFIRMED, commit TARGET to STATE-KEY and adjust COUNT-KEY."
-  (when confirmed (chirp-set-tweet-state-override id state-key target))
+  (when confirmed (chirp-set-tweet-state-override id state-key target session))
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
       (when (and (derived-mode-p 'chirp-view-mode) (equal chirp-view-session session))
@@ -964,6 +964,7 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
     (user-error "X session changed.  Open a new draft or restore the original session"))
   (let ((draft (current-buffer))
         (source chirp-compose-source-buffer)
+        (frame (selected-frame))
         (session (chirp-x-session-key))
         (kind chirp-compose-kind)
         (target chirp-compose-target-id)
@@ -983,12 +984,18 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
                             (if (string-match-p "outcome is unknown" reason)
                                 "Check your posts with C-c C-o before retrying"
                               "Draft retained · C-c C-c retry · C-c C-k cancel")))
-                    (unless (get-buffer-window draft t)
+                    (unless (or (get-buffer-window draft t)
+                                (not (eq frame (selected-frame)))
+                                (seq-some (lambda (window)
+                                            (with-current-buffer (window-buffer window)
+                                              (derived-mode-p 'chirp-compose-mode)))
+                                          (window-list)))
                       (display-buffer
                        draft (append chirp-compose--display-action
                                      `((inhibit-same-window . ,(not (eq source (window-buffer))))
                                        (allow-no-window . t))))))
-                  (chirp-actions--show-error reason)))
+                  (chirp-actions--show-error
+                   (if (buffer-live-p draft) (format "%s (%s)" reason (buffer-name draft)) reason))))
       (condition-case err
           (chirp-backend-compose
            :kind kind :text text :target-id target :target-handle target-handle
@@ -1183,9 +1190,9 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
                        (source (and source-tweet
                                     (chirp-first-nonblank (chirp-get data "sourceLanguage")
                                                           (plist-get source-tweet :language)))))
-                   (chirp-set-tweet-state-override tweet-id :translation-auto-source source)
-                   (chirp-set-tweet-state-override tweet-id :translation translation)
-                   (chirp-set-tweet-state-override tweet-id :translation-language destination)
+                   (chirp-set-tweet-state-override tweet-id :translation-auto-source source session)
+                   (chirp-set-tweet-state-override tweet-id :translation translation session)
+                   (chirp-set-tweet-state-override tweet-id :translation-language destination session)
                    (chirp-update-tweet-by-id
                     buffer tweet-id
                     (lambda (tweet)

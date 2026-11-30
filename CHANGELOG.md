@@ -45,7 +45,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
-- Discard cached and pending reads when the active X account changes through the environment.
+- Discard cached and pending reads when the active X account changes through the environment. Keep post actions and quoted-post details scoped to the requesting account, and start desktop notifications from the new account’s first poll.
 - Honor the requested page size on cached profile and thread reads. Refreshing a profile also clears older pages in its follower and following lists. Cancel pending background redraws when a view is rendered again.
 - Give each Timeline menu destination its own per-account buffer. Switching between loaded views with the menu or between For You and Following with `TAB` restores the existing buffer and reading position.
 - Keep the cursor out of post and notification margins, including quoted cards and media slices. Keep avatar and overflow badge widths consistent with their reserved space when Emacs scales images.
@@ -98,6 +98,6 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Open playable video variants, validate image size before reading, and check target file size for symlinked attachments.
 - Retain unshown entries from oversized timeline pages locally so pagination and Home/Following refreshes keep working when X reorders the feed.
 - Append new entries in Home, Following, and Bookmarks without redrawing earlier pages or repeating media prefetch.
-- Retain the compose draft and attachments after a failed send, report whether X rejected a write or the outcome is unknown, and never auto-retry publishing.
+- Retain the failed draft and its attachments while keeping another open draft in place, report whether X rejected a write or the outcome is unknown, and never auto-retry publishing.
 - In the Likes timeline and profile Likes tab, `l` and `x l` remove the like from the listed post, including when point is over a quote. The row disappears after X confirms and stays if the request fails.
 - Expand default reply spam rules to catch additional affiliate, dating, and drug-spam nickname patterns.

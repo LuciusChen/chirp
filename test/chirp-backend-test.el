@@ -1208,6 +1208,31 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
         (read-viewer)
         (should (equal received '("third" "third" "first" "first" "first")))))))
 
+(ert-deftest chirp-home-likes-the-same-post-independently-across-accounts ()
+  (save-window-excursion
+    (let* ((process-environment (copy-sequence process-environment))
+           (chirp-tweet-state-overrides (make-hash-table :test #'equal))
+           (chirp-thread-spam-rules-file nil)
+           (payload (chirp-backend-test--home-timeline-payload
+                     (list (chirp-backend-test--timeline-entry
+                            '((rest_id . "423") (legacy . ((full_text . "Shared post"))))))))
+           views writes)
+      (setenv "TWITTER_CT0" "test")
+      (unwind-protect
+          (cl-letf (((symbol-function 'chirp-x-graphql-request)
+                     (lambda (_op _vars ok &rest _) (funcall ok payload)))
+                    ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
+                    ((symbol-function 'chirp-backend-request)
+                     (lambda (args ok _fail) (push (car args) writes) (funcall ok nil nil))))
+            (dolist (account '("review-a" "review-b"))
+              (setenv "TWITTER_AUTH_TOKEN" account)
+              (chirp-timeline-open-home)
+              (push (current-buffer) views)
+              (goto-char (chirp-entry-position-by-id "423"))
+              (call-interactively #'chirp-toggle-like-at-point))
+            (should (equal writes '("like" "like"))))
+        (mapc #'kill-buffer views)))))
+
 (ert-deftest chirp-x-recognizes-created-post-in-partial-response ()
   (dolist (case '((200 "123" :success) (403 "123" :error)
                   (200 nil :error) (200 "invalid" :error)))

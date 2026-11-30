@@ -129,7 +129,8 @@ is the tail of TWEETS starting with the last previously rendered tweet.
 UNFILTERED includes loaded posts hidden by local rules."
   (let* ((collection (cond ((eq kind 'bookmarks) :bookmarked-p)
                            ((eq (car-safe kind) 'likes) :liked-p)))
-         (visible (chirp-remaining-posts tweets collection)))
+         (visible (chirp-remaining-posts tweets collection
+                                         (buffer-local-value 'chirp-view-session buffer))))
     (when (and append-after (not (eq visible tweets)))
       (setq append-after (memq (car append-after) visible)))
     (setq unfiltered (if (eq unfiltered tweets) visible (chirp-remaining-posts unfiltered))

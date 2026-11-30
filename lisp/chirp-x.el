@@ -623,7 +623,8 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
                                        (when (buffer-live-p response)
                                          (kill-buffer response)))))
                                 (if (eq (car result) :success)
-                                    (funcall callback (cadr result))
+                                    (let ((chirp-response-session (chirp-x-session-key creds)))
+                                      (funcall callback (cadr result)))
                                   (funcall (or errback #'message) (cadr result)))))))
                     ;; INHIBIT-COOKIES skips url.el's cookie jar for both request and response.
                     nil t t)))

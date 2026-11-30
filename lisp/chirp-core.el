@@ -228,8 +228,12 @@ commands still work, and displays alt text when X provides it."
 (put 'chirp--status-kind 'permanent-local t)
 (put 'chirp--status-start-time 'permanent-local t)
 (put 'chirp--status-timer 'permanent-local t)
+
+(defvar chirp-response-session nil
+  "Account that requested the X response currently being decoded.")
+
 (defvar chirp-tweet-state-overrides (make-hash-table :test #'equal)
-  "Map tweet ids to local state overrides such as likes and bookmarks.")
+  "Map (SESSION . TWEET-ID) to confirmed overrides such as likes and bookmarks.")
 
 (defvar chirp-pending-tweet-states (make-hash-table :test #'equal)
   "Map (view session, tweet ID, state key) to the requested symbol `on' or `off'.")
@@ -250,7 +254,12 @@ commands still work, and displays alt text when X provides it."
     (_ t)))
 
 (defvar chirp-quoted-tweet-cache (make-hash-table :test #'equal)
-  "Map quoted tweet ids to enriched Chirp tweet plists.")
+  "Map (SESSION . TWEET-ID) to enriched quoted posts.")
+
+(defun chirp--cached-response-post (id table)
+  "Look up post ID in TABLE for the account that requested the response."
+  (when (and id (> (hash-table-count table) 0))
+    (gethash (cons (or chirp-response-session (chirp-x-session-key)) id) table)))
 
 (defconst chirp--quoted-tweet-fetch-failed (make-symbol "chirp-quoted-tweet-fetch-failed")
   "Sentinel value used when quoted tweet enrichment fails.")
@@ -1294,7 +1303,7 @@ When MAX-COUNT is non-nil, return at most that many images."
          (node (or native
                    (chirp-get value "quotedTweet" "quoted_tweet")))
          (id (chirp-get (or (chirp-get node "tweet") node) "rest_id" "id_str" "id"))
-         (cached (gethash id chirp-quoted-tweet-cache)))
+         (cached (chirp--cached-response-post id chirp-quoted-tweet-cache)))
     (if (and cached (not (eq cached chirp--quoted-tweet-fetch-failed)))
         cached
       (when-let* ((tweet (and node (chirp-normalize-tweet node))))
@@ -1310,38 +1319,41 @@ When MAX-COUNT is non-nil, return at most that many images."
   "Return non-nil when quoted TWEET already carries full fetched detail."
   (plist-get tweet :chirp-enriched-p))
 
-(defun chirp--request-quoted-tweet (tweet-id callback)
-  "Fetch quoted tweet TWEET-ID and run CALLBACK with the result."
-  (let ((cached (gethash tweet-id chirp-quoted-tweet-cache)))
+(defun chirp--request-quoted-tweet (tweet-id session callback)
+  "Fetch quoted tweet TWEET-ID for SESSION and run CALLBACK with the result."
+  (let* ((key (cons session tweet-id))
+         (cached (gethash key chirp-quoted-tweet-cache)))
     (cond
      ((eq cached chirp--quoted-tweet-fetch-failed)
       nil)
      (cached
       (funcall callback cached))
-     (t
+     ((equal session (chirp-x-session-key))
       (chirp-backend-tweet
        tweet-id
        (lambda (tweet _envelope)
          (setq tweet (plist-put tweet :chirp-enriched-p t))
-         (chirp-cache-put tweet-id tweet chirp-quoted-tweet-cache)
+         (chirp-cache-put key tweet chirp-quoted-tweet-cache)
          (funcall callback tweet))
        (lambda (_message)
-         (chirp-cache-put tweet-id chirp--quoted-tweet-fetch-failed
+         (chirp-cache-put key chirp--quoted-tweet-fetch-failed
                           chirp-quoted-tweet-cache)))))))
 
 (defun chirp-enrich-quoted-tweets (tweets buffer)
   "Asynchronously enrich quoted tweets inside TWEETS and rerender BUFFER."
-  (dolist (tweet tweets)
-    (when-let* ((quoted (plist-get tweet :quoted-tweet))
-                (quoted-id (plist-get quoted :id))
-                ((not (chirp-quoted-tweet-enriched-p quoted))))
-      (chirp--request-quoted-tweet
-       quoted-id
-       (lambda (full-quoted)
-         (when (buffer-live-p buffer)
-           (plist-put tweet :quoted-tweet full-quoted)
-           (chirp-media-prefetch-tweet full-quoted buffer)
-           (chirp-request-rerender buffer)))))))
+  (let ((session (buffer-local-value 'chirp-view-session buffer)))
+    (dolist (tweet tweets)
+      (when-let* ((quoted (plist-get tweet :quoted-tweet))
+                  (quoted-id (plist-get quoted :id))
+                  ((not (chirp-quoted-tweet-enriched-p quoted))))
+        (chirp--request-quoted-tweet
+         quoted-id session
+         (lambda (full-quoted)
+           (when (and (buffer-live-p buffer)
+                      (equal session (buffer-local-value 'chirp-view-session buffer)))
+             (plist-put tweet :quoted-tweet full-quoted)
+             (chirp-media-prefetch-tweet full-quoted buffer)
+             (chirp-request-rerender buffer))))))))
 
 (defun chirp--count-value (&rest values)
   "Return the first scalar count in VALUES or their `count' members."
@@ -1426,24 +1438,26 @@ Follow available parent IDs and return the ancestors oldest first."
       (plist-get plist prop)
     fallback))
 
-(defun chirp-remaining-posts (tweets &optional state-key)
+(defun chirp-remaining-posts (tweets &optional state-key session)
   "Return TWEETS after confirmed deletions and removals from saved collections.
-STATE-KEY is the membership flag for Likes or Bookmarks, when applicable."
+STATE-KEY is the membership flag for the Likes or Bookmarks of SESSION."
   (if (and (null state-key) (zerop (hash-table-count chirp-deleted-posts))) tweets
     (seq-remove
      (lambda (tweet)
        (or (chirp-post-deleted-p tweet)
            (and state-key
                 (not (chirp-plist-override
-                      (gethash (plist-get tweet :id) chirp-tweet-state-overrides) state-key t)))))
+                      (gethash (cons session (plist-get tweet :id)) chirp-tweet-state-overrides)
+                      state-key t)))))
      tweets)))
 
-(defun chirp-set-tweet-state-override (tweet-id prop value)
-  "Store VALUE as local PROP override for TWEET-ID."
+(cl-defun chirp-set-tweet-state-override
+    (tweet-id prop value &optional (session (chirp-x-session-key)))
+  "Override TWEET-ID's PROP with VALUE for SESSION."
   (when tweet-id
-    (let ((state (copy-sequence (gethash tweet-id chirp-tweet-state-overrides))))
-      (setq state (plist-put state prop value))
-      (chirp-cache-put tweet-id state chirp-tweet-state-overrides))))
+    (let* ((key (cons session tweet-id))
+           (state (copy-sequence (gethash key chirp-tweet-state-overrides))))
+      (chirp-cache-put key (plist-put state prop value) chirp-tweet-state-overrides))))
 
 (defun chirp-map-buffer-entries (buffer fn &optional kind)
   "Call FN for each distinct entry in BUFFER, optionally restricted to KIND."
@@ -1463,8 +1477,9 @@ STATE-KEY is the membership flag for Likes or Bookmarks, when applicable."
 (defun chirp-remove-deleted-post (id)
   "Remove the post with confirmed deletion ID from loaded Chirp views."
   (puthash id t chirp-deleted-posts)
-  (remhash id chirp-tweet-state-overrides)
-  (remhash id chirp-quoted-tweet-cache)
+  (let ((key (cons (chirp-x-session-key) id)))
+    (remhash key chirp-tweet-state-overrides)
+    (remhash key chirp-quoted-tweet-cache))
   (dolist (buffer (buffer-list))
     (with-current-buffer buffer
       (when (and chirp--rerender-function
@@ -2121,7 +2136,7 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                        (chirp-get object "isPromoted" "is_promoted" "promoted")
                        (chirp-get-in wrapper '("itemContent" "promotedMetadata"))
                        (chirp-get wrapper "promotedMetadata"))))
-         (state-overrides (and id (gethash id chirp-tweet-state-overrides))))
+         (state-overrides (chirp--cached-response-post id chirp-tweet-state-overrides)))
     (when (or id (not (string-empty-p text)))
       (list :kind 'tweet
             :id id

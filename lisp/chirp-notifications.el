@@ -9,6 +9,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'seq)
 (require 'chirp-render)
 (require 'chirp-media)
@@ -41,6 +42,9 @@
 
 (defvar chirp-notifications--checking nil
   "Identity of the pending notification poll, or nil.")
+
+(defvar chirp-notifications--session nil
+  "Account owning the notification baseline and pending poll.")
 
 (defvar chirp-notifications--initialized nil
   "Non-nil after the first notification response establishes a baseline.")
@@ -96,37 +100,25 @@
       (error
        (message "Chirp notification failed: %s" (error-message-string err))))))
 
-(defun chirp-notifications--remember (ids)
-  "Remember IDS while keeping the deduplication list bounded."
-  (setq chirp-notifications--seen-ids
-        (seq-take (delete-dups (append ids chirp-notifications--seen-ids))
-                  chirp-notifications--seen-limit)))
+(defun chirp-notifications--record (notifications)
+  "Record NOTIFICATIONS and announce new activity after the first check."
+  (let (new ids)
+    (dolist (item notifications)
+      (when-let* ((id (chirp-get item "id")) ((not (member id ids))))
+        (push id ids)
+        (when (and chirp-notifications--initialized
+                   (not (member id chirp-notifications--seen-ids)))
+          (push item new))))
+    (setq chirp-notifications--seen-ids
+          (seq-take (delete-dups (append (nreverse ids) chirp-notifications--seen-ids))
+                    chirp-notifications--seen-limit)
+          chirp-notifications--initialized t)
+    (mapc #'chirp-notifications--notify new)))
 
-(defun chirp-notifications--handle-success (poll notifications _envelope)
-  "Process POLL results from NOTIFICATIONS if the poll is still current."
-  (when (eq poll chirp-notifications--checking)
-    (setq chirp-notifications--checking nil)
-    (let* ((with-ids (seq-filter
-                      (lambda (notification)
-                        (chirp-get notification "id"))
-                      notifications))
-           (new (and chirp-notifications--initialized
-                     (seq-filter
-                      (lambda (notification)
-                        (not (member (chirp-get notification "id")
-                                     chirp-notifications--seen-ids)))
-                      with-ids)))
-           (ids (mapcar (lambda (notification)
-                          (chirp-get notification "id"))
-                        with-ids)))
-      (chirp-notifications--remember ids)
-      (setq chirp-notifications--initialized t)
-      (dolist (notification (reverse new))
-        (chirp-notifications--notify notification)))))
-
-(defun chirp-notifications-reset ()
-  "Discard the pending poll and start a fresh baseline on the next check."
-  (setq chirp-notifications--checking nil
+(defun chirp-notifications-reset (&optional session)
+  "Discard the pending poll and start a fresh baseline for SESSION."
+  (setq chirp-notifications--session session
+        chirp-notifications--checking nil
         chirp-notifications--initialized nil
         chirp-notifications--seen-ids nil))
 
@@ -202,18 +194,21 @@
   (when (and (not chirp-notifications-mode)
              (called-interactively-p 'interactive))
     (user-error "Enable chirp-notifications-mode first"))
-  (when (and chirp-notifications-mode
-             (not chirp-notifications--checking)
-             (chirp-x-credentials))
-    (let ((poll (gensym)))
-      (setq chirp-notifications--checking poll)
-      (chirp-backend-notifications
-       (apply-partially #'chirp-notifications--handle-success poll)
-       (lambda (reason)
-         (when (eq poll chirp-notifications--checking)
-           (setq chirp-notifications--checking nil)
-           (message "Chirp notification check failed: %s" reason)))
-       (max 1 chirp-notifications-max-results)))))
+  (when chirp-notifications-mode
+    (let ((session (chirp-x-session-key)))
+      (unless (equal session chirp-notifications--session)
+        (chirp-notifications-reset session))
+      (when (and session (not chirp-notifications--checking))
+        (let ((poll (setq chirp-notifications--checking (gensym))))
+          (cl-flet ((finish ()
+                      (when (eq poll chirp-notifications--checking)
+                        (setq chirp-notifications--checking nil)
+                        (equal session (chirp-x-session-key)))))
+            (chirp-backend-notifications
+             (lambda (items _) (when (finish) (chirp-notifications--record items)))
+             (lambda (reason)
+               (when (finish) (message "Chirp notification check failed: %s" reason)))
+             (max 1 chirp-notifications-max-results))))))))
 
 ;;;###autoload
 (define-minor-mode chirp-notifications-mode
