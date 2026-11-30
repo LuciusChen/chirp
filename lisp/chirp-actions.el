@@ -1053,17 +1053,14 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
 
 (defun chirp-compose--source-buffer ()
   "Return the view buffer that should own a newly opened compose buffer."
-  (let* ((current (current-buffer))
-         (selected (window-buffer (selected-window)))
-         (minibuffer-source
-          (and (active-minibuffer-window)
-               (window-live-p (minibuffer-selected-window))
-               (window-buffer (minibuffer-selected-window)))))
-    (or (and (chirp-compose--view-buffer-p current) current)
-        (and (chirp-compose--view-buffer-p minibuffer-source) minibuffer-source)
-        (and (chirp-compose--view-buffer-p selected) selected)
-        selected
-        current)))
+  (or (and (chirp-compose--view-buffer-p (current-buffer)) (current-buffer))
+      (when-let* (((active-minibuffer-window))
+                  (origin (minibuffer-selected-window))
+                  ((window-live-p origin))
+                  (buffer (window-buffer origin))
+                  ((chirp-compose--view-buffer-p buffer)))
+        buffer)
+      (window-buffer (selected-window))))
 
 (defun chirp-compose-open (kind &optional tweet)
   "Open a compose buffer for KIND.
@@ -1291,12 +1288,11 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
 (transient-define-prefix chirp-dispatch ()
   "Show Chirp write actions."
   [["Timeline"
-    ("h" "For You" chirp)
-    ("f" "Following" chirp-following)
+    ("h" "Switch timeline" chirp-switch-timeline)
+    ("s" "Add timeline" chirp-add-timeline)
     ("u" "Me" chirp-me)
     ("b" "Bookmarks" chirp-bookmarks)
     ("L" "Liked" chirp-likes)
-    ("s" "List" chirp-list)
     ("e" "Edit list" chirp-edit-list)
     ("/" "Search" chirp-search)
     ("i" "Notifications" chirp-notifications)
@@ -1317,7 +1313,6 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
      :description (lambda ()
                     (pcase (chirp-actions--follow-state (chirp-entry-at-point))
                       ('following "Unfollow") ('requested "Cancel follow request") (_ "Follow"))))
-    ("-" "Unfollow" chirp-unfollow-user-at-point)
     ("a" "List member (C-u removes)" chirp-add-to-list-at-point)
     ("k" chirp-toggle-block-at-point
      :description (lambda ()

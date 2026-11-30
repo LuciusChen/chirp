@@ -37,6 +37,8 @@
      (if (equal product "Latest")
          (format "Search (Latest): %s" query)
        (format "Search: %s" query)))
+    (`(topic ,_ ,name) (format "Topic: %s" name))
+    (`(community ,_ ,name) (format "Community: %s" name))
     (`(likes ,handle) (format "Liked: @%s" handle))
     (`(list ,target ,name) (format "List: %s" (or name (chirp-backend-list-id target))))
     (_ "Timeline")))
@@ -173,7 +175,7 @@ UNFILTERED includes loaded posts hidden by local rules."
 
 (defun chirp-timeline--filtered-kind-p (kind)
   "Return non-nil when content mutes apply to timeline KIND."
-  (or (memq kind '(home following)) (memq (car-safe kind) '(search list))))
+  (or (memq kind '(home following)) (memq (car-safe kind) '(search list topic community))))
 
 (defun chirp-timeline--filter-tweets (kind tweets)
   "Apply persistent user mute rules to TWEETS for eligible timeline KIND."
@@ -326,12 +328,15 @@ requests a specific pagination page."
                ('bookmarks (chirp-backend-bookmarks #'success #'failure fetch-count page))
                ((or 'home 'following)
                 (chirp-backend-feed #'success (eq kind 'following) #'failure fetch-count page))
+               (`(topic ,tag ,_)
+                (chirp-backend-feed #'success nil #'failure fetch-count page tag))
                (`(search ,query)
                 (chirp-backend-search query #'success #'failure fetch-count page))
                (`(search ,query ,product)
                 (chirp-backend-search query #'success #'failure fetch-count page product))
                (_ (funcall (pcase (car kind)
                              ('list #'chirp-backend-list)
+                             ('community #'chirp-backend-community)
                              ('likes #'chirp-backend-likes))
                            (cadr kind) #'success #'failure fetch-count page))))
            (success (tweets envelope)
@@ -387,9 +392,93 @@ requests a specific pagination page."
   "Visit timeline KIND, or explicitly reload it in BUFFER."
   (if buffer
       (chirp-timeline--open kind :buffer buffer)
-    (chirp-visit-view (if (eq (car-safe kind) 'list)
-                          (list 'list (chirp-backend-list-id (cadr kind))) kind)
+    (chirp-visit-view (pcase (car-safe kind)
+                        ('list (list 'list (chirp-backend-list-id (cadr kind))))
+                        ((or 'topic 'community) (butlast kind))
+                        (_ kind))
                       (lambda (view) (chirp-timeline--open kind :buffer view)))))
+
+(defvar chirp-timeline--pin-request nil
+  "Latest timeline picker token, or the symbol `saving' during an update.")
+
+(defun chirp-timeline--choose (kinds adding)
+  "Choose from ordered KINDS, prompting to add a timeline when ADDING."
+  (let* ((names (mapcar (lambda (kind) (if (consp kind) (nth 2 kind)
+                                         (chirp-timeline--title kind))) kinds))
+         (choices (cl-mapcar (lambda (name kind)
+                               (cons (if (and (consp kind) (> (cl-count name names :test #'equal) 1))
+                                         (format "%s [%s %s]" name (car kind) (cadr kind))
+                                       name)
+                                     kind))
+                             names kinds))
+         (table (lambda (string pred action)
+                  (if (eq action 'metadata)
+                      `(metadata
+                        (display-sort-function . identity)
+                        (cycle-sort-function . identity)
+                        (group-function
+                         . ,(lambda (name transform)
+                              (if transform name
+                                (let ((kind (cdr (assoc name choices))))
+                                  (if (consp kind)
+                                      (capitalize (symbol-name (car kind)))
+                                    "Home"))))))
+                    (complete-with-action action choices string pred)))))
+    (unless choices (user-error "No timelines available to add"))
+    (cdr (assoc (completing-read (if adding "Add timeline: " "Switch timeline: ")
+                                 table nil t) choices))))
+
+(defun chirp-timeline--add-pin (pins kind)
+  "Append KIND to PINS and report whether X confirmed the addition."
+  (setq chirp-timeline--pin-request 'saving)
+  (chirp-backend-save-pins
+   (append pins (list kind))
+   (lambda (confirmed)
+     (setq chirp-timeline--pin-request nil)
+     (message (if (cl-find (butlast kind) confirmed :key #'butlast :test #'equal)
+                  "Added %s" "X did not add %s")
+              (chirp-timeline--title kind)))
+   (lambda (reason)
+     (setq chirp-timeline--pin-request nil)
+     (message "%s" reason))))
+
+(defun chirp-timeline--picker-callback (choose)
+  "Defer CHOOSE to the next event loop if its window and session are still active."
+  (let* ((window (selected-window)) (origin (window-buffer window))
+         (session (chirp-x-session-key)))
+    (lambda (&rest args)
+      (run-at-time
+       0 nil
+       (lambda ()
+         (if (and (eq window (selected-window)) (eq origin (window-buffer window))
+                  (equal session (chirp-x-session-key)) (not (active-minibuffer-window)))
+             (condition-case err
+                 (let ((inhibit-quit nil)) (apply choose args))
+               (quit nil)
+               (user-error (message "%s" (error-message-string err))))
+           (message "Run the command again in the original view.")))))))
+
+(defun chirp-timeline-pick (adding)
+  "Switch to a timeline, or choose a timeline to pin when ADDING."
+  (when (eq chirp-timeline--pin-request 'saving)
+    (user-error "Timeline update in progress"))
+  (let ((request (setq chirp-timeline--pin-request (gensym)))
+        (session (chirp-x-session-key)))
+    (chirp-backend-timeline-menu
+     adding
+     (chirp-timeline--picker-callback
+      (lambda (pins available)
+        (when (eq request chirp-timeline--pin-request)
+          (let* ((choices (if adding
+                              (seq-remove (lambda (kind) (cl-find (butlast kind) pins
+                                                                  :key #'butlast :test #'equal))
+                                          available)
+                            (append '(home following) pins)))
+                 (kind (chirp-timeline--choose choices adding)))
+            (when (and kind (eq request chirp-timeline--pin-request)
+                       (equal session (chirp-x-session-key)))
+              (if adding (chirp-timeline--add-pin pins kind)
+                (chirp-timeline--visit kind))))))))))
 
 (defun chirp-timeline-open-home ()
   "Open the home timeline."
@@ -449,25 +538,13 @@ When HANDLE is nil, resolve the currently authenticated account first."
 (defun chirp-timeline-select-list (callback &optional owned id)
   "Call CALLBACK with a selected list, restricting to OWNED lists if non-nil.
 When ID is given, select that list directly.  Quitting cancels the interaction."
-  (let* ((window (selected-window)) (origin (window-buffer window))
-         (session (chirp-x-session-key)))
-    (message "Loading lists…")
-    (chirp-backend-lists
-     (lambda (lists _)
-       ;; Finish the network callback before entering a recursive minibuffer.
-       (run-at-time
-        0 nil
-        (lambda ()
-          (if (or (not (eq window (selected-window))) (not (eq origin (window-buffer window)))
-                  (active-minibuffer-window) (not (equal session (chirp-x-session-key))))
-              (message "Run the list command again in the original view.")
-            (with-current-buffer origin
-              (condition-case err
-                  (let ((inhibit-quit nil))
-                    (when-let* ((item (chirp-timeline--choose-list lists owned id)))
-                      (funcall callback item)))
-                (quit nil)
-                (user-error (message "%s" (error-message-string err))))))))))))
+  (message "Loading lists…")
+  (chirp-backend-lists
+   (chirp-timeline--picker-callback
+    (lambda (lists _)
+      (with-current-buffer (window-buffer (selected-window))
+        (when-let* ((item (chirp-timeline--choose-list lists owned id)))
+          (funcall callback item)))))))
 
 (defun chirp-timeline-open-list (&optional list-target buffer)
   "Open LIST-TARGET in BUFFER, or choose a list you own or follow."
@@ -506,9 +583,9 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
 (defun chirp-toggle-home-following ()
   "Toggle between primary Chirp subviews.
 
-On Home/Following, switch between the two timelines.  In search buffers,
-toggle between Top and Latest results.  Cycle profile tabs in a profile
-buffer and All, Verified, and Mentions in Notifications."
+On home, list, community and topic feeds, choose a timeline.
+In search buffers, toggle between Top and Latest results.
+In profiles and Notifications, cycle through the available tabs."
   (interactive)
   (cond
    ((functionp chirp--profile-switch-mode-function)
@@ -518,8 +595,8 @@ buffer and All, Verified, and Mentions in Notifications."
       (`(notifications ,tab)
        (chirp-notifications-open (unless chirp--menu-view (current-buffer))
                                  (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All"))))
-      ('home (chirp-timeline-open-following))
-      ('following (chirp-timeline-open-home))
+      ((or 'home 'following `(,(or 'list 'topic 'community) . ,_))
+       (chirp-timeline-pick nil))
       (`(search ,query . ,order)
        (chirp-timeline-open-search query (unless chirp--menu-view (current-buffer))
                                    (unless (equal order '("Latest")) "Latest")))

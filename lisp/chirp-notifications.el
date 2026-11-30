@@ -133,7 +133,6 @@
 (defun chirp-notifications--insert-row (item)
   "Insert notification ITEM as a tweet or a group activity."
   (unless (gethash (chirp-get item "tweetId") chirp-deleted-posts)
-    (unless (bobp) (chirp-render-insert-tweet-separator))
     (if-let* ((tweet (chirp-get item "tweet")))
         (chirp-render-insert-tweet
          tweet (pcase (chirp-get item "type")
@@ -147,17 +146,29 @@
   "Insert a group activity entry for notification ITEM."
   (let* ((start (point))
          (id (chirp-get item "tweetId"))
-         (style (chirp-notifications--kind-style item))
+         (actors (chirp-get item "actors"))
+         (timestamp (when-let* ((ms (chirp-get item "timestampMs")))
+                      (chirp-render-timestamp (cons ms 1000))))
+         (like (equal (chirp-get item "type") "like"))
+         (prefix chirp-notifications--indent)
          (link (and id '(mouse-face highlight pointer hand help-echo "Open linked post"))))
-    (insert (apply #'propertize (car style) 'face (cdr style) link))
-    (when-let* ((ms (chirp-get item "timestampMs")))
-      (insert "  " (chirp-render-timestamp (cons ms 1000))))
-    (insert "\n")
-    (chirp-render-insert-avatar-strip (chirp-get item "actors") chirp-notifications--indent)
+    (if like
+        (progn
+          (setq prefix (chirp-render-insert-like-icon prefix))
+          (add-text-properties start (point) link)
+          (chirp-render-insert-avatar-strip actors prefix t)
+          (insert "\n")
+          (when timestamp (insert timestamp "  ")))
+      (pcase-let ((`(,label . ,face) (chirp-notifications--kind-style item)))
+        (insert (apply #'propertize label 'face face link)))
+      (when timestamp (insert "  " timestamp))
+      (insert "\n")
+      (chirp-render-insert-avatar-strip actors prefix))
     (when-let* ((body (chirp-first-nonblank (chirp-get item "message"))))
       (dolist (line (split-string body "\n"))
         (insert (apply #'propertize line link) "\n")))
-    (chirp-render-indent start (point) chirp-notifications--indent)
+    (chirp-render-indent start (point) prefix)
+    (put-text-property start (1+ start) 'line-prefix chirp-notifications--indent)
     (chirp-render-mark-entry
      start (point) (list :kind 'activity :id (chirp-get item "id") :tweet-id id
                          :url (and id (format "https://x.com/i/status/%s" id))))

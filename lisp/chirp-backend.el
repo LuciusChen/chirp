@@ -120,6 +120,12 @@
     ("responsive_web_graphql_timeline_navigation_enabled" . t))
   "Feature switches used to resolve an X profile.")
 
+(defconst chirp-backend--pin-features
+  '(("profile_label_improvements_pcf_label_in_post_enabled" . t)
+    ("responsive_web_profile_redirect_enabled" . t)
+    ("responsive_web_graphql_timeline_navigation_enabled" . t))
+  "Feature switches for reading and updating timeline pins.")
+
 (defconst chirp-backend--operations
   `((home
      :query-id "wp06oo3fRGU4P1sK8rECqQ" :name "HomeTimeline"
@@ -132,6 +138,12 @@
     (user
      :query-id "1VOOyvKkiI3FMmkeDNxM9A" :name "UserByScreenName"
      :features ,chirp-backend--user-features)
+    (profile-following
+     :query-id "eDqlbOS46zda8jDT8dEQ_Q" :name "Following"
+     :features ,chirp-backend--tweet-features)
+    (followers
+     :query-id "Xe3y9_ndZ9-RtWz8zd_wpg" :name "Followers"
+     :features ,chirp-backend--tweet-features)
     (viewer
      :query-id "5XShkXk2oO2J7SYmTu6pvw" :name "Viewer"
      :features (("profile_label_improvements_pcf_label_in_post_enabled" . t)
@@ -166,6 +178,14 @@
     (list
      :query-id "RlZzktZY_9wJynoepm8ZsA" :name "ListLatestTweetsTimeline"
      :features ,chirp-backend--tweet-features)
+    (pinned :query-id "8J1r9u3VjUveEdTY4WUTwQ" :name "PinnedTimelines"
+            :features ,chirp-backend--pin-features)
+    (timeline-menu :query-id "9GXlcvTyuEyONW2ua63Zfw" :name "PinnedTimelinesManagementSheetQuery")
+    (update-pins :query-id "J6-7gyMkcVWna0u0KkPU7g" :name "UpdatePinnedTimelines"
+                 :method post :features ,chirp-backend--pin-features)
+    (community :query-id "bKYFeT4aNUQDMHx4gyXIoQ" :name "CommunityTweetsTimeline"
+               :features ,chirp-backend--tweet-features
+               :field-toggles ,chirp-backend--timeline-field-toggles)
     (thread
      :query-id "XMOz5h24KAZ86qKffKTLdQ" :name "TweetDetail"
      :features ,chirp-backend--tweet-features
@@ -802,9 +822,10 @@ ERRBACK receives a single human-readable string."
                (unless more (setq more (chirp-get item "value"))))))))
       more)))
 
-(defun chirp-backend--timeline-page (payload paths label)
+(defun chirp-backend--timeline-page (payload paths label &optional users)
   "Return normalized tweets paired with the bottom cursor from PAYLOAD.
-PATHS locates the timeline.  LABEL names it in errors."
+PATHS locates the timeline.  LABEL names it in errors.
+When USERS is non-nil, collect profile entries instead of posts."
   (let* ((timeline
           (cl-loop for path in paths
                    for value = (chirp-get-in payload path)
@@ -814,8 +835,13 @@ PATHS locates the timeline.  LABEL names it in errors."
     (unless (and (assoc-string "instructions" timeline) (listp instructions))
       (error "X did not return %s" label))
     (let ((entries (chirp-backend--timeline-entries instructions)))
-      (cons (chirp-collect-top-level-tweets
-             (cl-mapcan #'chirp-backend--timeline-entry-tweets entries))
+      (cons (if users
+                (cl-loop for entry in entries
+                         for result = (chirp-get-in entry '("content" "itemContent" "user_results" "result"))
+                         for user = (and result (chirp-normalize-user result))
+                         when user collect user)
+              (chirp-collect-top-level-tweets
+               (cl-mapcan #'chirp-backend--timeline-entry-tweets entries)))
             (chirp-backend--timeline-next-cursor entries)))))
 
 (defun chirp-backend--deliver-page (items remote limit callback)
@@ -837,12 +863,13 @@ PREVIOUS ahead of the refreshed feed's remote continuation."
                 cursor)))
 
 (cl-defun chirp-backend--request-timeline
-    (operation-key variables paths limit callback &key errback label focus-id)
+    (operation-key variables paths limit callback &key errback label focus-id users)
   "Request OPERATION-KEY and adapt its timeline at PATHS.
 VARIABLES specify the request.  LIMIT caps the tweets passed to CALLBACK.
 The continuation holds any unconsumed tweets and the remote bottom cursor.
 ERRBACK receives errors.  LABEL names the timeline in errors.  When supplied,
-FOCUS-ID identifies the post that must appear first on this page."
+FOCUS-ID identifies the post that must appear first on this page.
+USERS selects profile entries."
   (let* ((cursor (cdr (assoc "cursor" variables)))
          (error-fn (or errback #'message)))
     (if (consp cursor)
@@ -855,7 +882,7 @@ FOCUS-ID identifies the post that must appear first on this page."
            (condition-case err
                (pcase-let ((`(,tweets . ,next)
                             (chirp-backend--timeline-page
-                             payload paths (or label (plist-get operation :name)))))
+                             payload paths (or label (plist-get operation :name)) users)))
                  (when focus-id
                    (if-let* ((focus (seq-find (lambda (tweet)
                                                 (chirp-backend--tweet-matches-id-p tweet focus-id))
@@ -871,13 +898,13 @@ FOCUS-ID identifies the post that must appear first on this page."
          :errback error-fn)))))
 
 (defun chirp-backend-feed
-    (callback &optional following errback max-results cursor)
+    (callback &optional following errback max-results cursor tag)
   "Fetch a Home or Following timeline through X's web GraphQL API.
 
 CALLBACK receives normalized tweets and a pagination envelope.  FOLLOWING
 selects the chronological Following timeline.  ERRBACK handles transport or
 response failures, MAX-RESULTS limits the response, CURSOR continues
-pagination."
+pagination.  TAG selects a topic on Home."
   (let ((limit (chirp-backend--timeline-limit max-results)))
     (chirp-backend--request-timeline
      (if following 'following 'home)
@@ -885,6 +912,7 @@ pagination."
                ("includePromotedContent" . :json-false)
                ("latestControlAvailable" . t)
                ("requestContext" . "launch"))
+             (when tag (list (cons "tag" tag)))
              (when cursor
                `(("cursor" . ,cursor))))
      '(("data" "home" "home_timeline_urt"))
@@ -1270,6 +1298,78 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
    callback
    errback))
 
+(defun chirp-backend-community (id callback errback limit cursor)
+  "Fetch community ID for CALLBACK with ERRBACK, LIMIT and CURSOR."
+  (chirp-backend--request-timeline
+   'community `(("communityId" . ,id) ("count" . ,limit) ("rankingMode" . "Relevance")
+                ("withCommunity" . t) ,@(when cursor (list (cons "cursor" cursor))))
+   '(("data" "communityResults" "result" "ranked_community_timeline" "timeline"))
+   limit callback :errback errback :label "the community timeline"))
+
+(defun chirp-backend--pin-kind (item)
+  "Return the timeline kind for X management ITEM."
+  (pcase (chirp-get item "__typename")
+    ("TagPinnedTimeline"
+     (when-let* ((id (chirp-get item "tag")))
+       (list 'topic id (or (chirp-get item "tab_label" "name") id))))
+    ((and type (or "ListPinnedTimeline" "CommunityPinnedTimeline"))
+     (let* ((list-p (equal type "ListPinnedTimeline"))
+            (source (if list-p (chirp-get item "list")
+                      (chirp-get-in item '("community_results" "result")))))
+       (when-let* ((id (chirp-get source "rest_id")))
+         (list (if list-p 'list 'community) id (or (chirp-get source "name") id)))))))
+
+(defun chirp-backend-timeline-menu (adding callback)
+  "Fetch pinned timelines and candidates for CALLBACK, bypassing cache when ADDING."
+  (chirp-backend--cached-read
+   (unless adding (list :timeline-menu (chirp-x-session-key)))
+   (lambda (success fail)
+     (chirp-x-graphql-request
+      (chirp-backend--operation (if adding 'timeline-menu 'pinned)) nil
+      (lambda (payload)
+        (let* ((data (chirp-get payload "data"))
+               (pins (assoc-string "pinned_timelines" (chirp-get data "pinned_timelines")))
+               (available (assoc-string "pinnable_timelines" (chirp-get data "pinnable_timelines")))
+               (kinds (mapcar #'chirp-backend--pin-kind (cdr pins))))
+          (if (and pins (or (not adding) (and available (not (memq nil kinds)))))
+              (funcall success (delq nil kinds)
+                       (delq nil (mapcar #'chirp-backend--pin-kind (cdr available))))
+            (funcall fail "X returned incomplete timeline settings"))))
+      :errback fail))
+   callback
+   (lambda (reason)
+     (message "%s" reason)
+     (unless adding (funcall callback nil nil)))))
+
+(defun chirp-backend-save-pins (kinds callback errback)
+  "Save ordered KINDS and call CALLBACK with confirmed pins, or ERRBACK."
+  (let ((session (chirp-x-session-key)))
+    (chirp-x-graphql-request
+     (chirp-backend--operation 'update-pins)
+     `(("pinnedTimelineItems" .
+        ,(vconcat (mapcar (pcase-lambda (`(,type ,id ,_))
+                            (pcase type
+                              ('topic `(("pinned_timeline_type" . "Tag") ("id" . "0") ("str_id" . ,id)))
+                              (_ `(("pinned_timeline_type" . ,(if (eq type 'list) "List" "Community"))
+                                   ("id" . ,id)))))
+                          kinds))))
+     (lambda (payload)
+       (let* ((key (list :timeline-menu session))
+              (pins (assoc-string "pinned_timelines"
+                                  (chirp-get-in payload '("data" "update_pinned_timelines"))))
+              (confirmed (delq nil (mapcar #'chirp-backend--pin-kind (cdr pins))))
+              (waiters (gethash key chirp-backend--pending-read-requests)))
+         (remhash key chirp-backend--read-cache)
+         (remhash key chirp-backend--pending-read-requests)
+         (if pins
+             (progn
+               (chirp-backend--dispatch-read waiters 'success confirmed nil)
+               (funcall callback confirmed))
+           (let ((reason "X did not confirm the new timeline order"))
+             (chirp-backend--dispatch-read waiters 'error reason)
+             (funcall errback reason)))))
+     :errback errback)))
+
 (defun chirp-backend-list (list-target callback &optional errback max-results cursor)
   "Fetch LIST-TARGET timeline data and call CALLBACK, or ERRBACK on failure.
 MAX-RESULTS sets the page size and CURSOR selects the next page."
@@ -1378,9 +1478,11 @@ CURSOR continues a previously fetched thread."
 (defun chirp-backend--profile-timeline-variables
     (operation-key user-id limit cursor)
   "Return profile OPERATION-KEY variables for USER-ID, LIMIT, and CURSOR."
-  `(("userId" . ,user-id) ("count" . ,limit) ("withVoice" . t)
+  `(("userId" . ,user-id) ("count" . ,limit)
     ("includePromotedContent" . ,(if (eq operation-key 'user-highlights) t :json-false))
+    ,@(unless (memq operation-key '(followers profile-following)) '(("withVoice" . t)))
     ,@(pcase operation-key
+        ((or 'followers 'profile-following) '(("withGrokTranslatedBio" . t)))
         ('user-tweets '(("latestControlAvailable" . t) ("requestContext" . "launch")
                         ("withQuickPromoteEligibilityTweetFields" . t)))
         ('user-replies '(("withCommunity" . t)))
@@ -1393,23 +1495,25 @@ CURSOR continues a previously fetched thread."
 (defun chirp-backend--profile-timeline (operation handle callback errback max-results cursor)
   "Fetch profile OPERATION for HANDLE and pass a page to CALLBACK.
 ERRBACK receives failures.  MAX-RESULTS and CURSOR select the page."
-  (let* ((clean-handle (string-remove-prefix "@" handle))
-         (limit (chirp-backend--timeline-limit (or max-results chirp-profile-post-limit))))
-    (chirp-backend--cached-read
-     (unless (or cursor (eq operation 'likes))
-       (list :user (chirp-backend--normalize-handle handle) operation limit))
-     (lambda (success fail)
-       (chirp-backend-user
-        clean-handle
-        (lambda (user _envelope)
-          (if-let* ((id (plist-get user :id)))
-              (chirp-backend--request-timeline
-               operation (chirp-backend--profile-timeline-variables operation id limit cursor)
-               chirp-backend--user-timeline-paths limit success :errback fail
-               :label (if (eq operation 'likes) "the likes timeline" "the profile timeline"))
-            (funcall fail "X profile did not include a user ID")))
-        fail))
-     callback errback)))
+  (let ((limit (chirp-backend--timeline-limit (or max-results chirp-profile-post-limit)))
+        (users (memq operation '(followers profile-following))))
+    (if (consp cursor)
+        (chirp-backend--deliver-page (plist-get cursor :remaining) (plist-get cursor :remote)
+                                     limit callback)
+      (chirp-backend--cached-read
+       (when (or users (and (null cursor) (not (eq operation 'likes))))
+         (list :user (chirp-backend--normalize-handle handle) operation limit cursor))
+       (lambda (success fail)
+         (chirp-backend-user
+          handle
+          (lambda (user _envelope)
+            (if-let* ((id (plist-get user :id)))
+                (chirp-backend--request-timeline
+                 operation (chirp-backend--profile-timeline-variables operation id limit cursor)
+                 chirp-backend--user-timeline-paths limit success :errback fail :users users)
+              (funcall fail "X profile did not include a user ID")))
+          fail))
+       callback errback))))
 
 (defun chirp-backend-user-posts (handle callback &optional errback max-results cursor)
   "Fetch posts for HANDLE and call CALLBACK, reporting failures to ERRBACK.
@@ -1437,54 +1541,13 @@ MAX-RESULTS sets the page size, and CURSOR selects the next page."
       (delq nil (mapcar #'chirp-normalize-user data))
     nil))
 
-(defun chirp-backend--user-collection
-    (kind handle callback errback cursor)
-  "Fetch user collection KIND for HANDLE.
-
-CALLBACK receives normalized users and an optional pagination envelope.
-ERRBACK receives failures.  CURSOR selects the next page."
-  (let ((limit chirp-default-max-results))
-    (chirp-backend--cached-read
-     (list :user (chirp-backend--normalize-handle handle) kind limit cursor)
-     (lambda (success error)
-       (chirp-backend-user
-        handle
-        (lambda (user _envelope)
-          (if-let* ((user-id (plist-get user :id)))
-              (chirp-x-api-request
-               'web
-               (format "1.1/%s/list.json"
-                       (pcase kind
-                         ('followers "followers")
-                         ('following "friends")
-                         (_ (error "Unknown user collection: %S" kind))))
-               (lambda (payload)
-                 (let* ((users (chirp-backend--collect-users
-                                (chirp-get payload "users")))
-                        (cursor (chirp-get payload
-                                           "next_cursor_str" "next_cursor")))
-                   (funcall
-                    success users
-                    (and cursor (not (equal (format "%s" cursor) "0"))
-                         `(("pagination" . (("nextCursor" . ,cursor))))))))
-               :query `(("user_id" . ,user-id)
-                        ("count" . ,limit)
-                        ("cursor" . ,(or cursor "-1"))
-                        ("skip_status" . "true")
-                        ("include_user_entities" . "false"))
-               :errback error)
-            (funcall error "X profile did not include a user ID")))
-        error))
-     callback
-     errback)))
-
 (defun chirp-backend-followers (handle callback &optional errback cursor)
   "Fetch followers for HANDLE at CURSOR, calling CALLBACK or ERRBACK."
-  (chirp-backend--user-collection 'followers handle callback errback cursor))
+  (chirp-backend--profile-timeline 'followers handle callback errback chirp-default-max-results cursor))
 
 (defun chirp-backend-following-users (handle callback &optional errback cursor)
   "Fetch accounts followed by HANDLE at CURSOR, calling CALLBACK or ERRBACK."
-  (chirp-backend--user-collection 'following handle callback errback cursor))
+  (chirp-backend--profile-timeline 'profile-following handle callback errback chirp-default-max-results cursor))
 
 (provide 'chirp-backend)
 

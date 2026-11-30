@@ -292,6 +292,18 @@ for the source of the imported session."
   (chirp--open #'chirp-timeline-open-home))
 
 ;;;###autoload
+(defun chirp-switch-timeline ()
+  "Choose For You, Following or a pinned timeline."
+  (interactive)
+  (chirp--open #'chirp-timeline-pick nil))
+
+;;;###autoload
+(defun chirp-add-timeline ()
+  "Choose an available X topic, list or community and pin its timeline."
+  (interactive)
+  (chirp--open #'chirp-timeline-pick t))
+
+;;;###autoload
 (defun chirp-following ()
   "Open the following timeline."
   (interactive)

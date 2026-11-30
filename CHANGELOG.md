@@ -4,9 +4,21 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Show Like notifications with an avatar-sized heart followed by the liking users' avatars. Use a text heart in terminals and actionable user handles when avatars are hidden or images are unavailable, and keep terminal media as descriptive text entries.
+
+- Show the selected profile's followers and followed accounts with their respective paginated X timelines.
+
+- Align profile headers and follower/following cards with their author names using the timeline's display-only avatar gutter.
+
+- Group timeline picker candidates under Home, List, Topic, and Community headings in completion interfaces such as Vertico.
+
+- Switch between home and pinned timelines, and add X topics, lists or communities directly from the timeline menu.
+
 - Connect to X directly without `twitter-cli`, using a single native `url.el` transport, pure-Elisp `X-Client-Transaction-Id` signing for GraphQL writes, `chirp-x-query-id-overrides` for hot-fixing rotated GraphQL IDs, zero-dependency local browser cookie import with running/default browser prioritization, expiration filtering, multi-profile failover, and clipboard `Copy as cURL` fallback (Firefox, Zen, LibreWolf, Chrome, Dia, Arc, Brave, Edge, Chromium, Vivaldi), and unified authentication across GUI, terminal, and SSH Emacs (`M-x chirp-login`, `M-x chirp-logout`, `~/.emacs.d/chirp/auth.json`, `auth-source`, or environment variables), adapted from [`emacs-apps/chirp`](https://github.com/emacs-apps/chirp).
 
 ### Breaking Changes
+
+- Posts and notifications now use blank spacing. Remove the obsolete `chirp-tweet-separator` and `chirp-tweet-separator-indent` settings from your configuration.
 
 - Rename `chirp-home` to `chirp`. Update any key bindings that call the old name.
 - Remove the website metadata scraper and its options `chirp-link-card-prefetch-enabled`, `chirp-link-card-prefetch-concurrency`, and `chirp-link-card-fetch-timeout`. A positive `chirp-link-card-max-per-tweet` enables the single card supplied by X.
@@ -63,7 +75,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Load older posts after a refresh brings the first posts into an empty Home or Following timeline.
 - Keep other views of the same post up to date when one view fails to process a shared response.
 - Display replies, mentions, and quotes in Notifications as timeline posts with the same action buttons, counts, and media. Display notification dates in local time and skip non-notification timeline items.
-- Show who replied to whom and consistently omit automatic recipient mentions from reply bodies in Notifications, timelines, and threads. Group notifications display the avatars supplied by X in a single row that fits the window. Group activity and reply cards share a left margin in graphical and terminal Emacs. The timeline separator between notifications is outside both entries. Avatar rows fit split windows, and linked activity supports opening the post in a browser.
+- Show who replied to whom and consistently omit automatic recipient mentions from reply bodies in Notifications, timelines, and threads. Group notifications display the avatars supplied by X in a single row that fits the window. Group activity and reply cards share a left margin in graphical and terminal Emacs. Avatar rows fit split windows, and linked activity supports opening the post in a browser.
 - Decrypt supported Chromium cookies inside Emacs so the key stays out of subprocess arguments.
 - Recognize a confirmed post ID when X also reports an optional field error, preserving the successful outcome for posts, replies, and quotes.
 - Retain excess activity notifications for the next page and fit oversized media previews inside narrow windows.

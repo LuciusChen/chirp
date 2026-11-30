@@ -491,44 +491,31 @@
       (goto-char (point-min))
       (should (search-forward "Alice @alice" nil t)))))
 
-(ert-deftest chirp-render-insert-tweet-can-hide-media-and-show-alt-text ()
-  "Hidden media should render as a compact alt-aware text entry."
-  (let ((chirp-show-tweet-media nil)
-        (tweet '(:kind tweet
-                 :id "media-1"
-                 :text "Photo post"
-                 :author-name "Alice"
-                 :author-handle "alice"
-                 :media ((:type "photo"
-                          :url "https://example.com/cat.jpg"
-                          :alt "A black cat looking out the window")
-                         (:type "video"
-                          :url "https://example.com/cat.mp4"
-                          :width 640
-                          :height 360))
-                 :reply-count 0
-                 :retweet-count 0
-                 :like-count 0
-                 :quote-count 0
-                 :bookmark-count 0
-                 :view-count 0)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image)
-                 (lambda (&rest _args)
-                   (ert-fail "thumbnail image should not be requested")))
-                ((symbol-function 'chirp-media-thumbnail-placeholder-image)
-                 (lambda (&rest _args)
-                   (ert-fail "thumbnail placeholder should not be requested"))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
-      (goto-char (point-min))
-      (should (search-forward "[image: A black cat looking out the window]" nil t))
-      (let ((image-start (match-beginning 0)))
-        (should (looking-at "\n\\[video 640x360\\]\n\n"))
-        (should-not (looking-at "\n\\[video 640x360\\]\n\n\n"))
-        (should (get-text-property image-start 'chirp-media-item))))))
+(ert-deftest chirp-render-text-media-remains-actionable ()
+  "Hidden images and terminal views show text descriptions with working actions."
+  (let* ((photo '(:type "photo" :url "photo.jpg" :alt "A photo"))
+         (video '(:type "video" :url "clip.mp4" :width 640 :height 360))
+         (tweet (list :kind 'tweet :id "1" :author-name "Alice" :media (list photo video)))
+         (chirp-show-avatars nil))
+    (dolist (terminal '(nil t))
+      (let ((chirp-show-tweet-media terminal) opened)
+        (with-temp-buffer
+          (chirp-view-mode)
+          (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) (not terminal)))
+                    ((symbol-function 'chirp-render--insert-media-grid)
+                     (lambda (&rest _) (ert-fail "Text media entered pixel layout")))
+                    ((symbol-function 'chirp-media-open)
+                     (lambda (items index &rest _) (setq opened (nth index items)))))
+            (let ((inhibit-read-only t)) (chirp-render-insert-tweet tweet))
+            (goto-char (point-min))
+            (search-forward "[image: A photo]")
+            (should (looking-at "\n\\[video 640x360\\]\n\n[^\n]"))
+            (beginning-of-line)
+            (call-interactively (key-binding (kbd "RET")))
+            (should (eq opened photo))
+            (forward-line)
+            (call-interactively (key-binding (kbd "RET")))
+            (should (eq opened video))))))))
 
 (ert-deftest chirp-render-post-lines-align-with-the-author ()
   "Post content and wrap prefixes should share the author's avatar gutter."
@@ -633,77 +620,6 @@
         (back-to-indentation)
         (should-not (get-text-property (point) 'chirp-reply-parent-id))))))
 
-(ert-deftest chirp-render-insert-tweet-list-inserts-customizable-separator ()
-  "List rendering should place a non-entry separator between tweets."
-  (let ((tweets (list
-                 '(:kind tweet :id "100" :text "First" :author-name "Alice" :author-handle "alice"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0 :bookmark-count 0 :view-count 0)
-                 '(:kind tweet :id "101" :text "Second" :author-name "Bob" :author-handle "bob"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0 :bookmark-count 0 :view-count 0))))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list tweets)))
-      (goto-char (point-min))
-      (should (search-forward chirp-tweet-separator nil t))
-      (let* ((pos (match-beginning 0))
-             (sep-bol (save-excursion (goto-char pos) (line-beginning-position)))
-             (sep-eol (save-excursion (goto-char pos) (line-end-position))))
-        (should (chirp-test--face-member-p
-                 'chirp-tweet-separator-face
-                 (get-text-property pos 'face)))
-        (should-not (get-text-property pos 'chirp-entry-item))
-        (goto-char sep-bol)
-        (should-not (chirp-entry-at-point))
-        (should-error (call-interactively (key-binding (kbd "l"))) :type 'user-error)
-        ;; No blank lines directly above or below the separator.
-        (should (eq (char-before sep-bol) ?\n))
-        (should-not (eq (char-before (1- sep-bol)) ?\n))
-        (should (eq (char-after sep-eol) ?\n))
-        (should-not (eq (char-after (1+ sep-eol)) ?\n))
-        (should (get-text-property (1+ sep-eol) 'chirp-entry-start))))))
-
-(ert-deftest chirp-render-insert-tweet-list-indents-separator-from-left ()
-  "List separators should use a stable left indent."
-  (let ((chirp-tweet-separator "|")
-        (chirp-tweet-separator-indent 6)
-        (tweets (list
-                 '(:kind tweet :id "100" :text "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-                   :author-name "Alice" :author-handle "alice"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0
-                   :bookmark-count 0 :view-count 0)
-                 '(:kind tweet :id "101" :text "Second" :author-name "Bob" :author-handle "bob"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0
-                   :bookmark-count 0 :view-count 0))))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-render--metric-string) (lambda (&rest _args) "")))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list tweets)))
-      (goto-char (point-min))
-      (should (search-forward "|" nil t))
-      (goto-char (match-beginning 0))
-      (should (bolp))
-      (should (equal (get-text-property (point) 'line-prefix) "      ")))))
-
-(ert-deftest chirp-render-insert-tweet-list-can-disable-separator ()
-  "Setting `chirp-tweet-separator' to nil should disable list separators."
-  (let ((chirp-tweet-separator nil)
-        (tweets (list
-                 '(:kind tweet :id "100" :text "First" :author-name "Alice" :author-handle "alice"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0 :bookmark-count 0 :view-count 0)
-                 '(:kind tweet :id "101" :text "Second" :author-name "Bob" :author-handle "bob"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0 :bookmark-count 0 :view-count 0))))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list tweets)))
-      (should-not (string-match-p "- - - -" (buffer-string)))
-      (should (string-match-p "\n\n[^\n]*Bob" (buffer-string))))))
-
 (ert-deftest chirp-render-thread-focus-renders-full-article-body ()
   "Thread focus rendering should include the full article text."
   (let ((tweet (chirp-test--sample-article-tweet)))
@@ -720,10 +636,12 @@
 
 (ert-deftest chirp-render-thread-focus-renders-article-images ()
   "Thread focus rendering should show inline article images instead of raw Markdown."
-  (let ((tweet (chirp-test--sample-article-tweet-with-image)))
+  (let ((tweet (chirp-test--sample-article-tweet-with-image))
+        (chirp-show-avatars nil))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
+      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+                ((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
                 ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet-list (list tweet) nil (plist-get tweet :id))))
@@ -1025,10 +943,12 @@
 (ert-deftest chirp-render-quoted-tweet-media-uses-gapless-image-slices ()
   "Quoted tweet media should repeat its indent across gapless image slices."
   (let ((tweet (chirp-test--sample-quoted-tweet-with-media))
+        (chirp-show-avatars nil)
         (fake-image '(image :type png :file "/tmp/fake.png")))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
+      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+                ((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
                 ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) fake-image))
                 ((symbol-function 'chirp-media-thumbnail-placeholder-image) (lambda (&rest _args) nil))
                 ((symbol-function 'chirp-render--thumbnail-row-metrics)
@@ -1065,7 +985,8 @@
         (placeholder '(image :type svg :data "video-cover")))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-thumbnail-image)
+      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+                ((symbol-function 'chirp-media-thumbnail-image)
                  (lambda (&rest _args) nil))
                 ((symbol-function 'chirp-media-thumbnail-placeholder-image)
                  (lambda (&rest _args) placeholder))
@@ -1087,7 +1008,8 @@
                       (:type "photo" :url "tall"))))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-thumbnail-image)
+      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+                ((symbol-function 'chirp-media-thumbnail-image)
                  (lambda (media)
                    `(image :type png :file ,(plist-get media :url))))
                 ((symbol-function 'chirp-media-thumbnail-placeholder-image)
@@ -1130,6 +1052,41 @@
         (goto-char (match-beginning 0))
         (call-interactively (key-binding (kbd "RET")))
         (should (equal opened '("alice" "alice")))))))
+
+(ert-deftest chirp-render-user-summaries-align-details-with-the-author ()
+  "Profile and user-list details use display gutters, including wrapped lines."
+  (let ((user '(:kind user :name "Alice" :handle "alice"
+                :bio "From China\nwechat: alice00" :viewer-following-p t
+                :following 12 :followers 34 :posts 56 :joined "2026-11-01"
+                :profile-url "https://x.com/alice"))
+        (chirp-avatar-size 23))
+    (dolist (mode '(avatars hidden terminal))
+      (let* ((chirp-show-avatars (not (eq mode 'hidden)))
+             (prefix (when (eq mode 'avatars)
+                       (concat (propertize " " 'display '(space :width (23))) " "))))
+        (with-temp-buffer
+          (cl-letf (((symbol-function 'display-images-p)
+                     (lambda (&rest _) (not (eq mode 'terminal))))
+                    ((symbol-function 'chirp-media-avatar-image) #'ignore))
+            (chirp-render-insert-user-summary user)
+            (chirp-render-insert-profile-view-strip 'posts '(posts replies)))
+          (should-not (get-text-property (point-min) 'line-prefix))
+          (should (equal-including-properties
+                   (get-text-property (point-min) 'wrap-prefix) prefix))
+          (dolist (label '("From China" "wechat:" "Following\n" "Following 12"
+                           "Posts 56" "https://x.com/alice"))
+            (goto-char (point-min))
+            (search-forward label)
+            (goto-char (match-beginning 0))
+            ;; No leading buffer characters can be entered before the text.
+            (should (bolp))
+            (should (equal-including-properties (get-text-property (point) 'line-prefix)
+                                                prefix))
+            (should (equal-including-properties (get-text-property (point) 'wrap-prefix)
+                                                prefix)))
+          (goto-char (point-min))
+          (search-forward "Posts  Replies")
+          (should-not (get-text-property (match-beginning 0) 'line-prefix)))))))
 
 (ert-deftest chirp-render-insert-user-summary-marks-followers-and-following-regions ()
   "Profile summaries should expose clickable followers/following regions."
@@ -1452,48 +1409,6 @@
       (search-forward label)
       (should (equal (get-text-property (1- (point)) 'chirp-link-url) url)))))
 
-(ert-deftest chirp-render-insert-tweet-list-omits-separator-inside-reply-chains ()
-  "Separators should appear only between independent posts, not reply chains."
-  (pcase-let* ((`(,parent ,reply) (chirp-test--sample-adjacent-reply-tweets))
-               (followup '(:kind tweet
-                           :id "102"
-                           :text "Chained reply"
-                           :reply-to-id "101"
-                           :reply-to-handle "alice"
-                           :conversation-id "100"
-                           :author-name "Ding"
-                           :author-handle "dingyi"
-                           :reply-count 0 :retweet-count 0 :like-count 0
-                           :quote-count 0 :bookmark-count 0 :view-count 0))
-               (standalone '(:kind tweet
-                             :id "200"
-                             :text "Independent post"
-                             :author-name "Bob"
-                             :author-handle "bob"
-                             :reply-count 0 :retweet-count 0 :like-count 0
-                             :quote-count 0 :bookmark-count 0 :view-count 0)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list (list parent reply followup standalone))))
-      (goto-char (point-min))
-      (let* ((reply-pos (save-excursion (search-forward "Reply body text") (point)))
-             (followup-pos (save-excursion (search-forward "Chained reply") (point)))
-             (standalone-pos (save-excursion (search-forward "Independent post") (point)))
-             (sep-pos (save-excursion
-                        (goto-char (point-min))
-                        (and (search-forward chirp-tweet-separator nil t)
-                             (match-beginning 0)))))
-        (should sep-pos)
-        (should (> sep-pos followup-pos))
-        (should (< sep-pos standalone-pos))
-        (should-not (string-match-p
-                     (regexp-quote chirp-tweet-separator)
-                     (buffer-substring-no-properties (point-min) followup-pos)))
-        (should (> reply-pos (point-min)))))))
-
 (ert-deftest chirp-render-social-and-reply-handles-are-clickable ()
   "Retweeted-by and thread replying-to handles should open profiles."
   (let ((retweeted (chirp-test--sample-retweeted-tweet))
@@ -1519,7 +1434,7 @@
       (should (eq (get-text-property (1- (point)) 'pointer) 'hand)))))
 
 (ert-deftest chirp-view-current-entry-overlay-tracks-active-entry ()
-  "Active entry highlighting should follow point and clear on separators."
+  "Active entry highlighting follows point after a view is redrawn."
   (let ((tweets (list
                  '(:kind tweet :id "100" :text "First" :author-name "Alice" :author-handle "alice"
                    :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0 :bookmark-count 0 :view-count 0)
@@ -1542,10 +1457,9 @@
         (chirp-render-into-buffer (current-buffer) "Test" nil
                                   (lambda () (chirp-render-insert-tweet-list tweets)))
         (should-not (overlay-buffer old)))
-      (search-forward chirp-tweet-separator)
-      (goto-char (match-beginning 0))
+      (goto-char (chirp-entry-position-by-id "101"))
       (chirp--update-current-entry-overlay)
-      (should-not (overlay-buffer chirp--current-entry-overlay)))))
+      (should (equal (overlay-start chirp--current-entry-overlay) (point))))))
 
 (ert-deftest chirp-render-sliced-media-grid-stays-single-row-with-overflow-badge ()
   "Overflowing media lists should stay on one row with a clickable `+N' badge."
@@ -1554,7 +1468,8 @@
                                            :url (format "img-%d.jpg" i)))))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-thumbnail-image)
+      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+                ((symbol-function 'chirp-media-thumbnail-image)
                  (lambda (media)
                    `(image :type png :file ,(plist-get media :url))))
                 ((symbol-function 'chirp-media-thumbnail-placeholder-image)
@@ -1643,7 +1558,8 @@
       (pcase-let ((`(,room ,visible ,badge) case))
         (with-temp-buffer
           (chirp-view-mode)
-          (cl-letf (((symbol-function 'chirp-media-thumbnail-image)
+          (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+                    ((symbol-function 'chirp-media-thumbnail-image)
                      (lambda (item) (list 'image :width (plist-get item :width))))
                     ((symbol-function 'image-size) (lambda (img &rest _) (cons (plist-get (cdr img) :width) 40)))
                     ((symbol-function 'chirp-media-overflow-badge-image) #'ignore)
@@ -1658,8 +1574,8 @@
                        (lambda (items index &rest _) (should (eq items media)) (should (= index visible)))))
               (call-interactively (key-binding (kbd "RET"))))))))))
 
-(ert-deftest chirp-render-insert-tweet-list-links-sibling-replies-without-separator ()
-  "Sibling replies to the same root in one conversation should share no separator."
+(ert-deftest chirp-render-insert-tweet-list-links-sibling-replies-across-pages ()
+  "Appended sibling replies link to the original parent."
   (pcase-let* ((`(,parent ,reply1) (chirp-test--sample-adjacent-reply-tweets))
                (reply2 '(:kind tweet
                          :id "102"
@@ -1670,14 +1586,7 @@
                          :author-name "Carol"
                          :author-handle "carol"
                          :reply-count 0 :retweet-count 0 :like-count 0
-                         :quote-count 0 :bookmark-count 0 :view-count 0))
-               (standalone '(:kind tweet
-                             :id "200"
-                             :text "Next topic"
-                             :author-name "Bob"
-                             :author-handle "bob"
-                             :reply-count 0 :retweet-count 0 :like-count 0
-                             :quote-count 0 :bookmark-count 0 :view-count 0)))
+                         :quote-count 0 :bookmark-count 0 :view-count 0)))
     (with-temp-buffer
       (chirp-view-mode)
       (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
@@ -1687,18 +1596,11 @@
           (setq reply1 (plist-put reply1 :author-handle "dingyi"))
           (setq reply1 (plist-put reply1 :conversation-id "100"))
           (chirp-render-insert-tweet-list (list parent reply1))
-          (chirp-render-insert-tweet-list (list reply2 standalone) reply1)))
+          (chirp-render-insert-tweet-list (list reply2) reply1)))
       (goto-char (point-min))
       (should (search-forward "↳ replying to @dingyi above" nil t))
       (should (search-forward "↳ replying to @DingYi above" nil t))
-      (should (equal (get-text-property (1- (point)) 'chirp-reply-parent-id) "100"))
-      (let ((sibling-pos (point))
-            (sep-pos (save-excursion
-                       (goto-char (point-min))
-                       (and (search-forward chirp-tweet-separator nil t)
-                            (match-beginning 0)))))
-        (should sep-pos)
-        (should (> sep-pos sibling-pos))))))
+      (should (equal (get-text-property (1- (point)) 'chirp-reply-parent-id) "100")))))
 
 (provide 'chirp-render-test)
 

@@ -14,6 +14,7 @@
 
 (require 'cl-lib)
 (require 'subr-x)
+(require 'svg)
 (require 'text-property-search)
 (require 'url-parse)
 (require 'chirp-core)
@@ -98,29 +99,6 @@
 (defface chirp-social-context-face
   '((t :inherit shadow))
   "Face used for home/following social context lines."
-  :group 'chirp)
-
-(defface chirp-thread-divider-face
-  '((t :inherit shadow))
-  "Face used for separators inside thread views."
-  :group 'chirp)
-
-(defface chirp-tweet-separator-face
-  '((t :inherit chirp-thread-divider-face))
-  "Face used for separators between tweet list entries."
-  :group 'chirp)
-
-(defcustom chirp-tweet-separator "- - - - - - - - - - - -"
-  "Separator text inserted between tweets in list views.
-
-Set this to nil or an empty string to disable tweet separators."
-  :type '(choice (const :tag "No separator" nil)
-                 (string :tag "Separator text"))
-  :group 'chirp)
-
-(defcustom chirp-tweet-separator-indent 6
-  "Number of leading spaces before tweet list separators."
-  :type 'integer
   :group 'chirp)
 
 (defface chirp-profile-view-active-face
@@ -735,6 +713,29 @@ COVER-WIDTH sizes an article cover to the window at its 5:2 aspect ratio."
   "Return the displayed author avatar width in pixels, or nil."
   (and chirp-show-avatars (display-images-p) chirp-avatar-size))
 
+(defun chirp-render--author-prefix (avatar-size &optional prefix)
+  "Return a body prefix for AVATAR-SIZE after optional PREFIX.
+A nil AVATAR-SIZE leaves PREFIX unchanged."
+  (if avatar-size
+      (concat prefix (propertize " " 'display `(space :width (,avatar-size))) " ")
+    prefix))
+
+(defun chirp-render-insert-like-icon (prefix)
+  "Insert a like icon and return the following content inset after PREFIX.
+Use an avatar-sized heart on graphical displays and a text heart in terminals."
+  (if (and (display-images-p) (image-type-available-p 'svg))
+      (let* ((size (max 1 chirp-avatar-size))
+             (svg (svg-create size size :viewBox "0 0 24 24")))
+        (svg-node svg 'path
+                  :d "M12 21 C10 19 2 14 2 8 C2 2 9 1 12 6 C15 1 22 2 22 8 C22 14 14 19 12 21 Z"
+                  :fill (face-foreground 'chirp-liked-metric-face nil t))
+        (insert-image (svg-image svg :scale 1.0 :ascent 'center)
+                      (propertize "♥" 'face 'chirp-liked-metric-face))
+        (insert " ")
+        (chirp-render--author-prefix size prefix))
+    (insert (propertize "♥ " 'face 'chirp-liked-metric-face))
+    (concat prefix (make-string (string-width "♥ ") ?\s))))
+
 (defun chirp-render-insert-author (name handle avatar-url)
   "Insert an author header with NAME, HANDLE and AVATAR-URL."
   (let ((start (point)))
@@ -903,9 +904,8 @@ Remember how to refit it if any of its contents depend on window width."
     (let ((start (point)) (chirp-render--fit-range (cons 0 most-positive-fixnum)))
       (apply draw args)
       (pcase-let ((`(,low . ,high) chirp-render--fit-range))
-        (when (and (< start (1- (point))) (or (> low 0) (< high most-positive-fixnum)))
-          ;; Separators may consume the final blank line between entries.
-          (put-text-property start (1- (point)) 'chirp-render--fit (list low high draw args)))))))
+        (when (and (< start (point)) (or (> low 0) (< high most-positive-fixnum)))
+          (put-text-property start (point) 'chirp-render--fit (list low high draw args)))))))
 
 (defun chirp-render--refit-window ()
   "Refit entries before redisplay can wrap their slices at the new width."
@@ -930,8 +930,7 @@ Remember how to refit it if any of its contents depend on window width."
                 (pcase-let ((`(,_ ,_ ,draw ,args) (prop-match-value region)))
                   (goto-char (prop-match-beginning region))
                   (delete-region (point) (prop-match-end region))
-                  (apply #'chirp-render-fit-entry draw args)
-                  (delete-char -1)))))
+                  (apply #'chirp-render-fit-entry draw args)))))
           (mapc #'chirp-restore-window-state states)
           (chirp--update-current-entry-overlay))))))
 
@@ -962,27 +961,34 @@ growing.  TERMINAL supplies the corresponding limit in character columns."
 (defconst chirp-render--media-grid-gap 6
   "Horizontal pixel gap between adjacent media thumbnails in one row.")
 
-(defun chirp-render-insert-avatar-strip (actors &optional prefix)
-  "Insert one row of ACTORS' avatars in order, indented with PREFIX."
-  (when-let* ((actors) (chirp-show-avatars) ((display-images-p))
-              (width (chirp-render--media-grid-max-width
-                      prefix (- (* (length actors) (+ (max 1 chirp-avatar-size)
-                                                      chirp-render--media-grid-gap))
-                                chirp-render--media-grid-gap))))
+(defun chirp-render-insert-avatar-strip (actors &optional prefix inline)
+  "Insert ACTORS' avatars in order, indented with PREFIX.
+Show user handles when images are unavailable or avatars are hidden.
+With INLINE, omit the final newline.  Return non-nil if anything was inserted."
+  (when actors
     (let* ((start (point))
+           (images (and chirp-show-avatars (display-images-p)))
            (size (max 1 chirp-avatar-size))
            (gap chirp-render--media-grid-gap)
-           (capacity (/ (+ width gap) (+ size gap)))
-           (space (propertize " " 'display `(space :width (,gap)))))
-      (when (> capacity 0)
-        (cl-loop for actor in actors repeat capacity
-                 for first = t then nil
-                 unless first do (insert space)
-                 do (let ((start (point)))
-                      (chirp-render--insert-avatar (plist-get actor :avatar-url) size)
-                      (chirp-render--mark-author-region start (point) (plist-get actor :handle))))
-        (insert "\n")
-        (chirp-render-indent start (point) prefix)))))
+           (width (when images
+                    (chirp-render--media-grid-max-width
+                     prefix (- (* (length actors) (+ size gap)) gap))))
+           (capacity (if images (if width (/ (+ width gap) (+ size gap)) 0) (length actors)))
+           (space (if images (propertize " " 'display `(space :width (,gap))) " ")))
+      (cl-loop for actor in actors repeat capacity
+               for handle = (plist-get actor :handle)
+               unless (= (point) start) do (insert space)
+               do (let ((from (point)))
+                    (if images
+                        (chirp-render--insert-avatar (plist-get actor :avatar-url) size)
+                      (insert (propertize (if handle (concat "@" handle)
+                                            (or (plist-get actor :name) "Unknown"))
+                                          'face 'chirp-handle-face)))
+                    (chirp-render--mark-author-region from (point) handle)))
+      (when (> (point) start)
+        (unless inline (insert "\n"))
+        (chirp-render-indent start (point) prefix)
+        t))))
 
 (defconst chirp-render--media-overflow-card-width 48
   "Pixel width of the `+N' overflow badge card at the end of a single-row strip.")
@@ -1066,7 +1072,7 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
      (lambda ()
        (let ((start (point))
              (prefix (if (and prefix prefix-face) (propertize prefix 'face prefix-face) prefix)))
-         (if chirp-show-tweet-media
+         (if (and chirp-show-tweet-media (display-images-p))
              (chirp-render--insert-media-grid media-list prefix)
            (cl-loop for media in media-list for index from 0
                     do (unless (zerop index) (insert "\n"))
@@ -1099,9 +1105,7 @@ reply with its matched rule."
   (let* ((start (point))
          (outer-prefix prefix)
          (avatar-size (chirp-render--author-avatar-size))
-         (prefix (if avatar-size
-                     (concat prefix (propertize " " 'display `(space :width (,avatar-size))) " ")
-                   prefix))
+         (prefix (chirp-render--author-prefix avatar-size prefix))
          (author (plist-get tweet :author-name))
          (handle (plist-get tweet :author-handle))
          (retweeted-by (plist-get tweet :retweeted-by))
@@ -1174,19 +1178,6 @@ Indent the card with PREFIX."
   (chirp-render-fit-entry #'chirp-render--insert-tweet tweet :prefix prefix
                           :show-reply-context notification-context))
 
-(defun chirp-render-insert-tweet-separator ()
-  "Insert the configured separator between tweet list entries."
-  (when (and (stringp chirp-tweet-separator) (not (string-empty-p chirp-tweet-separator)))
-    ;; Drop the trailing blank line from the previous tweet so the separator
-    ;; sits directly between entries without extra blank lines above or below.
-    (when (and (> (point) (1+ (point-min)))
-               (eq (char-before (point)) ?\n)
-               (eq (char-before (1- (point))) ?\n))
-      (delete-char -1))
-    (let ((start (point)))
-      (insert (propertize chirp-tweet-separator 'face 'chirp-tweet-separator-face) "\n")
-      (chirp-render-indent start (point) (make-string (max 0 chirp-tweet-separator-indent) ?\s)))))
-
 (defvar-local chirp-render--reply-parents nil
   "Post IDs and conversation/author pairs in the current reply chain.")
 
@@ -1208,10 +1199,6 @@ FILTERED associates revealed tweets with their matched rule labels."
                       (cons conversation (downcase handle)))))
            (parent (and key (gethash key chirp-render--reply-parents))))
       (unless parent
-        ;; A section heading already separates the posts on either side.
-        (when (and chirp-render--last-tweet (not (bobp))
-                   (get-text-property (1- (point)) 'chirp-entry-item))
-          (chirp-render-insert-tweet-separator))
         (clrhash chirp-render--reply-parents))
       (chirp-render-fit-entry
        #'chirp-render--insert-tweet tweet :prefix (and parent chirp-render-list-reply-prefix) :reply-parent parent
@@ -1235,14 +1222,15 @@ The first post in TAIL is the last previously displayed post."
   (insert (propertize (format "%s %d filtered %s"
                               (if expanded "Hide" "Show") count
                               (if (= count 1) "reply" "replies"))
-                      'face 'chirp-thread-divider-face 'chirp-replies-heading t
+                      'face 'shadow 'chirp-replies-heading t
                       'pointer 'hand 'mouse-face 'highlight
                       'help-echo "RET or click to toggle filtered replies")
           "\n\n"))
 
 (defun chirp-render-insert-user-summary (user)
   "Insert USER summary."
-  (let ((start (point)))
+  (let* ((start (point))
+         (prefix (chirp-render--author-prefix (chirp-render--author-avatar-size))))
     (chirp-render-insert-author (plist-get user :name) (plist-get user :handle)
                                 (plist-get user :avatar-url))
     (insert "\n")
@@ -1289,6 +1277,8 @@ The first post in TAIL is the last previously displayed post."
         (chirp-render--mark-url-region start (point) url))
       (insert "\n"))
     (insert "\n")
+    (chirp-render-indent start (point) prefix)
+    (put-text-property start (1+ start) 'line-prefix nil)
     (chirp-render-mark-entry start (point) user)))
 
 (provide 'chirp-render)

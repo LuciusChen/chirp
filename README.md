@@ -53,12 +53,20 @@ Use `M-x chirp-open-url` to open a post, profile, list, or search from a copied 
 
 ## Keys
 
+Use `x h` to switch between For You, Following and your pinned timelines. Use `x s` to add a topic, list or community from the timelines X currently offers. Adding a timeline updates your X account. Use `M-x chirp-list` to browse a list without pinning it.
+
+The timeline pickers provide native completion group headings for Home, List, Topic, and Community. Completion interfaces that support grouping, such as Vertico, show these headings and preserve X account order within each group.
+
+Profile headers and follower/following user cards align their details with the author name beside the avatar, including wrapped descriptions. The avatar gutter is display-only, so the cursor starts at the text. Hiding avatars removes the gutter; profile tabs remain separate from the header.
+
+Like notifications show an avatar-sized heart with the liking users' avatars to its right. Terminal Emacs uses a text heart and user handles; hiding avatars also shows handles. These handles open the users' profiles. Terminal posts keep image/video descriptions and media actions as text entries, without pixel-based image grids or avatar spacing.
+
 Each Timeline menu destination has its own buffer for the current account. For You, Following, Me, Bookmarks and Liked keep their reading position and loaded pages when you switch away. Lists are identified by list ID, searches by query and ordering, and notifications by tab. Selecting an open view returns to it immediately. Press `g` to refresh it. Refreshing a profile or its follower and following lists clears that profile’s cached pages.
 
 Scrolling near the bottom of a paginated view loads older entries and keeps your reading position. The timeline’s mode line shows the loading status even as avatars and previews appear. The default threshold is 160 characters from the end of the buffer. Set `chirp-auto-load-distance` to `0` to wait for the very bottom or to `nil` for manual paging with `N`. When a timeline page contains only previously loaded posts, including muted posts, Chirp tries the next cursor, fetching at most three pages per load. After switching accounts, press `g` in an old view before acting on a post or author.
 
 - `g`: refresh the current view. For You uses the full batch X returned, keeps its recommendation order, and scrolls to the first newly added visible post. When every recommendation is already loaded or hidden, your reading position stays put. Following merges new posts at the top.
-- `TAB`: switch between Home and Following, toggle between `Top` and `Latest` in search buffers, cycle notification tabs (`All`, `Verified`, `Mentions`), or cycle profile tabs (`Posts`, `Replies`, `Highlights`, `Media`, `Likes`).
+- `TAB`: choose a home or pinned timeline, toggle between `Top` and `Latest` in search buffers, cycle notification tabs (`All`, `Verified`, `Mentions`), or cycle profile tabs (`Posts`, `Replies`, `Highlights`, `Media`, `Likes`).
 - `n` / `p`: move to the next or previous entry; at the end of a paginated view, `n` loads the next page.
 - `N`: load older entries in timelines, searches, lists, profiles, threads, notifications, and follower lists (also retries a failed page load).
 - `q`: leave the current view. Menu buffers stay available when you return.
@@ -96,7 +104,7 @@ You can send an image with an empty text body. Chirp submits drafts over 280 wei
 
 ## Notifications
 
-Press `i` or run `M-x chirp-notifications` to open Notifications. Press `TAB` to switch between X’s All, Verified, and Mentions feeds. Refreshing or loading older entries uses the selected tab. Replies, mentions, and quotes use the same post layout as the timeline, including media, quoted posts, and the reply, repost, like, quote, and bookmark buttons. Use `n` and `p` to move between notifications. Press `RET` on a reply to open its thread with point on that reply. Earlier posts returned by X appear above it, oldest first, and subsequent replies appear below it. The thread uses the timeline’s reply indentation and separators. When X identifies automatic recipients, they appear in the reply context and the body keeps mentions written by the author. Press `RET` on a `↳ replying to … above` line to jump to the parent post.
+Press `i` or run `M-x chirp-notifications` to open Notifications. Press `TAB` to switch between X’s All, Verified, and Mentions feeds. Refreshing or loading older entries uses the selected tab. Replies, mentions, and quotes use the same post layout as the timeline, including media, quoted posts, and the reply, repost, like, quote, and bookmark buttons. Use `n` and `p` to move between notifications. Press `RET` on a reply to open its thread with point on that reply. Earlier posts returned by X appear above it, oldest first, and subsequent replies appear below it. The thread uses the timeline’s reply indentation. When X identifies automatic recipients, they appear in the reply context and the body keeps mentions written by the author. Press `RET` on a `↳ replying to … above` line to jump to the parent post.
 
 Replies show the recipient on a separate line below the author. In graphical Emacs, the author has a clickable avatar. Likes and other group notifications show the avatars X supplied, in order, up to the width of the window. Press `RET` or `A` on an avatar to open that profile. On a linked activity, `o` opens the post in your browser. The notification text gives the total when X includes it. When several windows show the same buffer, the avatar row fits the narrowest window.
 
@@ -160,14 +168,7 @@ After changing the Lisp option or editing the file externally, refresh a view wi
 
 Post text, media, and actions line up with the author’s name. The left indent is display-only, so moving up or down lands on content, including on wrapped lines and image slices. Tweet actions appear below the post without underlines and highlight on mouseover. Likes, reposts, and bookmarks use distinct colors when active.
 
-Independent posts in list views are separated by a divider line (adjacent reply chains stay grouped without a divider between them). Notifications use the same divider between entries and align group activity with post notifications. To customize or disable the separator:
-
-```elisp
-(setq chirp-tweet-separator "- - - - - - - - - - - -"
-      chirp-tweet-separator-indent 6)
-```
-
-Set `chirp-tweet-separator` to `nil` or `""` to turn separators off. To disable highlighting on the active entry's header line:
+A blank line separates posts in timelines, threads, and notifications. To disable highlighting on the active entry's header line:
 
 ```elisp
 (setq chirp-highlight-current-entry nil)
