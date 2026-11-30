@@ -91,6 +91,8 @@ Scrolling near the bottom of a paginated view loads older entries and keeps your
 - `o`: open the current item in a browser.
 - Mouse: clicking post text (including quoted text) places point; clicking handles, hashtags, quote headings, links, thumbnails, profile tabs, or tweet action metrics activates that target.
 
+Drafts open in a temporary window below your timelines. Sending or cancelling returns the window to its previous layout and reading position, including when a display rule reuses an existing window.
+
 Inside the compose buffer:
 
 - `C-c C-a`: attach an image file (up to 4).

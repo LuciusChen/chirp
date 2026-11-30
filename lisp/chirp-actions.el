@@ -19,6 +19,7 @@
 (require 'chirp-render)
 (require 'chirp-spam-rules)
 (require 'chirp-timeline)
+(require 'chirp-thread)
 (declare-function chirp "chirp" ())
 (declare-function chirp-me "chirp" ())
 
@@ -948,6 +949,18 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
     (user-error "No post sent from this session"))
   (chirp-thread-open (cdr chirp-actions--last-sent)))
 
+(defconst chirp-compose--display-action
+  '((display-buffer-reuse-window display-buffer-in-side-window display-buffer-same-window
+     display-buffer-no-window)
+    (side . bottom) (window-height . 0.3))
+  "Display drafts below the timelines, falling back to the invoking window.")
+
+(defun chirp-compose--discard (draft)
+  "Restore windows showing DRAFT and dispose of its attachments and buffer."
+  (with-current-buffer draft (set-buffer-modified-p nil))
+  (when (get-buffer-window draft t) (quit-windows-on draft))
+  (kill-buffer draft))
+
 (defun chirp-compose-send ()
   "Send this draft and release its attachments after confirmed success."
   (interactive)
@@ -976,7 +989,11 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
                             (if (string-match-p "outcome is unknown" reason)
                                 "Check your posts with C-c C-o before retrying"
                               "Draft retained · C-c C-c retry · C-c C-k cancel")))
-                    (display-buffer draft))
+                    (unless (get-buffer-window draft t)
+                      (display-buffer
+                       draft (append chirp-compose--display-action
+                                     `((inhibit-same-window . ,(not (eq source (window-buffer))))
+                                       (allow-no-window . t))))))
                   (chirp-actions--show-error reason)))
       (condition-case err
           (chirp-backend-compose
@@ -985,9 +1002,7 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
            :callback (lambda (data _envelope)
                        (chirp-backend-clear-cache)
                        (when (buffer-live-p draft)
-                         (when (get-buffer-window draft t) (chirp-compose--hide draft source))
-                         (with-current-buffer draft (set-buffer-modified-p nil))
-                         (kill-buffer draft))
+                         (chirp-compose--discard draft))
                        (if-let* ((id (plist-get data :id))
                                  ((equal session (chirp-x-session-key))))
                            (progn
@@ -997,41 +1012,7 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
            :errback #'restore)
         (error (restore (error-message-string err))))
       (when (and (buffer-live-p draft) (buffer-local-value 'chirp-compose-sending draft))
-        (chirp-compose--hide draft source)))))
-
-(defun chirp-compose--other-window-showing-buffer (buffer &optional except-window)
-  "Return a live window showing BUFFER other than EXCEPT-WINDOW, or nil."
-  (cl-find-if
-   (lambda (window)
-     (and (not (eq window except-window))
-          (eq (window-buffer window) buffer)))
-   (window-list nil 'no-minibuf)))
-
-(defun chirp-compose--hide (buffer &optional restore-buffer)
-  "Hide compose BUFFER and restore RESTORE-BUFFER when possible."
-  (when (buffer-live-p buffer)
-    (let ((window (get-buffer-window buffer t))
-          (restore (and (buffer-live-p restore-buffer)
-                        (not (eq buffer restore-buffer))
-                        restore-buffer)))
-      (when window
-        (let ((other-restore-window
-               (and restore
-                    (chirp-compose--other-window-showing-buffer
-                     restore
-                     window))))
-          (cond
-           ((and other-restore-window
-                 (not (one-window-p t)))
-            (condition-case nil
-                (delete-window window)
-              (error
-               (set-window-buffer window restore))))
-           (restore
-            (set-window-buffer window restore))
-           (t
-            (switch-to-prev-buffer window)))))
-      (bury-buffer buffer))))
+        (quit-windows-on draft)))))
 
 (defun chirp-compose-cancel ()
   "Cancel the current draft."
@@ -1040,10 +1021,7 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
   (when (or (and (string-blank-p (chirp-compose--current-body))
                  (null chirp-compose-attachments))
             (yes-or-no-p "Discard this draft? "))
-    (let ((draft (current-buffer)))
-      (chirp-compose--hide draft chirp-compose-source-buffer)
-      (with-current-buffer draft (set-buffer-modified-p nil))
-      (kill-buffer draft))))
+    (chirp-compose--discard (current-buffer))))
 
 (defun chirp-compose--view-buffer-p (buffer)
   "Return non-nil when BUFFER is a live Chirp view buffer."
@@ -1072,7 +1050,7 @@ When TWEET is non-nil, use it as the reply or quote target."
   (let* ((source (chirp-compose--source-buffer))
          (session (with-current-buffer source (chirp-actions--write-session)))
          (buffer (generate-new-buffer "*chirp compose*")))
-    (pop-to-buffer buffer)
+    (pop-to-buffer buffer chirp-compose--display-action)
     (with-current-buffer buffer
       (chirp-compose-mode)
       (setq-local chirp-compose--session session)
