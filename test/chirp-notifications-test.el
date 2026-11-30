@@ -1,6 +1,7 @@
 ;;; chirp-notifications-test.el --- Tests for Chirp notifications -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
+;; SPDX-License-Identifier: MIT
 
 ;;; Code:
 
@@ -390,7 +391,5 @@
           (chirp-load-more)
           (should (equal (nreverse requests)
                          '(("All" nil) ("Verified" nil) ("Mentions" nil) ("Mentions" "next")))))))))
-
-(provide 'chirp-notifications-test)
 
 ;;; chirp-notifications-test.el ends here

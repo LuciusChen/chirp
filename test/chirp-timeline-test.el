@@ -1,6 +1,7 @@
 ;;; chirp-timeline-test.el --- Tests for timeline loading -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
+;; SPDX-License-Identifier: MIT
 
 ;;; Code:
 
@@ -1271,7 +1272,5 @@
       (when-let* ((buf (find-buffer-visiting file))) (kill-buffer buf))
       (kill-buffer view)
       (delete-file file))))
-
-(provide 'chirp-timeline-test)
 
 ;;; chirp-timeline-test.el ends here

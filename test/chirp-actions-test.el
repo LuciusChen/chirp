@@ -1,6 +1,7 @@
 ;;; chirp-actions-test.el --- Tests for compose actions -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
+;; SPDX-License-Identifier: MIT
 
 ;;; Code:
 
@@ -1304,7 +1305,5 @@ Return a list of (compose source foreign)."
          (let ((current-prefix-arg '(4))) (call-interactively (key-binding (kbd "a"))))
          (should (equal write '("1.1/lists/members/destroy.json"
                                 ("list_id" . "4") ("screen_name" . "alice")))))))))
-
-(provide 'chirp-actions-test)
 
 ;;; chirp-actions-test.el ends here

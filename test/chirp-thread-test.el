@@ -1,6 +1,7 @@
 ;;; chirp-thread-test.el --- Tests for Chirp thread loading -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
+;; SPDX-License-Identifier: MIT
 
 ;;; Code:
 
@@ -572,7 +573,5 @@
                                  (chirp-thread-filter-user-tweets tweets))
                          '("1" "4"))))
       (delete-file file))))
-
-(provide 'chirp-thread-test)
 
 ;;; chirp-thread-test.el ends here

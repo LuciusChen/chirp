@@ -1,6 +1,6 @@
 ;;; chirp-profile.el --- Profile view for chirp -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:

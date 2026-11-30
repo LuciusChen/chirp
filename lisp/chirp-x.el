@@ -1,6 +1,6 @@
 ;;; chirp-x.el --- X web API transport for Chirp -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:

@@ -1,25 +1,49 @@
 ;;; chirp.el --- Browse X timelines -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
-;; Author: lucius
+;; Author: Lucius Chen <chenyh572@gmail.com>
+;; Assisted-by: OpenAI Codex:gpt-6
+;; Maintainer: Lucius Chen <chenyh572@gmail.com>
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1") (transient "0.4.3"))
 ;; Keywords: convenience, comm
 ;; URL: https://github.com/LuciusChen/chirp
 
+;; Permission is hereby granted, free of charge, to any person obtaining a copy
+;; of this software and associated documentation files (the "Software"), to deal
+;; in the Software without restriction, including without limitation the rights
+;; to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+;; copies of the Software, and to permit persons to whom the Software is
+;; furnished to do so, subject to the following conditions:
+;;
+;; The above copyright notice and this permission notice shall be included in all
+;; copies or substantial portions of the Software.
+;;
+;; THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+;; IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+;; FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+;; AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+;; LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+;; OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+;; SOFTWARE.
+
 ;;; Commentary:
 
-;; chirp.el is a lightweight X/Twitter browser for Emacs.  It retrieves data directly from X and renders timelines,
-;; tweet threads, and profiles inside special-mode buffers.
+;; Run M-x chirp to browse For You, Following, and pinned X timelines.
+;; Open a post to read its thread, reply, or quote it.  Use M-x chirp-login
+;; to connect an X account and M-x chirp-notifications to browse its activity.
 
 ;;; Code:
 
 (eval-and-compile
+  ;; A source checkout keeps its modules in lisp/.  MELPA installs them
+  ;; alongside this file.
   (let* ((file (or load-file-name (buffer-file-name) default-directory))
-         (dir (file-name-directory (file-truename file))))
-    (add-to-list 'load-path (expand-file-name "lisp" dir))))
+         (dir (expand-file-name "lisp" (file-name-directory (file-truename file)))))
+    (when (file-directory-p dir)
+      (add-to-list 'load-path dir))))
 
 (require 'browse-url)
 (require 'subr-x)

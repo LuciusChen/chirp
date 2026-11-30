@@ -1,6 +1,6 @@
 ;;; chirp-spam-rules.el --- Content filters for Chirp -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:

@@ -1,6 +1,7 @@
 ;;; chirp-profile-test.el --- Tests for Chirp profile loading -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
+;; SPDX-License-Identifier: MIT
 
 ;;; Code:
 
@@ -122,7 +123,5 @@
           (should (= 1 (how-many "@a" (point-min) (point-max))))
           (should (= 1 (how-many "@b" (point-min) (point-max))))
           (should chirp--timeline-exhausted-p))))))
-
-(provide 'chirp-profile-test)
 
 ;;; chirp-profile-test.el ends here

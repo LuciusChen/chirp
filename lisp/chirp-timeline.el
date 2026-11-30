@@ -1,6 +1,6 @@
 ;;; chirp-timeline.el --- Timeline views for chirp -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:
@@ -13,10 +13,9 @@
 (require 'chirp-core)
 (require 'chirp-backend)
 (require 'chirp-render)
+(require 'chirp-notifications)
 (require 'chirp-spam-rules)
 (require 'chirp-x)
-
-(declare-function chirp-notifications-open "chirp-notifications" (&optional buffer tab))
 
 (defvar-local chirp-timeline--unfiltered nil
   "Loaded posts before local rules, including posts hidden on older pages.")

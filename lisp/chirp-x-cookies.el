@@ -1,6 +1,6 @@
 ;;; chirp-x-cookies.el --- Import X session cookies from local browsers -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:

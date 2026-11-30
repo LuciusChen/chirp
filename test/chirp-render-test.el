@@ -1,6 +1,7 @@
 ;;; chirp-render-test.el --- Tests for Chirp rendering helpers -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
+;; SPDX-License-Identifier: MIT
 
 ;;; Code:
 
@@ -1601,7 +1602,5 @@
       (should (search-forward "↳ replying to @dingyi above" nil t))
       (should (search-forward "↳ replying to @DingYi above" nil t))
       (should (equal (get-text-property (1- (point)) 'chirp-reply-parent-id) "100")))))
-
-(provide 'chirp-render-test)
 
 ;;; chirp-render-test.el ends here

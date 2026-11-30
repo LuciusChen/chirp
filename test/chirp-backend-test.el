@@ -1,6 +1,7 @@
 ;;; chirp-backend-test.el --- Tests for Chirp backend caching -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
+;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:
 
@@ -1785,7 +1786,5 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
             (should (eq uploaded (not (null operation))))
             (should (eq (stringp failure) (null operation)))))
       (delete-file file))))
-
-(provide 'chirp-backend-test)
 
 ;;; chirp-backend-test.el ends here

@@ -1,6 +1,7 @@
 ;;; chirp-media-test.el --- Tests for Chirp media prefetch helpers -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
+;; SPDX-License-Identifier: MIT
 
 ;;; Code:
 
@@ -621,7 +622,5 @@ rerender and creates a CPU loop."
         (setenv "WAYLAND_DISPLAY" wayland)
         (chirp-media--copy-image-file file)
         (should (equal invoked (if wayland "wl-copy" "xclip")))))))
-
-(provide 'chirp-media-test)
 
 ;;; chirp-media-test.el ends here

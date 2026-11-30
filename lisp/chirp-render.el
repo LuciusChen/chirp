@@ -1,6 +1,6 @@
 ;;; chirp-render.el --- Rendering helpers for chirp -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:
@@ -8,9 +8,6 @@
 ;; Shared text, link, tweet, and media rendering for Chirp view buffers.
 
 ;;; Code:
-
-(declare-function nerd-icons-faicon "nerd-icons" (icon-name &rest args))
-(declare-function nerd-icons-mdicon "nerd-icons" (icon-name &rest args))
 
 (require 'cl-lib)
 (require 'subr-x)

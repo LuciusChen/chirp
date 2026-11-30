@@ -1,6 +1,6 @@
 ;;; chirp-core.el --- Shared state and utilities for chirp -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:
@@ -16,6 +16,7 @@
 (require 'browse-url)
 
 (autoload 'chirp-x-session-key "chirp-x")
+(autoload 'chirp-dispatch "chirp-actions" nil t)
 
 (declare-function chirp-open-url "chirp" (url &optional new-window))
 (declare-function chirp-backend-whoami "chirp-backend" (callback &optional errback))
@@ -26,7 +27,6 @@
 (declare-function chirp-profile-following-users "chirp" (handle))
 (declare-function chirp-thread-open "chirp-thread" (tweet-or-url &optional focus-id buffer))
 (declare-function chirp-thread-add-spam-rule "chirp-spam-rules" ())
-(declare-function chirp-dispatch "chirp-actions" ())
 (declare-function chirp--dispatch-mouse-action "chirp-actions" (event))
 (declare-function chirp-compose-post "chirp-actions" ())
 (declare-function chirp-reply-at-point "chirp-actions" ())
@@ -35,7 +35,7 @@
 (declare-function chirp-toggle-block-at-point "chirp-actions" ())
 (declare-function chirp-toggle-like-at-point "chirp-actions" ())
 (declare-function chirp-toggle-bookmark-at-point "chirp-actions" ())
-(declare-function chirp-add-to-list-at-point "chirp-actions" ())
+(declare-function chirp-add-to-list-at-point "chirp-actions" (&optional remove))
 (declare-function chirp-edit-list "chirp-actions" ())
 (declare-function chirp-translate-at-point "chirp-actions" ())
 (declare-function chirp-copy-url-at-point "chirp-actions" ())
