@@ -177,7 +177,7 @@ Expanded X Articles preserve headings, emphasis, links, and lists. Embedded Mark
 | `chirp-link-card-max-per-tweet` | `1` | Set to `0` to show only inline links for websites. |
 | `chirp-video-player-command` / `chirp-video-player-window-size` | `mpv` if found / `nil` | Choose the player (`nil` opens the browser) and initial mpv size, e.g. `'(1280 . 720)`. |
 | `chirp-media-download-directory` | `~/Downloads/` | Where to save downloaded files. |
-| `chirp-media-render-from-cache-only` / `chirp-media-prefetch-images` | `t` / `t` | Show cached images immediately and fetch missing previews in the background. |
+| `chirp-media-render-from-cache-only` / `chirp-media-prefetch-images` | `t` / `t` | Show cached images immediately and fetch missing previews in the background. Chirp groups downloads so curl can reuse connections. |
 | `chirp-backend-read-cache-ttl` | `15` | Seconds to cache thread, profile, and article reads. |
 
 ## X API notes
