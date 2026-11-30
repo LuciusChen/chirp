@@ -1,5 +1,7 @@
 # chirp.el
 
+It's called Chirp, in loving memory of the name Twitter.
+
 `chirp.el` is an Emacs client for X/Twitter. It fetches data directly from X and renders timelines, threads, profiles, notifications, and media in dedicated `special-mode` and `image-mode` buffers, with editable compose buffers for posting.
 
 ## Quick Start
