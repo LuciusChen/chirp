@@ -84,7 +84,7 @@ Open timelines keep their position and loaded pages. Press `g` for fresh posts. 
 
 Long posts open as previews. Click **Show more** or press `RET` on it to read the full text and its translation inline. Quoted posts expand independently.
 
-Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point. Handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable.
+Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point. Handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable. To change the color of links in post text, customize `chirp-link-face`.
 
 ### Composing
 

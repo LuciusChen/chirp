@@ -47,7 +47,7 @@
   :group 'chirp)
 
 (defface chirp-link-face
-  '((t :inherit link))
+  '((t :inherit (link font-lock-constant-face)))
   "Face used for expanded links."
   :group 'chirp)
 
