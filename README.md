@@ -4,7 +4,7 @@
 
 Chirp is an Emacs client for X/Twitter. Read timelines side by side, follow a thread, or write a post from an Emacs buffer. Chirp talks directly to X’s web API and works in both graphical and terminal Emacs.
 
-![For You and Following open side by side in Emacs, with inline photos, a quoted post, and a Japanese post translated into Chinese.](screenshots/timeline.jpg)
+![For You and Following open side by side in Emacs, with inline photos, a quoted post, and a Japanese post translated into Chinese.](screenshots/timeline.png)
 
 ## Quick start
 
