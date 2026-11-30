@@ -235,6 +235,7 @@ profiles in turn before offering clipboard or manual entry."
       (optional ":443") (or "/" "?" "#" string-end))
   "HTTPS origins whose supported paths Chirp can open.")
 
+;;;###autoload
 (defun chirp-url-target (url)
   "Return the Chirp destination for URL, or nil for unsupported links.
 Use this predicate with `browse-url-handlers' and `chirp-open-url'."

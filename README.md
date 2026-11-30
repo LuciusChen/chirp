@@ -43,10 +43,11 @@ M-x chirp-profile-following-users
 
 If you switch away while `M-x chirp-list` is loading, run it again to pick from the cached lists.
 
-Use `M-x chirp-open-url` to open a post, profile, list, or search from a copied X link. Twitter and common shared-link domains such as `fxtwitter.com` and `fixupx.com` also work. To open supported links from other Emacs buffers in Chirp, add this after loading Chirp. Other links use your usual browser, and `o` in Chirp still opens the current item in that browser.
+Use `M-x chirp-open-url` to open a post, profile, list, or search from a copied X link. Twitter and common shared-link domains such as `fxtwitter.com` and `fixupx.com` also work. With Chirp installed as a package, you can register its URL handler before opening Chirp. Other links use your usual browser, and `o` in Chirp still opens the current item in that browser.
 
 ```elisp
-(add-to-list 'browse-url-handlers '(chirp-url-target . chirp-open-url))
+(with-eval-after-load 'browse-url
+  (add-to-list 'browse-url-handlers '(chirp-url-target . chirp-open-url)))
 ```
 
 ## Keys
