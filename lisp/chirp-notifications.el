@@ -1,6 +1,6 @@
 ;;; chirp-notifications.el --- Desktop notifications for Chirp -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:
@@ -9,9 +9,15 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'seq)
+(require 'chirp-render)
+(require 'chirp-media)
+(require 'chirp-x)
 (require 'chirp-core)
 (require 'chirp-backend)
+
+(defvar chirp-notifications-mode)
 
 (declare-function notifications-notify "notifications" (&rest params))
 
@@ -25,6 +31,9 @@
   :type 'integer
   :group 'chirp)
 
+(defconst chirp-notifications--indent " "
+  "Common left inset for notification entries.")
+
 (defconst chirp-notifications--seen-limit 200
   "Maximum number of notification ids retained for deduplication.")
 
@@ -32,7 +41,10 @@
   "Timer used by `chirp-notifications-mode'.")
 
 (defvar chirp-notifications--checking nil
-  "Non-nil while a notification request is running.")
+  "Identity of the pending notification poll, or nil.")
+
+(defvar chirp-notifications--session nil
+  "Account owning the notification baseline and pending poll.")
 
 (defvar chirp-notifications--initialized nil
   "Non-nil after the first notification response establishes a baseline.")
@@ -40,25 +52,16 @@
 (defvar chirp-notifications--seen-ids nil
   "Recently seen notification ids, newest first.")
 
-(defun chirp-notifications--plain-string (value)
-  "Return VALUE as a string without text properties."
-  (substring-no-properties (format "%s" (or value ""))))
-
-(defun chirp-notifications--kind-label (notification)
-  "Return a display label for NOTIFICATION's activity type."
+(defun chirp-notifications--kind-style (notification)
+  "Return the label and face for NOTIFICATION as a cons cell."
   (pcase (chirp-get notification "type")
-    ("like" "Like")
-    ("follow" "Follow")
-    ("retweet" "Repost")
-    ("mention" "Mention")
-    ("reply" "Reply")
-    ("quote" "Quote")
-    (_ "Notification")))
-
-(defun chirp-notifications--body (notification)
-  "Return the best desktop notification body for NOTIFICATION."
-  (or (chirp-first-nonblank (chirp-get notification "message"))
-      "New X activity."))
+    ("like" '("Like" . chirp-liked-metric-face))
+    ("follow" '("Follow" . chirp-bookmarked-metric-face))
+    ("retweet" '("Repost" . chirp-retweeted-metric-face))
+    ("mention" '("Mention" . chirp-author-face))
+    ("reply" '("Reply" . chirp-author-face))
+    ("quote" '("Quote" . chirp-author-face))
+    (_ '("Notification" . bold))))
 
 (defun chirp-notifications--notify-linux (title body)
   "Display TITLE and BODY through freedesktop notifications."
@@ -87,11 +90,8 @@
 
 (defun chirp-notifications--notify (notification)
   "Display NOTIFICATION using the native platform backend."
-  (let ((title (chirp-notifications--plain-string
-                (format "Chirp · %s"
-                        (chirp-notifications--kind-label notification))))
-        (body (chirp-notifications--plain-string
-               (chirp-notifications--body notification))))
+  (let ((title (concat "Chirp · " (car (chirp-notifications--kind-style notification))))
+        (body (substring-no-properties (or (chirp-get notification "message") ""))))
     (condition-case err
         (pcase system-type
           ('darwin (chirp-notifications--notify-macos title body))
@@ -100,39 +100,93 @@
       (error
        (message "Chirp notification failed: %s" (error-message-string err))))))
 
-(defun chirp-notifications--remember (ids)
-  "Remember IDS while keeping the deduplication list bounded."
-  (setq chirp-notifications--seen-ids
-        (seq-take (delete-dups (append ids chirp-notifications--seen-ids))
-                  chirp-notifications--seen-limit)))
+(defun chirp-notifications--record (notifications)
+  "Record NOTIFICATIONS and announce new activity after the first check."
+  (let (new ids)
+    (dolist (item notifications)
+      (when-let* ((id (chirp-get item "id")) ((not (member id ids))))
+        (push id ids)
+        (when (and chirp-notifications--initialized
+                   (not (member id chirp-notifications--seen-ids)))
+          (push item new))))
+    (setq chirp-notifications--seen-ids
+          (seq-take (delete-dups (append (nreverse ids) chirp-notifications--seen-ids))
+                    chirp-notifications--seen-limit)
+          chirp-notifications--initialized t)
+    (mapc #'chirp-notifications--notify new)))
 
-(defun chirp-notifications--handle-success (notifications _envelope)
-  "Process a successful NOTIFICATIONS response."
-  (setq chirp-notifications--checking nil)
-  (when chirp-notifications-mode
-    (let* ((with-ids (seq-filter
-                      (lambda (notification)
-                        (chirp-get notification "id"))
-                      notifications))
-           (new (and chirp-notifications--initialized
-                     (seq-filter
-                      (lambda (notification)
-                        (not (member (chirp-get notification "id")
-                                     chirp-notifications--seen-ids)))
-                      with-ids)))
-           (ids (mapcar (lambda (notification)
-                          (chirp-get notification "id"))
-                        with-ids)))
-      (chirp-notifications--remember ids)
-      (setq chirp-notifications--initialized t)
-      (dolist (notification (reverse new))
-        (chirp-notifications--notify notification)))))
+(defun chirp-notifications-reset (&optional session)
+  "Discard the pending poll and start a fresh baseline for SESSION."
+  (setq chirp-notifications--session session
+        chirp-notifications--checking nil
+        chirp-notifications--initialized nil
+        chirp-notifications--seen-ids nil))
 
-(defun chirp-notifications--handle-error (message)
-  "Finish a failed notification check with MESSAGE."
-  (setq chirp-notifications--checking nil)
-  (when chirp-notifications-mode
-    (message "Chirp notification check failed: %s" message)))
+(defun chirp-notifications--insert-row (item)
+  "Insert notification ITEM as a tweet or a group activity."
+  (unless (gethash (chirp-get item "tweetId") chirp-deleted-posts)
+    (if-let* ((tweet (chirp-get item "tweet")))
+        (chirp-render-insert-tweet
+         tweet (pcase (chirp-get item "type")
+                 ("quote" "quoted a post")
+                 ("mention" "mentioned you")
+                 (_ (if (chirp-get item "replyToViewer") "replied to you" "replied")))
+         chirp-notifications--indent)
+      (chirp-render-fit-entry #'chirp-notifications--insert-activity item))))
+
+(defun chirp-notifications--insert-activity (item)
+  "Insert a group activity entry for notification ITEM."
+  (let* ((start (point))
+         (id (chirp-get item "tweetId"))
+         (actors (chirp-get item "actors"))
+         (timestamp (when-let* ((ms (chirp-get item "timestampMs")))
+                      (chirp-render-timestamp (cons ms 1000))))
+         (like (equal (chirp-get item "type") "like"))
+         (prefix chirp-notifications--indent)
+         (link (and id '(mouse-face highlight pointer hand help-echo "Open linked post"))))
+    (if like
+        (progn
+          (setq prefix (chirp-render-insert-like-icon prefix))
+          (add-text-properties start (point) link)
+          (chirp-render-insert-avatar-strip actors prefix t)
+          (insert "\n")
+          (when timestamp (insert timestamp "  ")))
+      (pcase-let ((`(,label . ,face) (chirp-notifications--kind-style item)))
+        (insert (apply #'propertize label 'face face link)))
+      (when timestamp (insert "  " timestamp))
+      (insert "\n")
+      (chirp-render-insert-avatar-strip actors prefix))
+    (when-let* ((body (chirp-first-nonblank (chirp-get item "message"))))
+      (dolist (line (split-string body "\n"))
+        (insert (apply #'propertize line link) "\n")))
+    (chirp-render-indent start (point) prefix)
+    (put-text-property start (1+ start) 'line-prefix chirp-notifications--indent)
+    (chirp-render-mark-entry
+     start (point) (list :kind 'activity :id (chirp-get item "id") :tweet-id id
+                         :url (and id (format "https://x.com/i/status/%s" id))))
+    (insert "\n")))
+
+(defun chirp-notifications--prefetch (item buffer)
+  "Prepare tweet media or group avatars for notification ITEM in BUFFER."
+  (if-let* ((tweet (chirp-get item "tweet")))
+      (chirp-render-prepare-tweets (list tweet) buffer)
+    (dolist (actor (chirp-get item "actors"))
+      (chirp-media-prefetch-user actor buffer))))
+
+(defun chirp-notifications-open (&optional buffer tab)
+  "Show the X notifications TAB in BUFFER.  TAB defaults to All."
+  (let* ((tab (or tab "All"))
+         (kind (list 'notifications tab))
+         (title (if (equal tab "All") "Notifications" (concat "Notifications · " tab))))
+    (if buffer
+        (chirp-open-paged-list
+         buffer title (lambda () (chirp-notifications-open buffer tab))
+         (lambda (ok fail cursor)
+           (chirp-backend-notifications ok fail chirp-notifications-max-results cursor tab))
+         (lambda (item) (chirp-get item "id"))
+         #'chirp-notifications--insert-row "No recent notifications."
+         #'chirp-notifications--prefetch kind)
+      (chirp-visit-view kind (lambda (view) (chirp-notifications-open view tab))))))
 
 (defun chirp-notifications-check ()
   "Check once for new account activity."
@@ -140,36 +194,35 @@
   (when (and (not chirp-notifications-mode)
              (called-interactively-p 'interactive))
     (user-error "Enable chirp-notifications-mode first"))
-  (when (and chirp-notifications-mode
-             (not chirp-notifications--checking))
-    (setq chirp-notifications--checking t)
-    (chirp-backend-notifications
-     #'chirp-notifications--handle-success
-     #'chirp-notifications--handle-error
-     (max 1 chirp-notifications-max-results))))
+  (when chirp-notifications-mode
+    (let ((session (chirp-x-session-key)))
+      (unless (equal session chirp-notifications--session)
+        (chirp-notifications-reset session))
+      (when (and session (not chirp-notifications--checking))
+        (let ((poll (setq chirp-notifications--checking (gensym))))
+          (cl-flet ((finish ()
+                      (when (eq poll chirp-notifications--checking)
+                        (setq chirp-notifications--checking nil)
+                        (equal session (chirp-x-session-key)))))
+            (chirp-backend-notifications
+             (lambda (items _) (when (finish) (chirp-notifications--record items)))
+             (lambda (reason)
+               (when (finish) (message "Chirp notification check failed: %s" reason)))
+             (max 1 chirp-notifications-max-results))))))))
 
 ;;;###autoload
 (define-minor-mode chirp-notifications-mode
   "Poll X account activity and display native desktop notifications."
   :global t
   :group 'chirp
-  (if chirp-notifications-mode
-      (progn
-        (when (timerp chirp-notifications--timer)
-          (cancel-timer chirp-notifications--timer))
-        (setq chirp-notifications--initialized nil
-              chirp-notifications--seen-ids nil
-              chirp-notifications--checking nil)
-        (chirp-notifications-check)
-        (let ((interval (max 1 chirp-notifications-interval)))
-          (setq chirp-notifications--timer
-                (run-at-time interval
-                             interval
-                             #'chirp-notifications-check))))
-    (when (timerp chirp-notifications--timer)
-      (cancel-timer chirp-notifications--timer))
-    (setq chirp-notifications--timer nil
-          chirp-notifications--checking nil)))
+  (chirp-notifications-reset)
+  (when (timerp chirp-notifications--timer)
+    (cancel-timer chirp-notifications--timer))
+  (setq chirp-notifications--timer
+        (when chirp-notifications-mode
+          (chirp-notifications-check)
+          (let ((interval (max 1 chirp-notifications-interval)))
+            (run-at-time interval interval #'chirp-notifications-check)))))
 
 (provide 'chirp-notifications)
 

@@ -1,152 +1,160 @@
 # chirp.el
 
-`chirp.el` is an Emacs browser for X/Twitter for people who want to read, search, inspect, and act on posts without leaving Emacs. Browsing views use dedicated Emacs buffers; read-only text views use Chirp's `special-mode` UI, image views use `image-mode`, and compose buffers remain editable. Chirp delegates authentication and data fetching to [`twitter-cli`](https://github.com/public-clis/twitter-cli).
-
-## What you can do
-
-Use Chirp to follow timelines, search and inspect posts, move from a post to its thread, author, profile lists, or media, and perform common post, reply, quote, like, bookmark, and follow actions without leaving Emacs. Optional desktop notifications surface account activity, and translation is available on demand.
-
-Chirp is a client around `twitter-cli`, not a replacement for it: authentication, X API compatibility, and network behavior belong to the CLI. Direct messages are not implemented, and publishing outcomes and account limits remain dependent on the external CLI and X.
+`chirp.el` is an Emacs client for X/Twitter. It fetches data directly from X and renders timelines, threads, profiles, notifications, and media in dedicated `special-mode` and `image-mode` buffers, with editable compose buffers for posting.
 
 ## Quick Start
 
-Chirp requires GNU Emacs 29.1 or newer and `twitter-cli` installed and available as `twitter` or `twitter-cli`.
+Chirp requires GNU Emacs 29.1 or newer with built-in libxml HTML support. GUI Emacs and `emacs -nw` use the same login flow.
 
-### Install `twitter-cli`
-
-If you want the `twitter-cli` fork/version currently used by Chirp before upstream merges land, install the `stable` branch from this fork:
-
-```bash
-uv tool install --force "git+https://github.com/LuciusChen/twitter-cli.git@stable"
-```
-
-If you keep a local checkout and want Chirp to follow that checkout directly:
-
-```bash
-cd ~/repos/twitter-cli
-git switch stable
-uv tool install --force -e .
-```
-
-The editable install is convenient for local development, but remember that the active CLI will follow whatever branch that checkout is currently on.
-
-Chirp auto-detects either executable name by default. If your binary lives elsewhere, customize:
-
-```elisp
-(setq chirp-cli-command "/path/to/twitter")
-```
-
-If Emacs does not inherit your shell `PATH`, Chirp also checks a few common user bin directories such as `~/.local/bin`. You can extend that list with:
-
-```elisp
-(setq chirp-cli-search-paths
-      '("~/.local/bin" "~/bin" "/some/other/bin"))
-```
-
-### Load Chirp
+Load Chirp and run `M-x chirp` to open the For You timeline.
 
 ```elisp
 (add-to-list 'load-path "~/chirp")
 (require 'chirp)
 ```
 
-Run `M-x chirp-home` to open the For You timeline in a dedicated buffer.
+On first use, Chirp checks local browser profiles, starting with running browsers and the system default. It supports Firefox, Zen, LibreWolf, Dia, Arc, Chrome, Brave, Edge, Chromium, and Vivaldi on macOS and Linux. Browser import uses Emacs SQLite support. Encrypted Chromium cookies also require GnuTLS AES-128-CBC in Emacs and the system keychain where applicable.
+
+If no profile provides a working session, the same login offers clipboard import or masked paste. On a desktop, either accepts a copied X request as cURL or its Cookie header containing the session cookies. Over SSH, paste into the terminal when the remote Emacs cannot see the desktop clipboard. Use `C-u M-x chirp-login` to choose a source explicitly, or `chirp-x-cookie-browser` to set a preferred browser.
+
+Chirp saves a verified import to `~/.emacs.d/chirp/auth.json` with mode `0600`. Set `chirp-x-auth-file` to change the path or run `M-x chirp-logout` to remove the file. Credentials take precedence in this order: the environment pair `TWITTER_AUTH_TOKEN` and `TWITTER_CT0`, the saved file, then `auth-source` (host `x.com`, users `auth_token` and `ct0`). When the environment supplies the account, `M-x chirp-login` verifies it without saving a copy. Unset both variables to select a different account.
+
+Set `chirp-x-query-id-overrides` if X rotates a GraphQL query ID.
+
+## Entry Points
+
+```elisp
+M-x chirp
+M-x chirp-login
+M-x chirp-logout
+M-x chirp-notifications
+M-x chirp-following
+M-x chirp-bookmarks
+M-x chirp-likes
+M-x chirp-me
+M-x chirp-list      ;; choose a list you created or follow
+M-x chirp-search
+M-x chirp-thread
+M-x chirp-open-url
+M-x chirp-profile
+M-x chirp-profile-followers
+M-x chirp-profile-following-users
+```
+
+If you switch away while `M-x chirp-list` is loading, run it again to pick from the cached lists.
+
+Use `M-x chirp-open-url` to open a post, profile, list, or search from a copied X link. Twitter and common shared-link domains such as `fxtwitter.com` and `fixupx.com` also work. To open supported links from other Emacs buffers in Chirp, add this after loading Chirp. Other links use your usual browser, and `o` in Chirp still opens the current item in that browser.
+
+```elisp
+(add-to-list 'browse-url-handlers '(chirp-url-target . chirp-open-url))
+```
+
+## Keys
+
+Use `x h` to switch between For You, Following and your pinned timelines. Use `x s` to add a topic, list or community from the timelines X currently offers. Adding a timeline updates your X account. Use `M-x chirp-list` to browse a list without pinning it.
+
+The timeline pickers provide native completion group headings for Home, List, Topic, and Community. Completion interfaces that support grouping, such as Vertico, show these headings and preserve X account order within each group.
+
+Profile headers and follower/following user cards align their details with the author name beside the avatar, including wrapped descriptions. The avatar gutter is display-only, so the cursor starts at the text. Hiding avatars removes the gutter; profile tabs remain separate from the header.
+
+Like notifications show an avatar-sized heart with the liking users' avatars to its right. Terminal Emacs uses a text heart and user handles; hiding avatars also shows handles. These handles open the users' profiles. Terminal posts keep image/video descriptions and media actions as text entries, without pixel-based image grids or avatar spacing.
+
+Each Timeline menu destination has its own buffer for the current account. For You, Following, Me, Bookmarks and Liked keep their reading position and loaded pages when you switch away. Lists are identified by list ID, searches by query and ordering, and notifications by tab. Selecting an open view returns to it immediately. Press `g` to refresh it. Refreshing a profile or its follower and following lists clears that profile’s cached pages.
+
+Scrolling near the bottom of a paginated view loads older entries and keeps your reading position. The timeline’s mode line shows the loading status even as avatars and previews appear. The default threshold is 160 characters from the end of the buffer. Set `chirp-auto-load-distance` to `0` to wait for the very bottom or to `nil` for manual paging with `N`. When a timeline page contains only previously loaded posts, including muted posts, Chirp tries the next cursor, fetching at most three pages per load. After switching accounts, press `g` in an old view before acting on a post or author.
+
+- `g`: refresh the current view. For You uses the full batch X returned, keeps its recommendation order, and scrolls to the first newly added visible post. When every recommendation is already loaded or hidden, your reading position stays put. Following merges new posts at the top.
+- `TAB`: choose a home or pinned timeline, toggle between `Top` and `Latest` in search buffers, cycle notification tabs (`All`, `Verified`, `Mentions`), or cycle profile tabs (`Posts`, `Replies`, `Highlights`, `Media`, `Likes`).
+- `n` / `p`: move to the next or previous entry; at the end of a paginated view, `n` loads the next page.
+- `N`: load older entries in timelines, searches, lists, profiles, threads, notifications, and follower lists (also retries a failed page load).
+- `q`: leave the current view. Menu buffers stay available when you return.
+- `RET`: open the item at point (a tweet's thread, a profile, a large media view, a link, or an X article card).
+- `/`: search X (with minibuffer history; press `TAB` in search results to toggle `Top` and `Latest`).
+- `l` / `R` / `B`: toggle like, repost, or bookmark on the tweet at point; open views preview the new count and revert together if the request fails.
+- In Likes (including your profile’s Likes tab), `l` removes the listed post from Likes. In Bookmarks, `B` removes the listed bookmark. Both commands target the listed post even when point is inside its quote. The row disappears when X confirms.
+- `c` / `r` / `Q`: compose a new post, reply to the tweet at point, or quote it. Chirp disables reposting and quoting protected posts and replying when X marks the reply action as restricted.
+- `a` adds the author or @mention at point to one of your X lists. `C-u a` removes that account from the list you choose.
+- `x +` follows, unfollows, or cancels a pending follow request for the author at point. Protected accounts show `Requested` while approval is pending.
+- `x d` deletes your own post after confirmation. On success, Chirp removes it from open views, including embedded quotes.
+- `e` or `x e`: edit the current list’s name, description, and visibility. From another view, choose a list you own. Cancel any list prompt with `C-g` to leave the list unchanged.
+- `T`: translate the tweet at point and display the translation underneath.
+- `y`: copy the tweet URL.
+- `i`: open Notifications.
+- `m`: open the first media item on the current tweet.
+- `D`: download the media at point, or pick one item from the current tweet (originals for photos, highest-quality variant for videos).
+- `A`: open the author's profile.
+- `k` or `x k`: toggle the author’s X block. The menu shows Block or Unblock when the relationship is known.
+- `S` or `x S`: add a local content rule. Selected text or a link domain at point prefills the prompt. On ordinary text the prompt starts empty. Use `x F` to edit reply filters and content mutes together.
+- `x`: open the transient actions menu.
+- `o`: open the current item in a browser.
+- Mouse: clicking post text (including quoted text) places point; clicking handles, hashtags, quote headings, links, thumbnails, profile tabs, or tweet action metrics activates that target.
+
+Drafts open in a temporary window below your timelines. Sending or cancelling returns the window to its previous layout and reading position, including when a display rule reuses an existing window.
+
+Inside the compose buffer:
+
+- `C-c C-a`: attach an image file (up to 4).
+- `C-c C-v`: paste an image from the clipboard (uses `pngpaste` or built-in macOS AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11).
+- `C-c C-d`: remove an attached image.
+- `M-TAB`: complete `@handle` mentions via your active completion frontend (with built-in completion, press `M-TAB` again if the first lookup is still loading).
+- `C-c C-c` sends the draft in the background and returns to browsing. Posts, replies, and quotes keep your place in the source view. Press `x v` to open the post X just confirmed. If sending fails, Chirp keeps the draft and attachments. When another draft is open, it stays in its window. Use `C-x b` and the buffer name in the error message to return to the failed draft. Use `C-c C-o` to open your profile and check before retrying.
+- `C-c C-k`: cancel the draft (asks for confirmation when you have entered text or attached images).
+
+You can send an image with an empty text body. Chirp submits drafts over 280 weighted characters as long posts, subject to your account’s X permissions, and checks the 25,000-character limit before upload. A draft opened while signed in belongs to that X session. If you switch sessions before posting, Chirp keeps the draft and its attachments. Open a new draft to post from the new session.
 
 ## Notifications
 
-To receive account activity notifications, enable the global mode:
+Press `i` or run `M-x chirp-notifications` to open Notifications. Press `TAB` to switch between X’s All, Verified, and Mentions feeds. Refreshing or loading older entries uses the selected tab. Replies, mentions, and quotes use the same post layout as the timeline, including media, quoted posts, and the reply, repost, like, quote, and bookmark buttons. Use `n` and `p` to move between notifications. Press `RET` on a reply to open its thread with point on that reply. Earlier posts returned by X appear above it, oldest first, and subsequent replies appear below it. The thread uses the timeline’s reply indentation. When X identifies automatic recipients, they appear in the reply context and the body keeps mentions written by the author. Press `RET` on a `↳ replying to … above` line to jump to the parent post.
+
+Replies show the recipient on a separate line below the author. In graphical Emacs, the author has a clickable avatar. Likes and other group notifications show the avatars X supplied, in order, up to the width of the window. Press `RET` or `A` on an avatar to open that profile. On a linked activity, `o` opens the post in your browser. The notification text gives the total when X includes it. When several windows show the same buffer, the avatar row fits the narrowest window.
+
+To enable periodic desktop notifications:
 
 ```elisp
 (chirp-notifications-mode 1)
 ```
 
-The first check establishes a baseline without showing old activity. Later
-checks run every five minutes by default and notify only unseen activity. Linux
-uses freedesktop notifications over D-Bus; macOS uses AppleScript. Titles and
-bodies have Emacs text properties removed before reaching either backend.
-
-To change the interval or the size of each recent-activity check:
+The first check after enabling notifications or switching accounts records existing activity silently. Later checks notify once for each new event and run every five minutes by default (freedesktop notifications over D-Bus on Linux, AppleScript on macOS).
 
 ```elisp
 (setq chirp-notifications-interval 300
       chirp-notifications-max-results 20)
 ```
 
-Tweet translation defaults to Chinese. Customize the target language with:
+## Translation
+
+Press `T` to translate the post at point into `chirp-translation-language` (default `"zh"`). To translate posts automatically as they appear in the window, list the source languages you read in the original:
 
 ```elisp
-(setq chirp-translation-language "zh")
+(setq chirp-translation-language "zh"
+      chirp-auto-translate-except '("zh" "en"))
 ```
 
-## Entry Points
+This keeps Chinese and English posts in the original and displays a Chinese translation under other posts with an identified language. A base code such as `"en"` includes `"en-GB"`. The target language is always exempt. If X mislabels a post, Chirp also checks the source language returned by the translation service and hides results identical to the original. Set `chirp-auto-translate-except` to `nil` (the default) for manual translation only.
+
+## Spam & Mute Filtering
+
+Chirp filters spam replies in thread views and applies your personal mute rules across Home, Following, Search, List, and Thread views. Built-in spam defaults apply only to thread replies and automatically exempt the focus tweet, the thread author's own replies, `Related tweet` entries, your own posts, and accounts you follow. Matching inspects text, author bio, display name, handle, expanded links, and quoted tweets after stripping zero-width characters and normalizing whitespace and fullwidth ASCII.
+
+Threads display the reply chain continuously. When a rule hides replies, use `Show N filtered replies` after the visible posts to reveal them and their matched rules. Press `RET` or click the same control to collapse them again.
+
+Press `S` on a post to add a content mute. Capture starts empty on ordinary text or suggests the selected text or link domain. Press `x F` to open the rules in an editable Emacs buffer. Under **Reply filters**, edit the defaults or add your own reply-only patterns. Under **Content mutes**, edit patterns for Home, Following, Search, List, and thread replies. Move a line between sections to change its scope. Likes and Bookmarks always bypass local filters. To block an account on X, press `k` on its post or profile. Existing local `@handle` rules still work.
+
+Use normal text editing, search, replace, and undo. Save with `C-x C-s` to apply the changes to loaded timelines and threads in place. If the editor already has unsaved changes, `S` appends to that draft. Follow the **Suggest keywords online** link in the editor to open the project's public submission form.
+
+The file `~/.emacs.d/chirp/spam-rules.txt` stores personal mutes and only the local changes to reply defaults. Existing one-rule-per-line files work directly. Editing or deleting a default is remembered across updates, and newly shipped defaults appear automatically. Comments start with `#`; leading `# chirp-reply+` and `# chirp-reply-` lines in the file record reply overrides. Supported rules include:
+
+- `phrase`: case-insensitive literal substring
+- `host:t.me`: link hostname filter (matches exact host and subdomains)
+- `phrase1 && phrase2`: combined rule requiring every fragment
+- `/regexp/`: regular expression match
+
+You can change the file location via `chirp-thread-spam-rules-file`.
 
 ```elisp
-M-x chirp-home
-M-x chirp-following
-M-x chirp-bookmarks
-M-x chirp-likes
-M-x chirp-me
-M-x chirp-list      ;; choose from your lists in the minibuffer
-M-x chirp-search
-M-x chirp-thread
-M-x chirp-profile
-M-x chirp-profile-followers
-M-x chirp-profile-following-users
-```
+(setq chirp-thread-spam-keywords nil) ; Disable filtering.
 
-## Keys
-
-- `g`: refresh; on Home and Following, Chirp keeps the current timeline visible and merges newer posts at the top
-- `TAB`: switch between Home and Following on those timelines; in profile buffers, cycle `Posts`, `Replies`, `Highlights`, `Media`, and `Likes` when available
-- `n` / `p`: next or previous entry; at the last entry of Home, Following, Bookmarks, or a thread, `n` loads the next available page
-- `N`: load the next available page in Home, Following, Bookmarks, or a thread
-- `q`: close the current Chirp window; on For You and Following, keep the timeline buffer alive so you can switch back later
-- When Home or Following has no more older posts, Chirp says so instead of leaving the last loading message in place
-- `RET`: expand an article when point is on `Show more`; otherwise open the current tweet or profile, or open large media when point is on a thumbnail
-- `Mouse-1` on a tweet's reply, repost/retweet, like, or bookmark metric opens or toggles that action for the clicked tweet
-- In profile summaries, `RET` on `Followers` or `Following` opens that user list
-- In profile buffers, `RET` on the subview strip switches between available profile timelines
-- `m`: open the first media item for the current tweet
-- `D`: download the current media, or choose one media item from the current tweet; photos try the original-resolution URL and videos use the highest-quality variant
-- `A`: open the author profile
-- `S`: add a persistent spam phrase or keyword using the active region or current tweet text; use `C-u S` to start with the author's display name
-- `x`: open the actions menu for timeline switching, your own profile, bookmarks, liked tweets, lists, post/reply/quote, follow/unfollow, translation, and tweet actions
-- `x T`: translate the tweet at point and show the result below its original text
-- `o`: open the current item in a browser
-
-Inside the compose buffer:
-
-- `C-c C-a`: attach an image file (up to 4)
-- `C-c C-v`: paste one image from the clipboard
-- `C-c C-d`: remove an attached image
-- `M-TAB`: complete a user handle after typing an `@` prefix (also available
-  to completion-at-point frontends such as Corfu)
-- `C-c C-c`: close the draft immediately and send it in the background
-- `C-c C-k`: cancel the draft
-
-With the `twitter-cli` `stable` branch above, Premium accounts can send drafts
-over the standard 280 weighted-character limit. Chirp passes the complete text
-through unchanged, and `twitter-cli` automatically selects its long-form
-posting operation for posts, replies, and quotes.
-
-Tweet metrics also reflect the current local state: liked tweets show `Liked`, bookmarked tweets show `Saved`, and retweeted tweets show `RTed`. The visible reply, repost/retweet, like, and bookmark metrics also provide mouse-1 action controls.
-Every tweet returned by the Likes view is shown with its like state active, even when twitter-cli omits the per-item `favorited` field.
-Clipboard image paste uses `wl-paste` on Wayland and `pngpaste` on macOS when available.
-
-## Thread Reply Filtering
-
-Chirp hides likely spam replies using a conservative default list collected from repeated public reply spam, prioritizing Chinese templates before English ones. Matching configured literal phrases against reply text, expanded links, the author's display name, and the author's `@handle` ignores case and never filters the thread's focus tweet. A nested list requires every fragment to occur, which catches split templates without filtering on either broad fragment alone; set the option to nil to disable filtering.
-
-Press `S` on a reply to edit and save a literal phrase, or select the useful portion first so it becomes the initial input. Use `C-u S` to start from the author's display name. Chirp stores accepted entries under `user-emacs-directory` (`~/.emacs.d/chirp/spam-rules.txt` in the usual setup), one UTF-8 literal per line, de-duplicates them without regard to case, and immediately refreshes the current view. Blank lines and lines beginning with `#` are ignored. Nicknames, handles, reply text, and expanded links all use this same combined rule set.
-
-Run `M-x chirp-thread-edit-spam-rules` to edit the file directly, or customize `chirp-thread-spam-rules-file` to keep it in another location such as a dotfiles repository. After manual edits, refresh an open thread with `g`. Complex rules requiring every fragment to occur remain available through `chirp-thread-spam-keywords` and the source-controlled defaults.
-
-To propose local rules for everyone, open the [spam rule submission form](https://github.com/LuciusChen/chirp/issues/new?template=spam-rule.yml), paste one or more entries from the local file, and include public examples or other evidence. The same submitted rule covers reply text and author identity, so it does not need separate nickname and content variants. Built-in additions are reviewed for false positives; maintainers can keep a specific literal rule or turn broad fragments into an all-fragment rule in [`lisp/chirp-spam-rules.el`](lisp/chirp-spam-rules.el).
-
-```elisp
-(setq chirp-thread-spam-keywords nil) ; Disable filtering entirely.
-
-;; Or use Elisp for grouped or fully customized in-memory rules.
+;; Or customize rules in Elisp (nested lists require all fragments to match):
 (setq chirp-thread-spam-keywords
       '("联系我领取"
         ("体制内幼师" "sao的很")
@@ -154,84 +162,54 @@ To propose local rules for everyone, open the [spam rule submission form](https:
         "t.me/"))
 ```
 
-Refresh an open thread after changing the option.
-
-X-provided related-tweet modules remain visible with a highlighted `Related tweet` context label and are not treated as replies by the keyword spam filter. Reply-target `@username` handles are highlighted separately from their muted `replying to` context, while standard quote tweets continue to render as nested `Quoted …` blocks.
+After changing the Lisp option or editing the file externally, refresh a view with `g` and revert an open rules editor with `M-x revert-buffer`. To contribute patterns to the built-in list in [`lisp/chirp-spam-rules.el`](lisp/chirp-spam-rules.el), use the [spam rule submission form](https://github.com/LuciusChen/chirp/issues/new?template=spam-rule.yml).
 
 ## Appearance
 
-Tweet lists use a lightweight separator between posts by default. To customize it:
+Post text, media, and actions line up with the author’s name. The left indent is display-only, so moving up or down lands on content, including on wrapped lines and image slices. Tweet actions appear below the post without underlines and highlight on mouseover. Likes, reposts, and bookmarks use distinct colors when active.
+
+A blank line separates posts in timelines, threads, and notifications. To disable highlighting on the active entry's header line:
 
 ```elisp
-(setq chirp-tweet-separator "- - - - - - - - - - - -")
-(setq chirp-tweet-separator-indent 6)
+(setq chirp-highlight-current-entry nil)
 ```
 
-Set it to `nil` or an empty string to disable tweet separators.
-
-Avatars and tweet media thumbnails can be hidden independently:
+Avatars and media thumbnails can be toggled independently:
 
 ```elisp
-(setq chirp-show-avatars nil)
-(setq chirp-show-tweet-media nil)
+(setq chirp-show-avatars nil
+      chirp-show-tweet-media nil)
 ```
 
-When tweet media thumbnails are hidden, Chirp keeps compact text media entries
-so media commands still work, and shows alt text when twitter-cli provides it.
+When thumbnails are hidden, Chirp shows compact text placeholders (including alt text when available) so media keys still work.
 
 ## Media
 
-- Chirp hides tweet permalinks and image/video resource links; genuine external links remain visible and highlight on hover.
-- Images render as small thumbnails in timeline, thread, and profile post lists.
-- Images and video/GIF cover thumbnails are split into gapless text-row slices, so point can move through a tall cover one row at a time. Multiple media items remain aligned in the same thumbnail grid.
-- Timeline, thread, and profile views now render cached avatars/thumbnails first; missing media are prefetched in the background so text appears faster.
-- Video and animated GIF thumbnails are filled in asynchronously when Chirp can use an upstream preview image or extract one with `ffmpeg`.
-- Press `RET` on a thumbnail to open the photo in a new Chirp media buffer when image display is available.
-- In image and fallback media views, `q` closes the current media buffer and `D` downloads the current media item.
-- Videos currently open externally through `mpv` when available, or the browser otherwise.
+- Links appear where the author placed them. Press `RET` or click a link to open its full destination. Attached media and quoted posts take the place of their short links.
+- Photo and video/GIF thumbnails keep their dimensions in a single row up to `chirp-media-strip-max-width` pixels wide (540 by default), including gaps and the overflow badge. As you resize the window, Chirp updates the row as soon as the number of whole thumbnails that fit changes. The narrowest window showing the buffer determines the available width. Press `RET` on `+N` to open the first hidden item, then use `n` or `p` to browse the gallery. If no thumbnail fits, the badge opens the first item.
+- X article cards show the publisher’s cover above the title and excerpt. Click the card or press `RET` to read the article. The full text expands in place when available. Preview-only and quoted cards open the article in its thread. Body illustrations load when you read the full text.
+- Posts with attached photos, videos, or GIFs show the media. For other posts Chirp displays the website card supplied by X, if any. Card images scroll by text row. Press `RET` or click the card to open its page. Set `chirp-link-card-max-per-tweet` to 0 to show only inline links.
+- List views display cached avatars and thumbnails immediately and prefetch missing ones in the background (video/GIF covers use upstream previews or `ffmpeg` when available).
+- Press `RET` on a thumbnail to open a photo in `image-mode`, or play a video through `mpv` (falling back to the browser when `mpv` is unavailable).
+- Inside the media viewer, press `n` / `p` to switch items, `c` or `w` to copy the current photo to the clipboard, `D` to download, `o` to open in a browser, and `q` to close.
 
-If you want a larger or fixed mpv window, customize:
-
-```elisp
-(setq chirp-video-player-window-size '(1280 . 720))
-```
-
-If you do not use `mpv`, either point `chirp-video-player-command` at another
-player executable, or set it to `nil` to always open video URLs in the browser.
-
-Downloaded media default to `~/Downloads/`.  To change that:
+Common media and cache options:
 
 ```elisp
-(setq chirp-media-download-directory "~/Downloads/chirp/")
+(setq chirp-video-player-window-size '(1280 . 720)
+      chirp-media-download-directory "~/Downloads/chirp/"
+      chirp-backend-read-cache-ttl 15)
 ```
 
-If you prefer the old blocking behavior, customize:
-
-```elisp
-(setq chirp-media-render-from-cache-only nil)
-```
-
-To disable background image prefetch, customize:
-
-```elisp
-(setq chirp-media-prefetch-images nil)
-```
-
-To trade freshness for faster repeated opens of the same thread/profile/article,
-customize the short in-memory backend cache:
-
-```elisp
-(setq chirp-backend-read-cache-ttl 15)
-```
+Point `chirp-video-player-command` at another player or set it to `nil` to always open videos in a browser. Set `chirp-media-render-from-cache-only` to `nil` to fetch thumbnails synchronously, or `chirp-media-prefetch-images` to `nil` to disable background prefetching.
 
 ## Notes
 
-- The package expects `twitter-cli --json` to return the documented envelope from `SCHEMA.md`.
-- The parser is deliberately defensive because upstream X payloads can drift.
-- Chirp retries explicit network and server failures only for safely repeatable requests; post, reply, and quote commands are never retried automatically because a lost response can leave the publishing outcome unknown.
-- X application error `344` is a posting-window limit rather than a transport failure; with the current `twitter-cli` stable branch, Chirp reports it without retrying so the account can wait for the window to reset.
-- Chirp passes the CLI’s continuation cursor to the same feed, bookmark list, or thread and appends new entries. Bookmark and thread pagination require a CLI that returns `pagination.nextCursor` for those commands.
-- Automated tests exercise the `twitter-cli` JSON and process boundary without sending live X writes; account limits and network behavior remain external to the test suite.
+- X can change its web API without notice. Reading bookmarks works, while creating a bookmark currently returns HTTP 404.
+
+## Acknowledgments
+
+Chirp’s native X web API backend, including transaction signing and the GraphQL and REST adapters, was adapted from the [`emacs-apps/chirp` fork](https://github.com/emacs-apps/chirp).
 
 ## License
 

@@ -1,6 +1,6 @@
 ;;; chirp-media.el --- Media fetching and display for chirp -*- lexical-binding: t; -*-
 
-;; Copyright (C) 2026
+;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
 
 ;;; Commentary:
@@ -36,8 +36,14 @@
   :group 'chirp)
 
 (defcustom chirp-media-thumbnail-size 128
-  "Maximum pixel size for timeline and thread thumbnails."
+  "Target pixel height for timeline and thread thumbnails."
   :type 'integer
+  :group 'chirp)
+
+(defcustom chirp-media-strip-max-width 540
+  "Maximum pixel width of an inline media strip, including gaps and its badge.
+A narrower window shows fewer thumbnails.  The media viewer has its own size."
+  :type 'natnum
   :group 'chirp)
 
 (defcustom chirp-media-view-max-width 1200
@@ -72,23 +78,8 @@ Missing files are prefetched in the background instead of blocking first paint."
   :type 'integer
   :group 'chirp)
 
-(defcustom chirp-link-card-prefetch-enabled t
-  "When non-nil, Chirp fetches lightweight link-card metadata for external URLs."
-  :type 'boolean
-  :group 'chirp)
-
-(defcustom chirp-link-card-prefetch-concurrency 2
-  "Maximum number of concurrent background link-card metadata fetches."
-  :type 'integer
-  :group 'chirp)
-
 (defcustom chirp-link-card-max-per-tweet 1
-  "Maximum number of external link cards rendered for one tweet."
-  :type 'integer
-  :group 'chirp)
-
-(defcustom chirp-link-card-fetch-timeout 10
-  "Maximum seconds allowed for one background link-card fetch."
+  "Show the website card supplied by X when positive, or hide it when zero."
   :type 'integer
   :group 'chirp)
 
@@ -192,20 +183,15 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 (defvar chirp-media--thumbnail-active 0
   "Number of active background thumbnail extraction jobs.")
 
-(defconst chirp-media--link-card-fetch-failed :chirp-link-card-fetch-failed
-  "Sentinel stored in `chirp-media-link-card-cache' for failed fetches.")
+(defconst chirp-media--user-agent
+  (concat "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+          "AppleWebKit/537.36 (KHTML, like Gecko) "
+          "Chrome/135.0.0.0 Safari/537.36")
+  "Browser User-Agent used when fetching media.")
 
-(defvar chirp-media-link-card-cache (make-hash-table :test #'equal)
-  "Map external URLs to cached link-card metadata.")
-
-(defvar chirp-media--link-card-pending (make-hash-table :test #'equal)
-  "Map external URLs to pending link-card callbacks.")
-
-(defvar chirp-media--link-card-queue nil
-  "Queued background link-card metadata jobs.")
-
-(defvar chirp-media--link-card-active 0
-  "Number of active background link-card metadata fetches.")
+(defconst chirp-media--known-extensions
+  '("jpg" "jpeg" "png" "gif" "webp" "svg" "mp4" "mov" "webm" "m4v" "avif")
+  "Recognized media file extensions accepted from remote URLs.")
 
 (defun chirp-media-quit ()
   "Close the current media buffer."
@@ -221,31 +207,25 @@ When nil, Chirp falls back to a text placeholder for video-like media."
             (when source-anchor
               (chirp-restore-point-anchor source-anchor)))))))
 
-(defvar chirp-media-view-mode-map
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map special-mode-map)
-    (define-key map (kbd "n") #'chirp-media-next)
-    (define-key map (kbd "p") #'chirp-media-previous)
-    (define-key map (kbd "D") #'chirp-media-download-at-point)
-    (define-key map (kbd "v") #'chirp-media-play)
-    (define-key map (kbd "o") #'chirp-media-browse)
-    (define-key map (kbd "q") #'chirp-media-quit)
-    map)
+(defun chirp-media--viewer-keymap (parent)
+  "Return a fresh media viewer keymap inheriting from PARENT."
+  (define-keymap :parent parent
+    "n" #'chirp-media-next
+    "p" #'chirp-media-previous
+    "c" #'chirp-media-copy-image
+    "w" #'chirp-media-copy-image
+    "D" #'chirp-media-download-at-point
+    "v" #'chirp-media-play
+    "o" #'chirp-media-browse
+    "q" #'chirp-media-quit))
+
+(defvar chirp-media-view-mode-map (chirp-media--viewer-keymap special-mode-map)
   "Keymap for `chirp-media-view-mode'.")
 
 (define-derived-mode chirp-media-view-mode special-mode "Chirp-Media"
   "Major mode for large media in Chirp.")
 
-(defvar chirp-media-image-mode-map
-  (let ((map (make-sparse-keymap)))
-    (set-keymap-parent map image-mode-map)
-    (define-key map (kbd "n") #'chirp-media-next)
-    (define-key map (kbd "p") #'chirp-media-previous)
-    (define-key map (kbd "D") #'chirp-media-download-at-point)
-    (define-key map (kbd "v") #'chirp-media-play)
-    (define-key map (kbd "o") #'chirp-media-browse)
-    (define-key map (kbd "q") #'chirp-media-quit)
-    map)
+(defvar chirp-media-image-mode-map (chirp-media--viewer-keymap image-mode-map)
   "Keymap for `chirp-media-image-mode'.")
 
 (define-derived-mode chirp-media-image-mode image-mode "Chirp-Image"
@@ -259,19 +239,19 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 (defun chirp-media-at-point ()
   "Return the media item stored at point, or nil."
   (or (get-text-property (point) 'chirp-media-item)
-      (and (> (point) (point-min))
+      (and (not (bobp))
            (get-text-property (1- (point)) 'chirp-media-item))))
 
 (defun chirp-media-index-at-point ()
   "Return the media index stored at point, or nil."
   (or (get-text-property (point) 'chirp-media-index)
-      (and (> (point) (point-min))
+      (and (not (bobp))
            (get-text-property (1- (point)) 'chirp-media-index))))
 
 (defun chirp-media-list-at-point ()
   "Return the media list stored at point, or nil."
   (or (get-text-property (point) 'chirp-media-list)
-      (and (> (point) (point-min))
+      (and (not (bobp))
            (get-text-property (1- (point)) 'chirp-media-list))))
 
 (defun chirp-media--cache-subdir (kind)
@@ -281,13 +261,37 @@ When nil, Chirp falls back to a text placeholder for video-like media."
     dir))
 
 (defun chirp-media--url-extension (url fallback)
-  "Return a file extension for URL, or FALLBACK."
+  "Return a recognized media file extension for URL, or FALLBACK."
   (let* ((parsed (ignore-errors (url-generic-parse-url url)))
-         (path (and parsed (url-filename parsed)))
-         (base (and path
-                    (car (split-string (file-name-nondirectory path) "\\?"))))
-         (ext (and base (file-name-extension base))))
-    (downcase (or ext fallback))))
+         (path-and-query (and parsed (url-path-and-query parsed)))
+         (path (car path-and-query))
+         (query (cdr path-and-query))
+         (base (and path (file-name-nondirectory path)))
+         (raw-ext (and base (file-name-extension base)))
+         (ext (and raw-ext (downcase raw-ext)))
+         (query-ext
+          (and (stringp query)
+               (string-match "\\(?:\\`\\|&\\)format=\\([A-Za-z0-9]+\\)" query)
+               (downcase (match-string 1 query)))))
+    (cond
+     ((and ext (member ext chirp-media--known-extensions)) ext)
+     ((and query-ext (member query-ext chirp-media--known-extensions)) query-ext)
+     (t (downcase fallback)))))
+
+(defun chirp-media--nonempty-file-p (path)
+  "Return non-nil when PATH exists and is non-empty."
+  (and (stringp path)
+       (file-exists-p path)
+       (> (or (file-attribute-size (file-attributes path)) 0) 0)))
+
+(defun chirp-media--valid-downloaded-file-p (partial target)
+  "Return non-nil when downloaded PARTIAL is valid for cache file TARGET."
+  (and (chirp-media--nonempty-file-p partial)
+       (let ((ext (downcase (or (file-name-extension target) ""))))
+         (if (and (member ext '("jpg" "jpeg" "png" "gif" "webp"))
+                  (fboundp 'image-type-from-file-header))
+             (not (null (ignore-errors (image-type-from-file-header partial))))
+           t))))
 
 (defun chirp-media--photo-original-url (url)
   "Return the original-resolution photo URL for URL when possible."
@@ -318,17 +322,17 @@ Use FALLBACK-EXT when URL has no recognizable extension."
   (when (and (stringp url)
              (not (string-empty-p url)))
     (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
-      (when (file-exists-p path)
+      (when (chirp-media--nonempty-file-p path)
         path))))
 
 (defun chirp-media--download-file (url path)
   "Download URL to PATH if needed."
-  (unless (file-exists-p path)
+  (unless (chirp-media--nonempty-file-p path)
     (condition-case nil
         (let ((inhibit-message t))
           (url-copy-file url path t))
       (error nil)))
-  (when (file-exists-p path)
+  (when (chirp-media--nonempty-file-p path)
     path))
 
 (defun chirp-media-local-file (url kind &optional fallback-ext)
@@ -347,12 +351,6 @@ Use FALLBACK-EXT when URL has no recognizable extension."
        (display-images-p)
        chirp-media-prefetch-command
        (> chirp-media-prefetch-concurrency 0)))
-
-(defun chirp-media--link-card-enabled-p ()
-  "Return non-nil when external link-card fetching can run."
-  (and chirp-link-card-prefetch-enabled
-       chirp-media-prefetch-command
-       (> chirp-link-card-prefetch-concurrency 0)))
 
 (defun chirp-media--add-pending-callback (key callback table)
   "Add CALLBACK for KEY to pending callback TABLE."
@@ -389,18 +387,6 @@ Use FALLBACK-EXT when URL has no recognizable extension."
         (chirp-media--dispatch-callback 'thumbnail path callback success path)))
     (chirp-media--start-next-thumbnail)))
 
-(defun chirp-media--link-card-finish (url card)
-  "Finish a background link-card fetch for URL with CARD."
-  (let ((callbacks (prog1 (gethash url chirp-media--link-card-pending)
-                     (remhash url chirp-media--link-card-pending))))
-    (setq chirp-media--link-card-active (max 0 (1- chirp-media--link-card-active)))
-    (puthash url (or card chirp-media--link-card-fetch-failed)
-             chirp-media-link-card-cache)
-    (dolist (callback callbacks)
-      (when callback
-        (chirp-media--dispatch-callback 'link-card url callback card)))
-    (chirp-media--start-next-link-card-fetch)))
-
 (defun chirp-media--start-next-thumbnail ()
   "Start queued thumbnail jobs while capacity is available."
   (while (and chirp-media--thumbnail-queue
@@ -415,40 +401,6 @@ Use FALLBACK-EXT when URL has no recognizable extension."
       :command (plist-get job :command)
        :noquery t
        :sentinel (chirp-media--thumbnail-sentinel thumbnail-file)))))
-
-(defun chirp-media--start-next-link-card-fetch ()
-  "Start queued link-card metadata fetches while capacity is available."
-  (while (and chirp-media--link-card-queue
-              (< chirp-media--link-card-active chirp-link-card-prefetch-concurrency))
-    (let* ((job (pop chirp-media--link-card-queue))
-           (url (plist-get job :url))
-           (process-buffer (generate-new-buffer " *chirp-link-card*")))
-      (setq chirp-media--link-card-active (1+ chirp-media--link-card-active))
-      (make-process
-       :name "chirp-link-card"
-       :buffer process-buffer
-       :command (list chirp-media-prefetch-command
-                      "-L" "-f" "-sS"
-                      "--max-time" (number-to-string chirp-link-card-fetch-timeout)
-                      url)
-       :noquery t
-       :sentinel
-       (lambda (process _event)
-         (when (memq (process-status process) '(exit signal))
-           (let* ((html (when (zerop (process-exit-status process))
-                          (with-current-buffer (process-buffer process)
-                            (buffer-substring-no-properties
-                             (point-min)
-                             (min (point-max) (+ (point-min) 262144))))))
-                  (card (and html
-                             (chirp-media--parse-link-card-html html url))))
-             (when (buffer-live-p (process-buffer process))
-               (kill-buffer (process-buffer process)))
-             (when-let* ((image-url (plist-get card :image-url)))
-               (chirp-media-prefetch-file image-url
-                                          "media"
-                                          "jpg"))
-             (chirp-media--link-card-finish url card))))))))
 
 (defun chirp-media--queue-thumbnail-extraction (thumbnail-file command callback)
   "Queue COMMAND to build THUMBNAIL-FILE and run CALLBACK on completion."
@@ -478,6 +430,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
     (let* ((job (pop chirp-media--prefetch-queue))
            (url (plist-get job :url))
            (path (plist-get job :path))
+           (partial (make-temp-file (concat path ".part-")))
            (buffer (generate-new-buffer " *chirp-prefetch*")))
       (setq chirp-media--prefetch-active (1+ chirp-media--prefetch-active))
       (make-process
@@ -485,18 +438,18 @@ Use FALLBACK-EXT when URL has no recognizable extension."
        :buffer buffer
        :command (list chirp-media-prefetch-command
                       "-L" "-f" "-sS"
-                      "-o" path
+                      "-A" chirp-media--user-agent
+                      "--max-time" "30"
+                      "-o" partial
                       url)
        :noquery t
        :sentinel
        (lambda (process _event)
          (when (memq (process-status process) '(exit signal))
            (let ((ok (and (zerop (process-exit-status process))
-                          (file-exists-p path))))
-             (unless ok
-               (ignore-errors
-                 (when (file-exists-p path)
-                   (delete-file path))))
+                          (chirp-media--valid-downloaded-file-p partial path))))
+             (if ok (rename-file partial path t)
+               (when (file-exists-p partial) (delete-file partial)))
              (when (buffer-live-p (process-buffer process))
                (kill-buffer (process-buffer process)))
              (chirp-media--prefetch-finish path ok))))))))
@@ -508,7 +461,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
   (when (chirp-media--prefetch-enabled-p)
     (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
       (cond
-       ((file-exists-p path)
+       ((chirp-media--nonempty-file-p path)
         path)
        ((gethash path chirp-media--prefetch-pending)
         (chirp-media--add-pending-callback
@@ -522,131 +475,6 @@ Use FALLBACK-EXT when URL has no recognizable extension."
                      (list (list :url url :path path))))
         (chirp-media--start-next-prefetch)
         path)))))
-
-(defun chirp-media--link-card-rerender-callback (buffer)
-  "Return a callback that rerenders BUFFER when link-card metadata arrives."
-  (when (buffer-live-p buffer)
-    (lambda (_card)
-      (when (buffer-live-p buffer)
-        (chirp-request-rerender buffer)))))
-
-(defun chirp-media--normalize-link-card-field (value)
-  "Normalize one link-card field VALUE."
-  (when-let* ((text (and (stringp value)
-                         (chirp-clean-text value))))
-    (unless (string-empty-p text)
-      text)))
-
-(defun chirp-media--resolve-link-card-url (candidate base-url)
-  "Return CANDIDATE resolved against BASE-URL."
-  (when-let* ((raw (chirp-media--normalize-link-card-field candidate)))
-    (let ((absolute (ignore-errors (url-expand-file-name raw base-url))))
-      (when (and (stringp absolute)
-                 (string-match-p "\\`https?://" absolute))
-        absolute))))
-
-(defun chirp-media--extract-meta-content (html key)
-  "Return content for HTML meta KEY, or nil."
-  (let ((case-fold-search t)
-        (quoted-key (regexp-quote key)))
-    (chirp-media--normalize-link-card-field
-     (or (and (string-match
-               (format "<meta[^>]+\\(?:property\\|name\\|itemprop\\)=['\"]%s['\"][^>]+content=['\"]\\([^\"']+\\)['\"]"
-                       quoted-key)
-               html)
-              (match-string 1 html))
-         (and (string-match
-               (format "<meta[^>]+content=['\"]\\([^\"']+\\)['\"][^>]+\\(?:property\\|name\\|itemprop\\)=['\"]%s['\"]"
-                       quoted-key)
-               html)
-              (match-string 1 html))))))
-
-(defun chirp-media--extract-html-title (html)
-  "Return the HTML <title> from HTML, or nil."
-  (let ((case-fold-search t))
-    (chirp-media--normalize-link-card-field
-     (and (string-match "<title[^>]*>\\([^<]+\\)</title>" html)
-          (match-string 1 html)))))
-
-(defun chirp-media--parse-link-card-html (html url)
-  "Parse HTML for URL into a cached link-card plist."
-  (let* ((title (or (chirp-media--extract-meta-content html "og:title")
-                    (chirp-media--extract-meta-content html "twitter:title")
-                    (chirp-media--extract-html-title html)))
-         (description (or (chirp-media--extract-meta-content html "og:description")
-                          (chirp-media--extract-meta-content html "twitter:description")
-                          (chirp-media--extract-meta-content html "description")))
-         (image-url (chirp-media--resolve-link-card-url
-                     (or (chirp-media--extract-meta-content html "og:image")
-                         (chirp-media--extract-meta-content html "twitter:image")
-                         (chirp-media--extract-meta-content html "twitter:image:src"))
-                     url)))
-    (when (or image-url title description)
-      (list :url url
-            :title title
-            :description description
-            :image-url image-url))))
-
-(defun chirp-media-link-card (url)
-  "Return the cached link-card for URL, or nil."
-  (let ((card (gethash url chirp-media-link-card-cache)))
-    (unless (eq card chirp-media--link-card-fetch-failed)
-      card)))
-
-(defun chirp-media--link-card-candidate-p (url)
-  "Return non-nil when URL is a good external link-card candidate."
-  (and (stringp url)
-       (string-match-p "\\`https?://" url)
-       (not (string-match-p
-             "\\`https?://\\(?:x\\.com\\|twitter\\.com\\|t\\.co\\|pbs\\.twimg\\.com\\|video\\.twimg\\.com\\)/"
-             url))
-       (not (string-match-p
-             "\\.\\(?:png\\|jpe?g\\|gif\\|webp\\|svg\\|mp4\\|mov\\|webm\\)\\(?:\\?[^#]*\\)?\\(?:#.*\\)?\\'"
-             (downcase url)))))
-
-(defun chirp-media-link-card-urls (tweet)
-  "Return external URLs from TWEET that should get a link-card preview."
-  (let ((limit (max 0 chirp-link-card-max-per-tweet))
-        urls)
-    (dolist (url (plist-get tweet :urls) (nreverse urls))
-      (when (and (> limit (length urls))
-                 (chirp-media--link-card-candidate-p url))
-        (push url urls)))))
-
-(defun chirp-media-link-cards-for-tweet (tweet)
-  "Return cached link-card previews for TWEET."
-  (delq nil
-        (mapcar #'chirp-media-link-card
-                (chirp-media-link-card-urls tweet))))
-
-(defun chirp-media-prefetch-link-card (url buffer)
-  "Prefetch external link-card metadata for URL and rerender BUFFER when ready."
-  (when (and (chirp-media--link-card-enabled-p)
-             (chirp-media--link-card-candidate-p url))
-    (let ((cached (gethash url chirp-media-link-card-cache)))
-      (cond
-       ((eq cached chirp-media--link-card-fetch-failed)
-        nil)
-       ((listp cached)
-        (when-let* ((image-url (plist-get cached :image-url)))
-          (when chirp-show-tweet-media
-            (chirp-media-prefetch-file image-url "media" "jpg"
-                                       (chirp-media--prefetch-callback buffer))))
-        cached)
-       ((gethash url chirp-media--link-card-pending)
-        (chirp-media--add-pending-callback
-         url
-         (chirp-media--link-card-rerender-callback buffer)
-         chirp-media--link-card-pending))
-       (t
-        (chirp-media--add-pending-callback
-         url
-         (chirp-media--link-card-rerender-callback buffer)
-         chirp-media--link-card-pending)
-        (setq chirp-media--link-card-queue
-              (nconc chirp-media--link-card-queue
-                     (list (list :url url))))
-        (chirp-media--start-next-link-card-fetch))))))
 
 (defun chirp-media--prefetch-callback (buffer)
   "Return a callback that requests a rerender of BUFFER after media arrives."
@@ -670,12 +498,15 @@ Use FALLBACK-EXT when URL has no recognizable extension."
       (let ((ok (and (zerop (process-exit-status process))
                      (file-exists-p thumbnail-file))))
         (unless ok
-          (ignore-errors
-            (when (file-exists-p thumbnail-file)
-              (delete-file thumbnail-file))))
+          (ignore-error file-error (delete-file thumbnail-file)))
         (when (buffer-live-p (process-buffer process))
           (kill-buffer (process-buffer process)))
         (chirp-media--thumbnail-finish thumbnail-file ok)))))
+
+(defun chirp-media--thumbnail-args (input output)
+  "Return ffmpeg arguments to extract one frame from INPUT into OUTPUT."
+  (list "-y" "-loglevel" "error" "-ss" (number-to-string chirp-video-thumbnail-offset)
+        "-i" input "-frames:v" "1" output))
 
 (defun chirp-media--prefetch-video-thumbnail-from-file (media video-file buffer)
   "Extract a thumbnail for MEDIA from VIDEO-FILE and rerender BUFFER on success."
@@ -685,13 +516,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
                (file-exists-p video-file))
       (chirp-media--queue-thumbnail-extraction
        thumbnail-file
-       (list chirp-video-thumbnail-command
-             "-y"
-             "-loglevel" "error"
-             "-ss" (number-to-string chirp-video-thumbnail-offset)
-             "-i" video-file
-             "-frames:v" "1"
-             thumbnail-file)
+       (cons chirp-video-thumbnail-command (chirp-media--thumbnail-args video-file thumbnail-file))
        callback))))
 
 (defun chirp-media--prefetch-video-thumbnail-from-url (media buffer &optional fallback)
@@ -707,13 +532,7 @@ When FALLBACK is non-nil, call it if remote extraction fails."
                (not (string-empty-p url)))
       (chirp-media--queue-thumbnail-extraction
        thumbnail-file
-       (list chirp-video-thumbnail-command
-             "-y"
-             "-loglevel" "error"
-             "-ss" (number-to-string chirp-video-thumbnail-offset)
-             "-i" url
-             "-frames:v" "1"
-             thumbnail-file)
+       (cons chirp-video-thumbnail-command (chirp-media--thumbnail-args url thumbnail-file))
        (lambda (success path)
          (when callback
            (funcall callback success path))
@@ -765,6 +584,12 @@ When FALLBACK is non-nil, call it if remote extraction fails."
      ((chirp-media-video-like-p media)
       (chirp-media-prefetch-video-thumbnail media buffer)))))
 
+(defun chirp-media-tweet-link-card (tweet)
+  "Return the website card to display for TWEET."
+  (and (> chirp-link-card-max-per-tweet 0)
+       (not (plist-get tweet :media))
+       (plist-get tweet :link-card)))
+
 (defun chirp-media-prefetch-tweet (tweet buffer)
   "Prefetch list-view assets for TWEET in BUFFER."
   (when chirp-show-avatars
@@ -772,12 +597,19 @@ When FALLBACK is non-nil, call it if remote extraction fails."
   (when chirp-show-tweet-media
     (dolist (media (plist-get tweet :media))
       (chirp-media-prefetch-media media buffer))
-    (dolist (media (chirp-tweet-article-images tweet))
-      (chirp-media-prefetch-media media buffer)))
-  (dolist (url (chirp-media-link-card-urls tweet))
-    (chirp-media-prefetch-link-card url buffer))
+    (when-let* ((cover (plist-get tweet :article-cover-url)))
+      (chirp-media-prefetch-file cover "media" "jpg" (chirp-media--prefetch-callback buffer)))
+    (when-let* ((image (plist-get (chirp-media-tweet-link-card tweet) :image-url)))
+      (chirp-media-prefetch-file image "media" "jpg"
+                                 (chirp-media--prefetch-callback buffer))))
   (when-let* ((quoted (plist-get tweet :quoted-tweet)))
     (chirp-media-prefetch-tweet quoted buffer)))
+
+(defun chirp-media-prefetch-article-body (tweet buffer)
+  "Load the inline images of TWEET when its full article is shown in BUFFER."
+  (when (and (plist-get tweet :article-text) chirp-show-tweet-media (chirp-media--prefetch-enabled-p))
+    (dolist (image (chirp-tweet-article-images tweet))
+      (chirp-media-prefetch-media image buffer))))
 
 (defun chirp-media-prefetch-tweets (tweets buffer)
   "Prefetch list-view assets for TWEETS in BUFFER."
@@ -796,7 +628,7 @@ When FALLBACK is non-nil, call it if remote extraction fails."
   (when (and file
              (display-images-p))
     (condition-case nil
-        (let ((image (create-image file)))
+        (let ((image (create-image file nil nil :scale 1.0)))
           (when image
             (pcase-let* ((`(,width . ,height) (image-size image t))
                          (scale (min 1.0
@@ -807,21 +639,45 @@ When FALLBACK is non-nil, call it if remote extraction fails."
               image)))
       (error nil))))
 
-(defun chirp-media--scaled-dimensions (width height max-width max-height)
-  "Return scaled WIDTH and HEIGHT constrained by MAX-WIDTH and MAX-HEIGHT."
-  (let* ((scale (min 1.0
-                     (/ (float max-width) (max 1.0 width))
-                     (/ (float max-height) (max 1.0 height)))))
-    (cons (max 1 (round (* width scale)))
-          (max 1 (round (* height scale))))))
+(defconst chirp-media--thumbnail-min-aspect 0.45
+  "Minimum width/height ratio for uniform-height thumbnails before center-crop.")
+
+(defconst chirp-media--thumbnail-max-aspect 2.5
+  "Maximum width/height ratio for uniform-height thumbnails before center-crop.")
+
+(defun chirp-media--thumbnail-dimensions (width height target-height)
+  "Return (TARGET-WIDTH . TARGET-HEIGHT) scaling WIDTH x HEIGHT to TARGET-HEIGHT.
+
+Preserve aspect ratio for normal images while clamping extreme aspect ratios to
+`[chirp-media--thumbnail-min-aspect, chirp-media--thumbnail-max-aspect]' so
+every thumbnail in a row shares the same height."
+  (let* ((w (max 1.0 (float width)))
+         (h (max 1.0 (float height)))
+         (target-h (max 1 target-height))
+         (min-w (max 1 (round (* target-h chirp-media--thumbnail-min-aspect))))
+         (max-w (max min-w (round (* target-h chirp-media--thumbnail-max-aspect))))
+         (scaled-w (round (* target-h (/ w h)))))
+    (cons (max min-w (min max-w scaled-w))
+          target-h)))
 
 (defun chirp-media--mime-type (file)
-  "Return a MIME type for FILE."
-  (pcase (downcase (or (file-name-extension file) ""))
-    ((or "jpg" "jpeg") "image/jpeg")
-    ("gif" "image/gif")
-    ("webp" "image/webp")
-    (_ "image/png")))
+  "Return a MIME type for FILE, preferring file header inspection."
+  (pcase (and (stringp file)
+              (file-readable-p file)
+              (fboundp 'image-type-from-file-header)
+              (ignore-errors (image-type-from-file-header file)))
+    ('jpeg "image/jpeg")
+    ('png "image/png")
+    ('gif "image/gif")
+    ('webp "image/webp")
+    ('svg "image/svg+xml")
+    (_
+     (pcase (downcase (or (file-name-extension file) ""))
+       ((or "jpg" "jpeg") "image/jpeg")
+       ("gif" "image/gif")
+       ("webp" "image/webp")
+       ("svg" "image/svg+xml")
+       (_ "image/png")))))
 
 (defun chirp-media--circular-avatar-image (file size)
   "Return FILE rendered as a circular avatar of SIZE pixels."
@@ -831,88 +687,78 @@ When FALLBACK is non-nil, call it if remote extraction fails."
         (let* ((svg (svg-create size size))
                (radius (/ size 2.0))
                (clip (svg-clip-path svg :id "avatar-clip")))
-          (dom-append-child
-           clip
-           (dom-node 'circle
-                     `((cx . ,radius)
-                       (cy . ,radius)
-                       (r . ,radius))))
-          (svg-embed svg
-                     file
-                     (chirp-media--mime-type file)
-                     nil
-                     :x 0
-                     :y 0
-                     :width size
-                     :height size
-                     :preserveAspectRatio "xMidYMid slice"
-                     :clip-path "url(#avatar-clip)")
-          (svg-image svg :ascent 'center))
+          (svg-circle clip radius radius radius)
+          (svg-embed svg file (chirp-media--mime-type file) nil
+                     :x 0 :y 0 :width size :height size
+                     :preserveAspectRatio "xMidYMid slice" :clip-path "url(#avatar-clip)")
+          (svg-image svg :scale 1.0 :ascent 'center))
       (error nil))))
 
-(defun chirp-media--photo-thumbnail-image (file max-width max-height)
-  "Render FILE within MAX-WIDTH and MAX-HEIGHT without runtime scaling."
+(defun chirp-media--rounded-thumbnail-svg (file target-width target-height &optional article)
+  "Embed FILE at TARGET-WIDTH by TARGET-HEIGHT with rounded corners.
+For an ARTICLE cover, badge the lower left corner when it fits."
+  (let* ((svg (svg-create target-width target-height))
+         (radius (min 6.0 (/ (min target-width target-height) 4.0)))
+         (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
+         (stroke (if dark-p "rgba(255,255,255,0.14)" "rgba(0,0,0,0.12)"))
+         (clip (svg-clip-path svg :id "thumb-clip")))
+    (svg-rectangle clip 0 0 target-width target-height :rx radius :ry radius)
+    (svg-embed svg file (chirp-media--mime-type file) nil
+               :x 0 :y 0 :width target-width :height target-height
+               :preserveAspectRatio "xMidYMid slice" :clip-path "url(#thumb-clip)")
+    (when (and article (>= target-width 90) (>= target-height 32))
+      (svg-rectangle svg 10 (- target-height 30) 66 21 :rx 4 :ry 4
+                     :fill "black" :fill-opacity 0.65)
+      (svg-text svg "X Article" :x 17 :y (- target-height 15)
+                :fill "white" :font-family "sans-serif" :font-size 13))
+    (svg-rectangle svg 0.5 0.5 (max 1 (1- target-width)) (max 1 (1- target-height))
+                   :rx radius :ry radius :fill "none" :stroke stroke :stroke-width 1)
+    svg))
+
+(defun chirp-media--photo-thumbnail-image (file target-height)
+  "Render FILE as a uniform-height SVG thumbnail of TARGET-HEIGHT pixels."
   (when (and file
              (display-images-p))
     (condition-case nil
         (let ((base-image (create-image file)))
           (when base-image
             (pcase-let* ((`(,width . ,height) (image-size base-image t))
-                         (`(,target-width . ,target-height)
-                          (chirp-media--scaled-dimensions
-                           width height max-width max-height))
-                         (svg (svg-create target-width target-height)))
-              (svg-embed svg
-                         file
-                         (chirp-media--mime-type file)
-                         nil
-                         :x 0
-                         :y 0
-                         :width target-width
-                         :height target-height
-                         :preserveAspectRatio "xMidYMid meet")
-              (svg-image svg :ascent 'center))))
+                         (`(,target-width . ,resolved-height)
+                          (chirp-media--thumbnail-dimensions
+                           width height target-height))
+                         (svg (chirp-media--rounded-thumbnail-svg
+                               file target-width resolved-height)))
+              (svg-image svg :scale 1.0 :ascent 'center))))
       (error nil))))
 
-(defun chirp-media--video-badged-thumbnail-image (file size)
-  "Return FILE rendered as a SIZE thumbnail with a play badge."
+(defun chirp-media--draw-play-button (svg width height fill stroke)
+  "Draw a play button on SVG of WIDTH by HEIGHT, using FILL and STROKE."
+  (let* ((cx (/ width 2.0)) (cy (/ height 2.0))
+         (radius (max 10.0 (/ (min width height) 6.0)))
+         (left (- cx (* radius 0.35)))
+         (offset (* radius 0.55)))
+    (svg-circle svg cx cy radius :fill fill :stroke stroke :stroke-width 1.5)
+    (svg-polygon svg (list (cons left (- cy offset)) (cons left (+ cy offset))
+                           (cons (+ cx offset) cy)) :fill "white")))
+
+(defun chirp-media--video-badged-thumbnail-image (file target-height)
+  "Return FILE rendered as a TARGET-HEIGHT thumbnail with a play badge."
   (when (and file
              (display-images-p))
     (condition-case nil
-        (let* ((svg (svg-create size size))
-               (center (/ size 2.0))
-               (radius (max 10.0 (/ size 6.0)))
-               (left (- center (* radius 0.35)))
-               (top (- center (* radius 0.55)))
-               (bottom (+ center (* radius 0.55)))
-               (right (+ center (* radius 0.55))))
-          (svg-embed svg
-                     file
-                     (chirp-media--mime-type file)
-                     nil
-                     :x 0
-                     :y 0
-                     :width size
-                     :height size
-                     :preserveAspectRatio "xMidYMid slice")
-          (dom-append-child
-           svg
-           (dom-node 'circle
-                     `((cx . ,center)
-                       (cy . ,center)
-                       (r . ,radius)
-                       (fill . "rgba(0,0,0,0.5)")
-                       (stroke . "rgba(255,255,255,0.85)")
-                       (stroke-width . "1.5"))))
-          (dom-append-child
-           svg
-           (dom-node 'polygon
-                     `((points . ,(format "%s,%s %s,%s %s,%s"
-                                          left top
-                                          left bottom
-                                          right center))
-                       (fill . "white"))))
-          (svg-image svg :ascent 'center))
+        (let* ((base-image (ignore-errors (create-image file)))
+               (dims (if base-image
+                         (pcase-let ((`(,width . ,height) (image-size base-image t)))
+                           (chirp-media--thumbnail-dimensions
+                            width height target-height))
+                       (cons target-height target-height)))
+               (target-width (car dims))
+               (resolved-height (cdr dims))
+               (svg (chirp-media--rounded-thumbnail-svg
+                     file target-width resolved-height)))
+          (chirp-media--draw-play-button svg target-width resolved-height
+                                         "rgba(0,0,0,0.5)" "rgba(255,255,255,0.85)")
+          (svg-image svg :scale 1.0 :ascent 'center))
       (error nil))))
 
 (defun chirp-media--video-placeholder-image (size &optional animated-gif-p)
@@ -925,54 +771,13 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
                (bg (if dark-p "#27303a" "#dfe6ec"))
                (bg-accent (if dark-p "#313b46" "#e8eef3"))
-               (stroke (if dark-p "#4d5966" "#bcc7d1"))
-               (badge-fill "rgba(0,0,0,0.45)")
-               (badge-stroke "rgba(255,255,255,0.82)")
-               (center (/ size 2.0))
-               (radius (max 10.0 (/ size 6.0)))
-               (left (- center (* radius 0.35)))
-               (top (- center (* radius 0.55)))
-               (bottom (+ center (* radius 0.55)))
-               (right (+ center (* radius 0.55))))
-          (dom-append-child
-           svg
-           (dom-node 'rect
-                     `((x . 0)
-                       (y . 0)
-                       (width . ,size)
-                       (height . ,size)
-                       (rx . 10)
-                       (ry . 10)
-                       (fill . ,bg)
-                       (stroke . ,stroke)
-                       (stroke-width . "1"))))
-          (dom-append-child
-           svg
-           (dom-node 'rect
-                     `((x . 0)
-                       (y . ,(* size 0.58))
-                       (width . ,size)
-                       (height . ,(* size 0.42))
-                       (rx . 10)
-                       (ry . 10)
-                       (fill . ,bg-accent))))
-          (dom-append-child
-           svg
-           (dom-node 'circle
-                     `((cx . ,center)
-                       (cy . ,center)
-                       (r . ,radius)
-                       (fill . ,badge-fill)
-                       (stroke . ,badge-stroke)
-                       (stroke-width . "1.5"))))
-          (dom-append-child
-           svg
-           (dom-node 'polygon
-                     `((points . ,(format "%s,%s %s,%s %s,%s"
-                                          left top
-                                          left bottom
-                                          right center))
-                       (fill . "white"))))
+               (stroke (if dark-p "#4d5966" "#bcc7d1")))
+          (svg-rectangle svg 0 0 size size :rx 10 :ry 10
+                         :fill bg :stroke stroke :stroke-width 1)
+          (svg-rectangle svg 0 (* size 0.58) size (* size 0.42)
+                         :rx 10 :ry 10 :fill bg-accent)
+          (chirp-media--draw-play-button svg size size
+                                         "rgba(0,0,0,0.45)" "rgba(255,255,255,0.82)")
           (when animated-gif-p
             (svg-text svg
                       "GIF"
@@ -983,7 +788,7 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                       :font-family "monospace"
                       :font-weight "700"
                       :fill (if dark-p "#d9e2ea" "#52606d")))
-          (svg-image svg :ascent 'center))
+          (svg-image svg :scale 1.0 :ascent 'center))
       (error nil))))
 
 (defun chirp-media-thumbnail-placeholder-image (media)
@@ -993,6 +798,34 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
      chirp-media-thumbnail-size
      (string= (plist-get media :type) "animated_gif"))))
 
+(defun chirp-media-overflow-badge-image (count width height)
+  "Return a `+COUNT' overflow card SVG of WIDTH by HEIGHT pixels, or nil."
+  (when (and (> count 0)
+             (display-images-p))
+    (condition-case nil
+        (let* ((w (max 1 width))
+               (h (max 1 height))
+               (radius (min 6.0 (/ (min w h) 4.0)))
+               (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
+               (bg (if dark-p "#27303a" "#e9eef3"))
+               (stroke (if dark-p "rgba(255,255,255,0.16)" "rgba(0,0,0,0.14)"))
+               (fg (if dark-p "#e6edf3" "#24292f"))
+               (font-size (max 11 (min 16 (round (/ (min w h) 3.0)))))
+               (svg (svg-create w h)))
+          (svg-rectangle svg 0.5 0.5 (max 1 (1- w)) (max 1 (1- h))
+                         :rx radius :ry radius :fill bg :stroke stroke :stroke-width 1)
+          (svg-text svg
+                    (format "+%d" count)
+                    :x (/ w 2.0)
+                    :y (+ (/ h 2.0) (* font-size 0.35))
+                    :text-anchor "middle"
+                    :font-size (number-to-string font-size)
+                    :font-family "sans-serif"
+                    :font-weight "600"
+                    :fill fg)
+          (svg-image svg :scale 1.0 :ascent 'center))
+      (error nil))))
+
 (defun chirp-media-avatar-image (url)
   "Return a small avatar image descriptor for URL."
   (when-let* ((file (if chirp-media-render-from-cache-only
@@ -1001,38 +834,29 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
     (or (chirp-media--circular-avatar-image file chirp-avatar-size)
         (chirp-media--scaled-image file chirp-avatar-size chirp-avatar-size))))
 
-(defun chirp-media-thumbnail-image (media)
-  "Return a thumbnail descriptor for MEDIA."
-  (cond
-   ((string= (plist-get media :type) "photo")
-    (when-let* ((file (if chirp-media-render-from-cache-only
-                          (chirp-media-cached-file (plist-get media :url)
-                                                   "media"
-                                                   "jpg")
-                        (chirp-media-local-file (plist-get media :url)
-                                                "media"
-                                                "jpg"))))
-      (or (chirp-media--photo-thumbnail-image file
-                                              chirp-media-thumbnail-size
-                                              chirp-media-thumbnail-size)
-          (chirp-media--scaled-image file
-                                     chirp-media-thumbnail-size
-                                     chirp-media-thumbnail-size))))
-   ((chirp-media-video-like-p media)
-    (when-let* ((file (if chirp-media-render-from-cache-only
-                          (or (and-let* ((preview-url (plist-get media :preview-url)))
-                                (chirp-media-cached-file preview-url
-                                                         "video-thumbnails"
-                                                         "jpg"))
-                              (let ((thumbnail-file (chirp-media--video-thumbnail-file media)))
-                                (and (file-exists-p thumbnail-file)
-                                     thumbnail-file)))
-                        (chirp-media-video-thumbnail-file media))))
-      (or (chirp-media--video-badged-thumbnail-image file
-                                                     chirp-media-thumbnail-size)
-          (chirp-media--scaled-image file
-                                     chirp-media-thumbnail-size
-                                     chirp-media-thumbnail-size))))))
+(defun chirp-media-thumbnail-image (media &optional cover-size)
+  "Return a thumbnail descriptor for MEDIA.
+For an article cover, COVER-SIZE gives its displayed width and height."
+  (let* ((photo (equal (plist-get media :type) "photo"))
+         (file (cond
+                (photo (funcall (if chirp-media-render-from-cache-only
+                                    #'chirp-media-cached-file #'chirp-media-local-file)
+                                (plist-get media :url) "media" "jpg"))
+                ((chirp-media-video-like-p media)
+                 (if chirp-media-render-from-cache-only (chirp-media--cached-video-preview-file media)
+                   (chirp-media-video-thumbnail-file media))))))
+    (when file
+      (if (and photo cover-size)
+          (or (when (image-type-available-p 'svg)
+                (svg-image (chirp-media--rounded-thumbnail-svg
+                            file (car cover-size) (cdr cover-size) t) :scale 1.0 :ascent 'center))
+              (chirp-media--scaled-image file (car cover-size) (cdr cover-size)))
+        (or (funcall (if photo #'chirp-media--photo-thumbnail-image
+                       #'chirp-media--video-badged-thumbnail-image)
+                     file chirp-media-thumbnail-size)
+            (chirp-media--scaled-image
+             file (max 1 (round (* chirp-media-thumbnail-size chirp-media--thumbnail-max-aspect)))
+             chirp-media-thumbnail-size))))))
 
 (defun chirp-media-view-image (media)
   "Return a large image descriptor for MEDIA."
@@ -1048,25 +872,9 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
   (interactive)
   (if-let* ((media (or (chirp-media-at-point)
                        (nth chirp--media-index chirp--media-list)))
-            (url (plist-get media :url)))
+            (url (chirp-media-playback-url media)))
       (browse-url url)
     (user-error "No media URL available")))
-
-(defun chirp-media--highest-bitrate-variant-url (media)
-  "Return the highest bitrate variant URL for MEDIA, or nil."
-  (when-let* ((variants
-               (cl-remove-if-not
-                (lambda (variant)
-                  (let ((url (plist-get variant :url)))
-                    (and (stringp url)
-                         (not (string-empty-p url)))))
-                (copy-sequence (plist-get media :variants)))))
-    (let ((sorted
-           (sort variants
-                 (lambda (left right)
-                   (> (chirp-media--variant-bitrate left)
-                      (chirp-media--variant-bitrate right))))))
-      (plist-get (car sorted) :url))))
 
 (defun chirp-media-download-url (media)
   "Return the best download URL for MEDIA."
@@ -1074,8 +882,8 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
     ("photo"
      (chirp-media--photo-original-url (plist-get media :url)))
     ((or "video" "animated_gif")
-     (or (chirp-media--highest-bitrate-variant-url media)
-         (plist-get media :url)))
+     (let ((chirp-video-playback-max-bitrate nil))
+       (chirp-media-playback-url media)))
     (_
      (plist-get media :url))))
 
@@ -1170,15 +978,71 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
       (let ((ok (and (zerop (process-exit-status process))
                      (file-exists-p target))))
         (unless ok
-          (ignore-errors
-            (when (file-exists-p target)
-              (delete-file target))))
+          (ignore-error file-error (delete-file target)))
         (when (buffer-live-p (process-buffer process))
           (kill-buffer (process-buffer process)))
         (message "%s"
                  (if ok
                      (format "Downloaded %s" (abbreviate-file-name target))
                    (format "Failed to download %s" (abbreviate-file-name target))))))))
+
+(defconst chirp-media--macos-copy-image-script
+  "ObjC.import('AppKit');
+function run(argv) {
+  var img = $.NSImage.alloc.initWithContentsOfFile(argv[0]);
+  if (!img || img.isNil()) { throw new Error('Could not load image'); }
+  var pb = $.NSPasteboard.generalPasteboard;
+  pb.clearContents;
+  if (!pb.writeObjects($.NSArray.arrayWithObject(img))) {
+    throw new Error('Could not write image to clipboard');
+  }
+}"
+  "JXA script used on macOS to copy an image file to the system clipboard.")
+
+(defun chirp-media--copy-image-file (file)
+  "Copy local image FILE to the system clipboard."
+  (let ((expanded (expand-file-name file))
+        program)
+    (unless (file-readable-p expanded)
+      (user-error "Image file is not readable: %s" expanded))
+    (cond
+     ((eq system-type 'darwin)
+      (let ((status (call-process "/usr/bin/osascript" nil nil nil
+                                  "-l" "JavaScript"
+                                  "-e" chirp-media--macos-copy-image-script
+                                  "--" expanded)))
+        (unless (and (numberp status) (zerop status))
+          (user-error "Failed to copy image to macOS clipboard"))))
+     ((setq program (and (getenv "WAYLAND_DISPLAY") (executable-find "wl-copy")))
+      (let ((status (call-process program expanded nil nil
+                                  "--type" (chirp-media--mime-type expanded))))
+        (unless (and (numberp status) (zerop status))
+          (user-error "Failed to copy image with wl-copy"))))
+     ((setq program (and (getenv "DISPLAY") (executable-find "xclip")))
+      (let ((status (call-process program nil nil nil
+                                  "-selection" "clipboard"
+                                  "-t" (chirp-media--mime-type expanded)
+                                  "-i" expanded)))
+        (unless (and (numberp status) (zerop status))
+          (user-error "Failed to copy image with xclip"))))
+     (t
+      (user-error "No supported image clipboard tool found (requires macOS, wl-copy, or xclip)")))))
+
+(defun chirp-media-copy-image ()
+  "Copy the current photo media item to the system clipboard."
+  (interactive)
+  (let ((media (or (chirp-media-at-point)
+                   (and chirp--media-list
+                        (nth chirp--media-index chirp--media-list))
+                   (chirp-media--select-download-media))))
+    (unless (string= (plist-get media :type) "photo")
+      (user-error "Only photo media can be copied to the clipboard"))
+    (let ((file (or (chirp-media--cached-download-file media)
+                    (chirp-media--photo-file media))))
+      (unless file
+        (user-error "Image file unavailable"))
+      (chirp-media--copy-image-file file)
+      (message "Copied image to clipboard."))))
 
 (defun chirp-media-download-at-point ()
   "Download the current media item at its original or highest-quality URL."
@@ -1217,9 +1081,7 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
             (url-copy-file url target t)
             (message "Downloaded %s" (abbreviate-file-name target)))
         (error
-         (ignore-errors
-           (when (file-exists-p target)
-             (delete-file target)))
+         (ignore-error file-error (delete-file target))
          (user-error "Download failed: %s" (error-message-string err))))))))
 
 (defun chirp-media--variant-bitrate (variant)
@@ -1233,35 +1095,27 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
      (t 0))))
 
 (defun chirp-media-playback-url (media)
-  "Return the preferred playback URL for video-like MEDIA."
-  (if-let* (((chirp-media-video-like-p media))
-            (variants
-             (cl-remove-if-not
-              (lambda (variant)
-                (let ((url (plist-get variant :url)))
-                  (and (stringp url)
-                       (not (string-empty-p url)))))
-              (copy-sequence (plist-get media :variants)))))
-      (let* ((sorted
-             (sort variants
-                    (lambda (left right)
-                      (< (chirp-media--variant-bitrate left)
-                         (chirp-media--variant-bitrate right)))))
-             (capped
-              (and chirp-video-playback-max-bitrate
-                   (cl-remove-if
-                    (lambda (variant)
-                      (> (chirp-media--variant-bitrate variant)
-                         chirp-video-playback-max-bitrate))
-                    sorted)))
-             (selected
-              (if chirp-video-playback-max-bitrate
-                  (or (car (last capped))
-                      (car sorted))
-                (car (last sorted)))))
-        (or (plist-get selected :url)
-            (plist-get media :url)))
-    (plist-get media :url)))
+  "Return the preferred playable URL for MEDIA."
+  (if (not (chirp-media-video-like-p media))
+      (plist-get media :url)
+    (let* ((variants (plist-get media :variants))
+           (mp4 (seq-filter
+                 (lambda (item)
+                   (or (equal (plist-get item :content-type) "video/mp4")
+                       (string-match-p "\\.mp4\\(?:[?#]\\|\\'\\)" (or (plist-get item :url) ""))))
+                 variants))
+           (sorted (sort (copy-sequence (or mp4 variants))
+                         (lambda (a b) (> (chirp-media--variant-bitrate a)
+                                          (chirp-media--variant-bitrate b)))))
+           (best (if chirp-video-playback-max-bitrate
+                     (or (seq-find (lambda (item) (<= (chirp-media--variant-bitrate item)
+                                                      chirp-video-playback-max-bitrate))
+                                   sorted)
+                         (car (last sorted)))
+                   (car sorted))))
+      (or (plist-get best :url)
+          (unless (equal (plist-get media :url) (plist-get media :preview-url))
+            (plist-get media :url))))))
 
 (defun chirp-media--play-external (media)
   "Open video-like MEDIA in the configured external player."
@@ -1311,7 +1165,8 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
 
 (defun chirp-media--video-file (media)
   "Return a local file path for video-like MEDIA."
-  (chirp-media-local-file (plist-get media :url) "media" "mp4"))
+  (when-let* ((url (chirp-media-playback-url media)))
+    (chirp-media-local-file url "media" "mp4")))
 
 (defun chirp-media--video-thumbnail-file (media)
   "Return the cached thumbnail path for video-like MEDIA."
@@ -1343,14 +1198,8 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
   "Extract a thumbnail from VIDEO-FILE into THUMBNAIL-FILE."
   (when (and chirp-video-thumbnail-command
              (file-exists-p video-file))
-    (let ((status (call-process chirp-video-thumbnail-command
-                                nil nil nil
-                                "-y"
-                                "-loglevel" "error"
-                                "-ss" (number-to-string chirp-video-thumbnail-offset)
-                                "-i" video-file
-                                "-frames:v" "1"
-                                thumbnail-file)))
+    (let ((status (apply #'call-process chirp-video-thumbnail-command nil nil nil
+                         (chirp-media--thumbnail-args video-file thumbnail-file))))
       (and (zerop status)
            (file-exists-p thumbnail-file)
            thumbnail-file))))
@@ -1366,6 +1215,19 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
                      thumbnail-file)
                 (chirp-media--extract-video-thumbnail video-file thumbnail-file)))))))
 
+(defun chirp-media--init-view-buffer (buffer media-list index title)
+  "Initialize shared media view state for MEDIA-LIST at INDEX with TITLE in BUFFER."
+  (setq-local chirp--media-list media-list)
+  (setq-local chirp--media-index index)
+  (setq-local chirp--media-title title)
+  (setq-local chirp--view-title title)
+  (setq-local chirp--timeline-kind nil)
+  (setq-local chirp--refresh-function nil)
+  (setq-local chirp--rerender-function
+              (lambda ()
+                (chirp-media-open media-list index title buffer)))
+  (setq-local header-line-format nil))
+
 (defun chirp-media--render-image-buffer (buffer media-list index title)
   "Render photo MEDIA-LIST at INDEX into BUFFER using `image-mode'."
   (let* ((media (nth index media-list))
@@ -1379,20 +1241,18 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
           (erase-buffer)
           (insert-file-contents-literally file))
         (chirp-media-image-mode)
-        (use-local-map chirp-media-image-mode-map)
-        (setq-local chirp--media-list media-list)
-        (setq-local chirp--media-index index)
-        (setq-local chirp--media-title title)
-        (setq-local chirp--view-title title)
-        (setq-local chirp--timeline-kind nil)
-        (setq-local chirp--refresh-function nil)
-        (setq-local chirp--rerender-function
-                    (lambda ()
-                      (chirp-media-open media-list index title buffer)))
-        (setq-local header-line-format nil)
+        (chirp-media--init-view-buffer buffer media-list index title)
         (goto-char (point-min)))
       (chirp-display-buffer buffer)
-      (message "%s (%d/%d)" title (1+ index) (length media-list)))))
+      (let* ((total (length media-list))
+             (alt (chirp-first-nonblank (plist-get media :alt)))
+             (hint (if (> total 1)
+                       "n/p: switch · c: copy · D: download · o: browser · q: back"
+                     "c: copy · D: download · o: browser · q: back")))
+        (message "%s (%d/%d)%s  [%s]"
+                 title (1+ index) total
+                 (if alt (format " — %s" (truncate-string-to-width alt 80 nil nil "…")) "")
+                 hint)))))
 
 (defun chirp-media--render-buffer (buffer media-list index title)
   "Render MEDIA-LIST at INDEX into BUFFER."
@@ -1400,16 +1260,7 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
          (total (length media-list)))
     (with-current-buffer buffer
       (chirp-media-view-mode)
-      (setq-local chirp--media-list media-list)
-      (setq-local chirp--media-index index)
-      (setq-local chirp--media-title title)
-      (setq-local chirp--view-title title)
-      (setq-local chirp--timeline-kind nil)
-      (setq-local chirp--refresh-function nil)
-      (setq-local chirp--rerender-function
-                  (lambda ()
-                    (chirp-media-open media-list index title buffer)))
-      (setq-local header-line-format nil)
+      (chirp-media--init-view-buffer buffer media-list index title)
       (let ((inhibit-read-only t))
         (erase-buffer)
         (insert (format "%s (%d/%d)\n\n" title (1+ index) total))
@@ -1436,6 +1287,8 @@ When ANIMATED-GIF-P is non-nil, add a subtle GIF label to the badge."
         (when-let* ((width (plist-get media :width))
                     (height (plist-get media :height)))
           (insert (format "Size: %sx%s\n" width height)))
+        (when-let* ((alt (chirp-first-nonblank (plist-get media :alt))))
+          (insert (format "Alt: %s\n" alt)))
         (when-let* ((url (plist-get media :url)))
           (insert (format "URL: %s\n" url)))
         (goto-char (point-min))))

@@ -4,9 +4,9 @@ This file applies to the entire repository. Keep it self-contained: agents shoul
 
 ## Product and Architecture Boundaries
 
-- Chirp is an Emacs UI for X/Twitter. `twitter-cli` owns authentication, network access, API compatibility, and wire-format details; do not add direct X API calls to Chirp.
+- Chirp is an Emacs UI for X/Twitter. `chirp-x.el` owns authentication, HTTP and wire-format details.
 - `chirp.el` is the public entry point. External users load `(require 'chirp)`.
-- `chirp-backend.el` owns `twitter-cli` discovery, process invocation, retries, and JSON envelope handling.
+- `chirp-backend.el` owns operation selection, response normalization, and read caching.
 - `chirp-core.el` owns shared state, history, buffer lifecycle, and cross-view navigation.
 - `chirp-render.el` renders normalized data. `chirp-media.el` owns cache paths, thumbnail extraction, prefetching, and large-media display.
 - View modules orchestrate fetching and rendering; they must not duplicate backend, normalization, or media behavior. `chirp-actions.el` owns compose and write actions, which share one backend request path.
@@ -24,7 +24,7 @@ This file applies to the entire repository. Keep it self-contained: agents shoul
 ## Emacs Lisp Conventions
 
 - The Emacs baseline is 29.1. Verify newer APIs before use and do not raise the baseline without updating package metadata, documentation, and the changelog.
-- Every `.el` file uses lexical binding, has the correct package prefix, provides its feature, and ends with the standard footer.
+- Every `.el` file uses lexical binding, has the correct package prefix, and ends with the standard footer. Distributable libraries provide their features. Load ERT files directly from `test/`.
 - Public API uses `chirp-`; private implementation uses `chirp--` or the owning module's double-dash prefix. Never call another package's private symbols.
 - Use lowercase hyphenated Lisp names. Single-word predicates end in `p`; multi-word predicates end in `-p`. Prefix intentionally unused lexical variables and arguments with `_`.
 - Prefer face names without a redundant `-face` suffix for new APIs, but preserve Chirp's established public face naming instead of renaming customization symbols only for style.
@@ -104,4 +104,4 @@ emacs -Q -batch --eval '(setq load-prefer-newer t)' -L . -L lisp \
   -f batch-byte-compile chirp.el lisp/*.el test/*.el
 ```
 
-- Keep package metadata only in `chirp.el`: `Author`, `URL`, `Version`, and complete direct `Package-Requires` minimum versions including Emacs. Split implementation files retain formal license metadata. Main and implementation headers use concise package descriptions, and every file ends with its matching standard footer.
+- Keep package metadata in `chirp.el`, including a contactable author and maintainer, `URL`, `Version`, and the minimum versions of direct dependencies. Put `Assisted-by` directly below `Author` and credit only tools and model versions known to have contributed. Implementation files retain their copyright and license headers.
