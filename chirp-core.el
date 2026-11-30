@@ -714,14 +714,32 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
     (when (> search-end (point-min))
       (chirp--entry-position-backward search-end))))
 
+(defun chirp-collection-state-key (kind &optional profile-mode)
+  "Return the membership flag for timeline KIND or PROFILE-MODE."
+  (cond ((or (eq (car-safe kind) 'likes) (eq profile-mode 'likes)) :liked-p)
+        ((eq kind 'bookmarks) :bookmarked-p)))
+
+(defun chirp--neighbor-after-removal (start key)
+  "Return the nearest retained post ID after START, or before it, for KEY."
+  (cl-loop for forward in '(t nil)
+           thereis (cl-loop with pos = start
+                            while (setq pos (if forward (chirp--entry-position-forward (1+ pos))
+                                              (chirp--entry-position-backward pos)))
+                            for post = (get-text-property pos 'chirp-entry-item)
+                            when (and (eq (plist-get post :kind) 'tweet)
+                                      (not (chirp--post-removed-p post key chirp-view-session)))
+                            return (plist-get post :id))))
+
 (defun chirp-capture-point-anchor ()
   "Return a stable anchor describing the current point location."
   (if (get-text-property (point) 'chirp-replies-heading)
       'chirp-replies-heading
     (if-let* ((entry-start (chirp--current-entry-start))
               (entry (get-text-property entry-start 'chirp-entry-item)))
-        (list :entry-id (plist-get entry :id)
-              :offset (- (point) entry-start))
+        (let ((key (chirp-collection-state-key chirp--timeline-kind chirp--profile-view-mode)))
+          (if (and key (chirp--post-removed-p entry key chirp-view-session))
+              (chirp--neighbor-after-removal entry-start key)
+            (list :entry-id (plist-get entry :id) :offset (- (point) entry-start))))
       (list :position (point)))))
 
 (defun chirp-point-position-from-anchor (anchor)
@@ -1293,12 +1311,24 @@ whose short URL was omitted from the payload."
     (setq summary (replace-regexp-in-string "[ \t\n\r]+" " " summary t))
     (string-trim summary)))
 
+(defun chirp-tweet-article-body (tweet &optional complete)
+  "Return the article body of TWEET, as blocks or text.
+When COMPLETE is non-nil, exclude X's plain text, which omits embeds."
+  (or (plist-get tweet :article-body)
+      (unless (and complete
+                   ;; Older cached native articles only recorded their URL.
+                   (chirp-plist-override tweet :article-plain-p (plist-get tweet :article-url)))
+        (plist-get tweet :article-text))))
+
 (defun chirp-tweet-article-preview (tweet &optional max-length)
   "Return the X article excerpt for TWEET, limited to MAX-LENGTH characters.
 When X omits its excerpt, use the first readable body paragraph."
   (let* ((limit (or max-length 240))
          (summary
           (or (plist-get tweet :article-preview)
+              (cl-loop for block in (plist-get tweet :article-body)
+                       when (memq (plist-get block :type) '(paragraph heading quote))
+                       return (substring-no-properties (plist-get block :text)))
               (cl-loop for paragraph in (split-string (or (plist-get tweet :article-text) "")
                                                      "\n[ \t]*\n+" t)
                        for cleaned = (chirp--normalize-markdown-summary paragraph)
@@ -1321,26 +1351,41 @@ When X omits its excerpt, use the first readable body paragraph."
                 :alt alt
                 :article-image-p t))))))
 
-(defun chirp-article-segments (text)
-  "Split article TEXT into renderable text and image segments."
-  (let (segments)
-    (dolist (paragraph (split-string (or text "")
-                                     "\n[ \t]*\n+"
-                                     t))
-      (if-let* ((media (chirp--markdown-image-media paragraph)))
-          (push (list :type 'image :media media) segments)
-        (let ((cleaned (string-trim paragraph)))
-          (unless (string-empty-p cleaned)
-            (push (list :type 'text :text cleaned) segments)))))
-    (nreverse segments)))
+(defun chirp-article-segments (body)
+  "Return ordered text, image, and code segments for article BODY."
+  (if (listp body) body
+    (let (lines segments fence)
+      (cl-labels ((flush ()
+                    (when (or fence lines)
+                      (let* ((text (string-join (nreverse lines) "\n"))
+                             (media (unless fence (chirp--markdown-image-media text))))
+                        (push (if media (list :type 'image :media media)
+                                (list :type (if fence 'code 'text)
+                                      :text text))
+                              segments))
+                      (setq lines nil))))
+        (dolist (line (split-string body "\n"))
+          (cond
+           (fence
+            (if (string-match-p fence line)
+                (progn (flush) (setq fence nil))
+              (push line lines)))
+           ((string-match (rx line-start (repeat 0 3 " ")
+                              (group (or (>= 3 "`") (>= 3 "~")))) line)
+            (let ((run (match-string 1 line)))
+              (flush)
+              (setq fence (concat "^ \\{0,3\\}" run (substring run 0 1) "*[ \t]*$"))))
+           ((string-blank-p line) (flush))
+           (t (push line lines))))
+        (flush))
+      (nreverse segments))))
 
 (defun chirp-tweet-article-images (tweet &optional max-count)
   "Return article images parsed from TWEET.
 
 When MAX-COUNT is non-nil, return at most that many images."
   (let ((images
-         (cl-loop for segment in (chirp-article-segments
-                                  (plist-get tweet :article-text))
+         (cl-loop for segment in (chirp-article-segments (chirp-tweet-article-body tweet))
                   when (eq (plist-get segment :type) 'image)
                   collect (plist-get segment :media))))
     (if (and (integerp max-count)
@@ -1362,7 +1407,7 @@ When MAX-COUNT is non-nil, return at most that many images."
                    (or (chirp-first-nonblank (plist-get tweet :raw-text))
                        (plist-get tweet :media))
                    (or (not (plist-get tweet :article-title))
-                       (plist-get tweet :article-preview) (plist-get tweet :article-text)))
+                       (plist-get tweet :article-preview) (chirp-tweet-article-body tweet)))
           (setq tweet (plist-put tweet :chirp-enriched-p t)))
         tweet))))
 
@@ -1489,18 +1534,19 @@ Follow available parent IDs and return the ancestors oldest first."
       (plist-get plist prop)
     fallback))
 
+(defun chirp--post-removed-p (tweet state-key session)
+  "Return non-nil if TWEET was deleted or removed from STATE-KEY for SESSION."
+  (or (chirp-post-deleted-p tweet)
+      (and state-key
+           (not (chirp-plist-override
+                 (gethash (cons session (plist-get tweet :id)) chirp-tweet-state-overrides)
+                 state-key t)))))
+
 (defun chirp-remaining-posts (tweets &optional state-key session)
   "Return TWEETS after confirmed deletions and removals from saved collections.
 STATE-KEY is the membership flag for the Likes or Bookmarks of SESSION."
   (if (and (null state-key) (zerop (hash-table-count chirp-deleted-posts))) tweets
-    (seq-remove
-     (lambda (tweet)
-       (or (chirp-post-deleted-p tweet)
-           (and state-key
-                (not (chirp-plist-override
-                      (gethash (cons session (plist-get tweet :id)) chirp-tweet-state-overrides)
-                      state-key t)))))
-     tweets)))
+    (seq-remove (lambda (tweet) (chirp--post-removed-p tweet state-key session)) tweets)))
 
 (cl-defun chirp-set-tweet-state-override
     (tweet-id prop value &optional (session (chirp-x-session-key)))
@@ -1964,33 +2010,27 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
   (when-let* ((key (chirp-get range "key")))
     (cdr (assoc-string (format "%s" key) entity-map t))))
 
-(defun chirp--article-render-text-block (block entity-map)
-  "Render Draft.js text BLOCK using links from ENTITY-MAP."
-  (let ((text (chirp-get block "text"))
-        ranges)
-    (when (stringp text)
-      (dolist (range (chirp-get block "entityRanges"))
-        (let* ((entity (chirp--article-block-entity range entity-map))
-               (type (upcase (or (chirp-get entity "type") "")))
-               (offset (chirp-get range "offset"))
-               (length (chirp-get range "length"))
-               (url (chirp-get-in entity '("data" "url"))))
-          (when (and (equal type "LINK")
-                     (integerp offset) (>= offset 0)
-                     (integerp length) (> length 0)
-                     (stringp url) (not (string-blank-p url)))
-            (push (list offset length url) ranges))))
-      (dolist (range (sort ranges (lambda (a b) (> (car a) (car b)))))
-        (pcase-let ((`(,offset ,length ,url) range))
-          (when (<= (+ offset length) (length text))
-            (let ((label (substring text offset (+ offset length))))
-              (setq text
-                    (concat
-                     (substring text 0 offset)
-                     "[" (string-replace "]" "\\]"
-                                         (string-replace "[" "\\[" (string-replace "\\" "\\\\" label)))
-                     "](" (string-replace ")" "\\)" (string-replace "\\" "\\\\" url)) ")"
-                     (substring text (+ offset length))))))))
+(defun chirp--article-block-text (block entity-map)
+  "Return BLOCK text with its native styles and links from ENTITY-MAP."
+  (when-let* ((raw (chirp-get block "text")) ((stringp raw)))
+    (let ((text (copy-sequence raw)))
+      (dolist (range (append (chirp-get block "inlineStyleRanges")
+                             (chirp-get block "entityRanges")))
+        (let ((start (chirp-get range "offset"))
+              (size (chirp-get range "length")))
+          (when (and (natnump start) (natnump size)
+                     (<= (+ start size) (length text)))
+            (if-let* ((style (chirp-get range "style")))
+                (when-let* ((face (cdr (assoc-string style
+                                                     '(("Bold" . bold) ("Italic" . italic)
+                                                       ("Strikethrough" . (:strike-through t))
+                                                       ("Underline" . underline)) t))))
+                  (add-face-text-property start (+ start size) face nil text))
+              (when-let* ((entity (chirp--article-block-entity range entity-map))
+                          ((equal (upcase (or (chirp-get entity "type") "")) "LINK"))
+                          (url (chirp-get-in entity '("data" "url")))
+                          ((stringp url)) ((string-match-p "\\`https?://" url)))
+                (put-text-property start (+ start size) 'chirp-link-url url text))))))
       text)))
 
 (defun chirp--article-entity-images (entity media-map)
@@ -2019,57 +2059,43 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
     (nreverse images)))
 
 (defun chirp--article-atomic-parts (block entity-map media-map)
-  "Render atomic Draft.js BLOCK using ENTITY-MAP and MEDIA-MAP."
+  "Normalize embedded content in BLOCK using ENTITY-MAP and MEDIA-MAP."
   (cl-loop for range in (chirp-get block "entityRanges")
            for entity = (chirp--article-block-entity range entity-map)
-           for type = (upcase (or (chirp-get entity "type") ""))
-           for markdown = (chirp-get-in entity '("data" "markdown"))
            append
-           (cond
-            ((and (equal type "MARKDOWN")
-                  (stringp markdown) (not (string-blank-p markdown)))
-             (list (string-trim markdown)))
-            (t
-             (mapcar
-              (lambda (image)
-                (format "![%s](%s)"
-                        (cdr image)
-                        (string-replace ")" "%29" (car image))))
-              (chirp--article-entity-images entity media-map))))))
+           (if (equal (upcase (or (chirp-get entity "type") "")) "MARKDOWN")
+               (when-let* ((text (chirp-first-nonblank
+                                  (chirp-get-in entity '("data" "markdown")))))
+                 (chirp-article-segments text))
+             (cl-loop for (url . alt) in (chirp--article-entity-images entity media-map)
+                      collect (list :type 'image
+                                    :media (list :type "photo" :url url :alt alt
+                                                 :article-image-p t))))))
 
-(defun chirp--article-content-text (article)
-  "Render ARTICLE's Draft.js content as lightweight Markdown."
-  (let* ((content-state (chirp-get article "content_state"))
-         (entity-map (chirp--article-entity-map content-state))
-         (media-map (chirp--article-media-map article))
-         (ordered-counter 0)
-         parts)
-    (dolist (block (chirp-get content-state "blocks"))
-      (let ((type (or (chirp-get block "type") "unstyled")))
-        (if (equal type "atomic")
-            (progn
-              (setq ordered-counter 0)
-              (dolist (part (chirp--article-atomic-parts
-                             block entity-map media-map))
-                (push part parts)))
-          (unless (equal type "ordered-list-item")
-            (setq ordered-counter 0))
-          (when-let* ((text (chirp-first-nonblank
-                             (chirp--article-render-text-block
-                              block entity-map))))
-            (push (pcase type
-                    ("header-one" (concat "# " text))
-                    ("header-two" (concat "## " text))
-                    ("header-three" (concat "### " text))
-                    ("blockquote" (concat "> " text))
-                    ("unordered-list-item" (concat "- " text))
-                    ("ordered-list-item"
-                     (setq ordered-counter (1+ ordered-counter))
-                     (format "%d. %s" ordered-counter text))
-                    ("code-block" (format "```\n%s\n```" text))
-                    (_ text))
-                  parts)))))
-    (and parts (string-join (nreverse parts) "\n\n"))))
+(defun chirp--article-content-blocks (article)
+  "Return normalized blocks from ARTICLE in reading order."
+  (when-let* ((state (chirp-get article "content_state")))
+    (let ((entities (chirp--article-entity-map state))
+          (media (chirp--article-media-map article))
+          (number 0))
+      (cl-loop for block in (chirp-get state "blocks")
+               for kind = (chirp-get block "type")
+               do (unless (equal kind "ordered-list-item") (setq number 0))
+               append
+               (if (equal kind "atomic")
+                   (chirp--article-atomic-parts block entities media)
+                 (when-let* ((text (chirp-first-nonblank
+                                    (chirp--article-block-text block entities))))
+                   (list (pcase kind
+                           ((or "header-one" "header-two" "header-three"
+                                "header-four" "header-five" "header-six")
+                            (list :type 'heading :text text))
+                           ("blockquote" (list :type 'quote :text text))
+                           ("code-block" (list :type 'code :text text))
+                           ("unordered-list-item" (list :type 'paragraph :text (concat "• " text)))
+                           ("ordered-list-item"
+                            (list :type 'paragraph :text (format "%d. %s" (cl-incf number) text)))
+                           (_ (list :type 'paragraph :text text))))))))))
 
 (defun chirp-normalize-tweet (object)
   "Normalize OBJECT into a tweet plist."
@@ -2144,13 +2170,11 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
                                             (chirp-get object "articleTitle" "article_title")
                                             (chirp-get article-result "title"))))
                           (chirp-clean-text title)))
-         (article-text-raw
-          (chirp-first-nonblank
-           (chirp-get object "articleText" "article_text")
-           (chirp--article-content-text article-result)
-           (chirp-get article-result "plain_text")))
-         (article-text (and article-text-raw
-                            (chirp-clean-text article-text-raw)))
+         (article-body (chirp--article-content-blocks article-result))
+         (legacy-article-text (chirp-first-nonblank (chirp-get object "articleText" "article_text")))
+         (article-text (unless article-body
+                         (chirp-first-nonblank legacy-article-text
+                                               (chirp-get article-result "plain_text"))))
          (reply-to-handle (let ((handle (chirp-first-nonblank
                                          (chirp-get object "inReplyToScreenName"
                                                     "in_reply_to_screen_name")
@@ -2247,7 +2271,9 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
             :article-preview (when-let* ((preview (chirp-first-nonblank
                                                    (chirp-get article-result "preview_text"))))
                                (chirp-clean-text preview))
-            :article-text article-text
+            :article-body article-body
+            :article-text (and article-text (chirp-clean-text article-text))
+            :article-plain-p (and article-text (not legacy-article-text))
             :promoted-p promoted-p
             :media media
             :retweeted-p (chirp-plist-override state-overrides :retweeted-p retweeted-p)

@@ -305,10 +305,7 @@ when the request succeeds."
 
 (defun chirp-actions--listed-state-p (key)
   "Return non-nil when the current collection establishes state KEY."
-  (pcase key
-    (:liked-p (or (eq (car-safe chirp--timeline-kind) 'likes)
-                  (eq chirp--profile-view-mode 'likes)))
-    (:bookmarked-p (eq chirp--timeline-kind 'bookmarks))))
+  (eq key (chirp-collection-state-key chirp--timeline-kind chirp--profile-view-mode)))
 
 (defun chirp-actions--toggle-state (state-key command-on command-off count-key
                                               success-on success-off)

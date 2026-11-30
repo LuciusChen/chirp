@@ -405,6 +405,15 @@ When ACTIVE is non-nil, emphasize the metric."
                     (format-time-string "%Y-%m-%d %H:%M:%S %Z" time)))
     (error (propertize stamp 'face 'chirp-meta-face))))
 
+(defun chirp-render--mark-text-links (start end)
+  "Activate links carried by text between START and END."
+  (while (< start end)
+    (let ((next (next-single-property-change start 'chirp-link-url nil end)))
+      (when-let* ((url (get-text-property start 'chirp-link-url)))
+        (add-face-text-property start next 'chirp-link-face t)
+        (chirp-render--mark-url-region start next url))
+      (setq start next))))
+
 (defun chirp-render--insert-filled-text (text)
   "Insert TEXT and let Emacs wrap it visually in the current window."
   (dolist (line (split-string text "\n" nil))
@@ -427,13 +436,7 @@ When ACTIVE is non-nil, emphasize the metric."
                    (list (if mention 'chirp-mention 'chirp-hashtag) tag
                          'face 'chirp-handle-face 'pointer 'hand 'mouse-face 'highlight
                          'help-echo (if mention "RET: open profile  a: add to list  C-u a: remove" "Search hashtag")))))))
-          (let ((pos start))
-            (while (< pos end)
-              (let ((next (next-single-property-change pos 'chirp-link-url nil end)))
-                (when-let* ((url (get-text-property pos 'chirp-link-url)))
-                  (put-text-property pos next 'face 'chirp-link-face)
-                  (chirp-render--mark-url-region pos next url))
-                (setq pos next))))))
+          (chirp-render--mark-text-links start end)))
       (insert "\n"))))
 
 (defun chirp-render--insert-face-text (text face)
@@ -526,7 +529,7 @@ When ACTIVE is non-nil, emphasize the metric."
   "Insert TWEET's article card with PREFIX.
 A QUOTED card opens its post so the parent remains in view."
   (when (or (plist-get tweet :article-title) (plist-get tweet :article-preview)
-            (plist-get tweet :article-text))
+            (chirp-tweet-article-body tweet))
     (let* ((start (point))
            (title (plist-get tweet :article-title))
            (width (when-let* ((available (chirp-render--media-grid-max-width prefix 540 72)))
@@ -538,7 +541,7 @@ A QUOTED card opens its post so the parent remains in view."
            (inset (concat prefix "  "))
            (text-start start)
            (preview (chirp-tweet-article-preview tweet))
-           (expand (and (not quoted) (plist-get tweet :article-text) (plist-get tweet :id))))
+           (expand (and (not quoted) (chirp-tweet-article-body tweet t) (plist-get tweet :id))))
       (if (and width chirp-show-tweet-media
                (when-let* ((url (plist-get tweet :article-cover-url)))
                  (chirp-render--insert-card-image
@@ -554,7 +557,7 @@ A QUOTED card opens its post so the parent remains in view."
       (when (and preview (not (member preview (list title (plist-get tweet :text)))))
         (when (and (plist-get tweet :article-preview)
                    (not (or (string-suffix-p "…" preview) (string-suffix-p "..." preview)
-                            (equal preview (plist-get tweet :article-text)))))
+                            (equal preview (chirp-tweet-article-body tweet)))))
           (setq preview (concat preview "…")))
         (chirp-render--insert-face-text (chirp-render--article-card-text preview columns t)
                                         'chirp-article-summary-face))
@@ -564,38 +567,201 @@ A QUOTED card opens its post so the parent remains in view."
                            `(pointer hand mouse-face highlight help-echo "Read article"
                                      ,@(when expand (list 'chirp-expand-tweet-id expand)))))))
 
-(defun chirp-render--insert-article-text (text)
-  "Render article TEXT with inline links and heading faces."
-  (let (code)
-    (dolist (line (split-string text "\n"))
-      (if (string-prefix-p "```" line)
-          (setq code (not code))
-        (let ((face (cond (code 'fixed-pitch)
-                          ((string-match "^#+ +\\(.*\\)" line)
-                           (setq line (match-string 1 line)) 'chirp-article-title-face)
-                          ((string-prefix-p "> " line)
-                           (setq line (concat "│ " (substring line 2))) 'shadow))))
-          (let ((start (point)) (pos 0))
-            (unless code
-              (while (string-match
-                      (rx "[" (group (+ (or (seq "\\" nonl) (not (in "]\\\n"))))) "]("
-                          (group (or "https://" "http://")
-                                 (+ (or (seq "\\" nonl) (not (in " )\\\n"))))) ")")
-                      line pos)
-                (let ((label (match-string 1 line)) (url (match-string 2 line))
-                      (beg (match-beginning 0)) (end (match-end 0)))
-                  (insert (substring line pos beg))
-                  (let ((from (point)))
-                    (insert (propertize
-                             (replace-regexp-in-string (rx "\\" (group (in "[]\\"))) "\\1" label)
-                             'face 'link))
-                    (chirp-render--mark-url-region
-                     from (point)
-                     (replace-regexp-in-string (rx "\\" (group (in ")\\"))) "\\1" url)))
-                  (setq pos end))))
-            (insert (substring line pos))
-            (when face (add-face-text-property start (point) face))
-            (insert "\n")))))))
+(defun chirp-render--table-cells (line)
+  "Split a pipe table LINE, keeping escaped pipes inside cells."
+  (let* ((row (string-trim line)) (start 0) (pos 0) cells)
+    (while (string-match (rx (or (seq "\\" nonl) "|")) row pos)
+      (setq pos (match-end 0))
+      (when (= (aref row (match-beginning 0)) ?|)
+        (unless (= pos 1)
+          (push (string-trim (substring row start (1- pos))) cells))
+        (setq start pos)))
+    (when (< start (length row))
+      (push (string-trim (substring row start)) cells))
+    (nreverse cells)))
+
+(defun chirp-render--link-destination-end (text start)
+  "Find the end of a Markdown link destination in TEXT after START."
+  (cl-loop with depth = 1
+           for i from start below (length text)
+           do (pcase (aref text i)
+                (?\\ (cl-incf i))
+                (?\( (cl-incf depth))
+                (?\) (when (zerop (cl-decf depth)) (cl-return i)))
+                ((or ?\s ?\t ?\n ?\r) (cl-return nil)))))
+
+(defun chirp-render--article-links (text)
+  "Replace Markdown links in TEXT with labels carrying their target URLs."
+  (let ((pos 0) (last 0) parts)
+    (while (string-match
+            (rx "[" (group (+ (or (seq "\\" nonl) (not (in "]\\\n"))))) "]("
+                (group (or "https://" "http://")))
+            text pos)
+      (setq pos (match-end 0))
+      (when-let* ((end (chirp-render--link-destination-end text pos))
+                  ((> end pos)))
+        (let ((label (match-string 1 text))
+              (url (substring text (match-beginning 2) end)))
+          (push (substring text last (match-beginning 0)) parts)
+          (push (propertize
+                 (replace-regexp-in-string (rx "\\" (group (in "[]\\"))) "\\1" label)
+                 'chirp-link-url
+                 (replace-regexp-in-string (rx "\\" (group (in "()\\"))) "\\1" url))
+                parts))
+        (setq last (1+ end) pos last)))
+    (if parts (apply #'concat (nreverse (cons (substring text last) parts))) text)))
+
+(defun chirp-render--table-cell-text (cell)
+  "Return CELL with its Markdown links, escapes, and bold spans rendered."
+  (replace-regexp-in-string
+   (rx (or (seq "\\" (in "|\\*"))
+           (seq "**" (+ (not (in "*"))) "**")))
+   (lambda (s)
+     (if (= (aref s 0) ?\\) (substring s 1)
+       (propertize (substring s 2 -2) 'face 'bold)))
+   (chirp-render--article-links cell) t t))
+
+(defun chirp-render--read-table (lines)
+  "Read a pipe table at LINES and return (ROWS . REMAINING-LINES)."
+  (when (and (cadr lines) (string-search "|" (car lines))
+             (string-match-p (rx string-start (+ (in " |:\t-")) string-end) (cadr lines)))
+    (let ((head (chirp-render--table-cells (car lines)))
+          (rule (chirp-render--table-cells (cadr lines)))
+          (rest (cddr lines)) rows)
+      (when (and head (= (length head) (length rule))
+                 (seq-every-p (lambda (cell)
+                                (string-match-p (rx string-start (? ":") (+ "-") (? ":") string-end)
+                                                cell))
+                              rule))
+        (push head rows)
+        (while (and rest
+                    (not (string-match-p
+                          (rx string-start (* blank)
+                              (or string-end ">" (seq (or (+ "#") (in "*+-")
+                                                          (seq (+ digit) (in ".)")))
+                                                      (or blank string-end))
+                                  (seq (or (>= 3 "-") (>= 3 "*") (>= 3 "_")) (* blank) string-end)))
+                          (car rest))))
+          (let ((cells (chirp-render--table-cells (pop rest))))
+            (push (mapcar (lambda (_) (or (pop cells) "")) head) rows)))
+        (cons (mapcar (lambda (row) (mapcar #'chirp-render--table-cell-text row))
+                      (nreverse rows))
+              rest)))))
+
+(defun chirp-render--table-cell-lines (text width)
+  "Wrap TEXT to WIDTH columns, including words wider than the cell."
+  (let (lines)
+    (dolist (line (split-string (string-fill text width) "\n"))
+      (if (<= (string-width line) width)
+          (push line lines)
+        (let ((start 0) (pos 0) (used 0))
+          (dolist (glyph (string-glyph-split line))
+            (let ((size (string-width glyph)))
+              (when (and (> pos start) (> (+ used size) width))
+                (push (substring line start pos) lines)
+                (setq start pos used 0))
+              (cl-incf used size)
+              (cl-incf pos (length glyph))))
+          (push (substring line start) lines))))
+    (nreverse lines)))
+
+(defun chirp-render--insert-table-grid (rows widths compact align)
+  "Insert ROWS using column WIDTHS and thin separators when COMPACT.
+ALIGN is the graphical table's pixel offset and cell width, or nil."
+  (let ((gap (if compact 1 3)))
+    (cl-loop for row in rows for header = t then nil do
+             (let ((cells (cl-mapcar #'chirp-render--table-cell-lines row widths))
+                   (beg (point)))
+               (while (seq-some #'identity cells)
+                 (cl-loop for cell in cells for widths-left on widths
+                          for width = (car widths-left) for s = (or (car cell) "")
+                          sum (+ width gap) into column
+                          do (insert s)
+                          when (cdr widths-left)
+                          do (let* ((n (- (+ width (if compact 0 1)) (string-width s)))
+                                    (pad (make-string (max (if align 1 0) n) ?\s)))
+                               (when align
+                                 ;; Align separators even when Emacs substitutes a font.
+                                 (put-text-property
+                                  0 (length pad) 'display
+                                  (list 'space :align-to
+                                        (list (+ (car align) (* (- column gap) (cdr align)))))
+                                  pad))
+                               (insert pad (if compact "│" "│ "))))
+                 (insert "\n")
+                 (setq cells (mapcar #'cdr cells)))
+               (when header
+                 (add-face-text-property beg (point) 'bold)
+                 (insert (mapconcat (lambda (w) (make-string w ?─)) widths
+                                    (if compact "┼" "─┼─"))
+                         "\n"))))))
+
+(defun chirp-render--insert-stacked-table (rows width)
+  "Show each record in ROWS with its column headings, wrapped to WIDTH."
+  (let ((headers (mapcar (lambda (s) (propertize s 'face 'bold)) (car rows))))
+    (cl-loop for tail on (or (cdr rows) (list (make-list (length headers) ""))) do
+             (cl-loop for header in headers for value in (car tail)
+                      for field = (if (string-empty-p value) header (concat header " " value))
+                      do (insert (string-join (chirp-render--table-cell-lines field width) "\n") "\n"))
+             when (cdr tail) do (insert "\n"))))
+
+(defun chirp-render--insert-table (rows prefix)
+  "Insert ROWS as a table that fits the window after PREFIX."
+  (let* ((pixels (chirp-render--media-grid-max-width prefix))
+         (space (or pixels (- chirp-render--layout-width (string-width (or prefix "")) 1)))
+         (unit (if pixels
+                   (let ((remapping face-remapping-alist)
+                         (window (get-buffer-window (current-buffer) t)))
+                     (with-temp-buffer
+                       (setq-local face-remapping-alist remapping)
+                       (insert (propertize "0" 'face 'fixed-pitch))
+                       (max 1 (car (buffer-text-pixel-size nil window t)))))
+                 1))
+         (natural (cl-loop for col in (apply #'cl-mapcar #'list rows)
+                           collect (max 1 (apply #'max (mapcar #'string-width col)))))
+         (boundaries (1- (length natural)))
+         (minimum (cl-loop for n in natural sum (min 2 n)))
+         (regular-min (* unit (+ minimum (* 3 boundaries))))
+         (compact (< space regular-min))
+         (gap (if compact 1 3))
+         (start (point)))
+    (if (< space (* unit (+ minimum boundaries)))
+        (let ((width (max 1 (/ space unit))))
+          (chirp-render--record-fit space (* width unit) (1- (* (1+ width) unit)))
+          (chirp-render--insert-stacked-table rows width))
+      (let* ((maximum (min 24 (apply #'max natural))) (cap maximum))
+        (cl-flet ((needed (limit)
+                    (* unit (+ (* gap boundaries)
+                               (cl-loop for n in natural sum (min limit n))))))
+          (while (> (needed cap) space) (cl-decf cap))
+          (chirp-render--record-fit space (needed cap)
+                                    (when (< cap maximum) (1- (needed (1+ cap)))))
+          (when compact (chirp-render--record-fit space 0 (1- regular-min))))
+        (chirp-render--insert-table-grid
+         rows (mapcar (apply-partially #'min cap) natural) compact
+         (and pixels (cons (- chirp-render--layout-width space) unit)))))
+    (add-face-text-property start (point) 'fixed-pitch t)))
+
+(defun chirp-render--insert-article-line (line)
+  "Insert a plain article LINE with its heading, quote, and link markup."
+  (let ((start (point))
+        (face (cond ((string-match "^#+ +\\(.*\\)" line)
+                     (setq line (match-string 1 line)) 'chirp-article-title-face)
+                    ((string-prefix-p "> " line)
+                     (setq line (concat "│ " (substring line 2))) 'shadow))))
+    (insert (chirp-render--article-links line))
+    (when face (add-face-text-property start (point) face))
+    (insert "\n")))
+
+(defun chirp-render--insert-article-text (text prefix)
+  "Render article TEXT with markup and size its tables after PREFIX."
+  (let ((start (point)) (lines (split-string text "\n")))
+    (while lines
+      (if-let* ((table (chirp-render--read-table lines)))
+          (progn (chirp-render--insert-table (car table) prefix)
+                 (setq lines (cdr table)))
+        (chirp-render--insert-article-line (pop lines))))
+    (chirp-render--mark-text-links start (point))))
 
 (defun chirp-render--insert-article-body (tweet prefix)
   "Insert the full article from TWEET, sizing images to fit after PREFIX."
@@ -605,11 +771,21 @@ A QUOTED card opens its post so the parent remains in view."
                (not (string-empty-p title))
                (not (string= title text)))
       (chirp-render--insert-face-text title 'chirp-article-title-face))
-    (dolist (segment (chirp-article-segments (plist-get tweet :article-text)))
+    (dolist (segment (chirp-article-segments (chirp-tweet-article-body tweet)))
       (pcase (plist-get segment :type)
         ('text
-         (chirp-render--insert-article-text (plist-get segment :text))
+         (chirp-render--insert-article-text (plist-get segment :text) prefix)
          (insert "\n"))
+        ((or 'paragraph 'quote 'heading 'code)
+         (let ((start (point)))
+           (when (eq (plist-get segment :type) 'quote) (insert "│ "))
+           (insert (plist-get segment :text))
+           (chirp-render--mark-text-links start (point))
+           (when-let* ((face (cdr (assq (plist-get segment :type)
+                                        '((heading . chirp-article-title-face)
+                                          (quote . shadow) (code . fixed-pitch))))))
+             (add-face-text-property start (point) face t))
+           (insert "\n\n")))
         ('image
          (chirp-render-insert-media-strip (list (plist-get segment :media))
                                           prefix))))))
@@ -1232,7 +1408,7 @@ reply with its matched rule."
         (when (stringp show-reply-context)
           (chirp-render--insert-face-text show-reply-context 'chirp-thread-reply-context-face))))
     (chirp-render--insert-tweet-body tweet)
-    (if (and (eq article-mode 'full) (plist-get tweet :article-text))
+    (if (and (eq article-mode 'full) (chirp-tweet-article-body tweet))
         (chirp-render--insert-article-body tweet prefix)
       (chirp-render--insert-article-card tweet prefix))
     (when-let* ((card (chirp-media-tweet-link-card tweet)))

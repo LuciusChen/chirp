@@ -93,15 +93,15 @@ This file applies to the entire repository. Keep it self-contained: agents shoul
 - Run the complete ERT suite, not a single test file:
 
 ```bash
-emacs -Q -batch --eval '(setq load-prefer-newer t)' -L . -L lisp -l ert \
+emacs -Q -batch --eval '(setq load-prefer-newer t)' -L . -l ert \
   -l test/chirp-actions-test.el -l test/chirp-backend-test.el \
   -l test/chirp-media-test.el -l test/chirp-notifications-test.el \
   -l test/chirp-profile-test.el -l test/chirp-render-test.el \
   -l test/chirp-thread-test.el -l test/chirp-timeline-test.el \
   --eval '(ert-run-tests-batch-and-exit)'
 
-emacs -Q -batch --eval '(setq load-prefer-newer t)' -L . -L lisp \
-  -f batch-byte-compile chirp.el lisp/*.el test/*.el
+emacs -Q -batch --eval '(setq load-prefer-newer t)' -L . \
+  -f batch-byte-compile *.el test/*.el
 ```
 
 - Keep package metadata in `chirp.el`, including a contactable author and maintainer, `URL`, `Version`, and the minimum versions of direct dependencies. Put `Assisted-by` directly below `Author` and credit only tools and model versions known to have contributed. Implementation files retain their copyright and license headers.

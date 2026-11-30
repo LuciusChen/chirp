@@ -336,6 +336,7 @@
                   (article (article_results
                             (result (rest_id . "12") (title . "Article title")
                                     (preview_text . "Publisher excerpt")
+                                    (plain_text . "Text without embedded content")
                                     (cover_media (media_info (original_img_url . "https://pbs.twimg.com/cover.jpg")))))))))
          (quote (list :kind 'tweet :id "88" :quoted-tweet post))
          clicked)
@@ -1383,7 +1384,9 @@
   (should-not (chirp-thread--article-fetch-needed-p
                '(:id "123"
                  :text "Read this"
-                 :article-text "Full article body."))))
+                 :article-title "Article" :article-text "Full article body.")))
+  (should (chirp-thread--article-fetch-needed-p
+           '(:id "123" :article-url "https://x.com/i/article/12" :article-text "Cached plain text"))))
 
 (ert-deftest chirp-render-click-targets-respect-text-and-handle-boundaries ()
   (with-temp-buffer
@@ -1402,21 +1405,99 @@
     (search-forward "1M")
     (should (string-match-p "999950" (get-text-property (1- (point)) 'help-echo)))))
 
-(ert-deftest chirp-render-article-link-round-trips-punctuation ()
+(ert-deftest chirp-render-native-article-keeps-link-and-style-ranges ()
   (let* ((label "ref [a] \\ path")
          (url "https://example.org/(one)?q=%29")
-         (block `((text . ,label)
-                  (entityRanges . (((offset . 0) (length . ,(length label)) (key . 0))))))
-         (entities `(("0" (type . "LINK") (data (url . ,url)))))
-         (body (chirp--article-render-text-block block entities))
+         (block `((type . "unstyled") (text . ,(concat "🌿 " label))
+                  (entityRanges . (((offset . 2) (length . ,(length label)) (key . 0))))
+                  (inlineStyleRanges . (((offset . 2) (length . 3) (style . "Bold"))
+                                        ((offset . 2) (length . 1) (style . "Italic"))))))
+         (state `((blocks . (,block))
+                  (entityMap . (("0" (type . "LINK") (data (url . ,url)))))))
          (tweet (chirp-normalize-tweet
-                 `((id . "99") (articleText . ,body) (articleTitle . "A &amp;amp; B")))))
+                 `((id . "99") (article (article_results
+                                         (result (title . "A &amp;amp; B")
+                                                 (content_state . ,state))))))))
     (with-temp-buffer
-      (chirp-render-insert-tweet-list (list tweet) nil (plist-get tweet :id))
+      (chirp-render-insert-tweet-list (list tweet) nil "99")
       (goto-char (point-min))
       (search-forward "A &amp; B")
       (search-forward label)
-      (should (equal (get-text-property (1- (point)) 'chirp-link-url) url)))))
+      (let ((beg (- (point) (length label))))
+        (should (equal (get-text-property beg 'chirp-link-url) url))
+        (should (equal (get-text-property (1- (point)) 'chirp-link-url) url))
+        (should (memq 'bold (get-text-property beg 'face)))
+        (should (memq 'italic (get-text-property beg 'face)))
+        (should-not (get-text-property (1- beg) 'chirp-link-url))))))
+
+(ert-deftest chirp-render-article-markdown-tables-refit-and-code-stays-literal ()
+  (let* ((md (string-join '("~~~~markdown" "  **literal**" "" "| a | b |"
+                            "| --- | --- |" "~~~~" "" "| Name | Description |"
+                            "| :--- | --- |" "| **中** | left\\|right |" "| A |"
+                            "B" "| C | [Link](https://example.org/a(b(c))) | extra |"
+                            "# Next" "Open [Wiki](https://example.org/a\\(b\\)).") "\n"))
+         (tweet (chirp-normalize-tweet
+                 `((id . "99") (article (article_results
+                                         (result (title . "Sample") (content_state
+                                                                     (blocks . (((type . "atomic") (entityRanges . (((key . 0)))))))
+                                                                     (entityMap . (("0" (type . "MARKDOWN") (data (markdown . ,md)))))))))))))
+    (dolist (example (list (cons 70 tweet) (cons 16 tweet)
+                           (cons 16 (list :kind 'tweet :id "99" :article-text md))))
+      (with-temp-buffer
+        (let ((chirp-render--layout-width (car example)))
+          (cl-letf (((symbol-function 'chirp-render--media-grid-max-width)
+                     (lambda (&rest _) nil)))
+            (chirp-render-insert-tweet-list (list (cdr example)) nil "99")))
+        (goto-char (point-min))
+        (search-forward "  **literal**\n\n| a | b |\n| --- | --- |")
+        (should (eq (get-text-property (1- (point)) 'face) 'fixed-pitch))
+        (search-forward "Name │ ")
+        (beginning-of-line)
+        (let (first-column column)
+          (while (and (not (eobp)) (not (looking-at-p "Next$")))
+            (let ((line (buffer-substring (point) (line-end-position))))
+              (should (< (string-width line) (car example)))
+              (unless (string-search "┼" line)
+                (should (= (cl-count ?│ line) 1))
+                (let ((cells (split-string line "│")))
+                  (push (string-trim (car cells)) first-column)
+                  (push (string-trim (cadr cells)) column)))
+              (when-let* ((i (string-search "中" line)))
+                (should (memq 'bold (get-text-property i 'face line)))))
+            (forward-line 1))
+          (should (looking-at-p "Next$"))
+          (should (equal (string-join (nreverse first-column)) "Name中ABC"))
+          (should (equal (string-join (nreverse column)) "Descriptionleft|rightLink"))
+          (search-backward "Link")
+          (cl-letf (((symbol-function 'browse-url) #'identity))
+            (should (equal (chirp-open-at-point) "https://example.org/a(b(c))"))
+            (search-forward "Open Wiki.")
+            (backward-char 2)
+            (should (equal (chirp-open-at-point) "https://example.org/a(b)"))))))))
+
+(ert-deftest chirp-render-wide-article-table-in-narrow-windows ()
+  "Keep each value and its heading readable at compact and stacked widths."
+  (let* ((headers (cl-loop for i below 10 collect (format "H%d" i)))
+         (values (cl-loop for i below 10 collect (format "V%d" i)))
+         (article (mapconcat (lambda (row) (string-join row "|"))
+                             (list headers (make-list 10 "---") values) "\n")))
+    (dolist (width '(40 15))
+      (with-temp-buffer
+        (let ((chirp-render--layout-width width))
+          (chirp-render-insert-tweet-list (list (list :id "99" :article-text article)) nil "99"))
+        (goto-char (point-min))
+        (search-forward "H0")
+        (beginning-of-line)
+        (if (= width 40)
+            (dolist (row (list headers nil values))
+              (let ((line (buffer-substring-no-properties (point) (line-end-position))))
+                (should (< (string-width line) width))
+                (when row (should (equal (split-string line "│") row))))
+              (forward-line 1))
+          (cl-loop for header in headers for value in values do
+                   (should (equal (buffer-substring-no-properties (point) (line-end-position))
+                                  (concat header " " value)))
+                   (forward-line 1)))))))
 
 (ert-deftest chirp-render-social-and-reply-handles-are-clickable ()
   "Retweeted-by and thread replying-to handles should open profiles."

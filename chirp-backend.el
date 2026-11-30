@@ -1431,9 +1431,7 @@ CURSOR continues a previously fetched thread."
         (let ((tweet (chirp-normalize-tweet
                       (chirp-get-in
                        payload '("data" "tweetResult" "result")))))
-          (if (and tweet
-                   (or (plist-get tweet :article-title)
-                       (plist-get tweet :article-text)))
+          (if (chirp-tweet-article-body tweet)
               (funcall success tweet nil)
             (funcall error "X did not return article content"))))
       :errback error))

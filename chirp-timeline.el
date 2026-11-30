@@ -127,8 +127,7 @@ KIND and LIMIT describe the timeline.  ANCHOR-ID restores point.  EXHAUSTED-P,
 DISPLAY-P, and NEXT-CURSOR control pagination and presentation.  APPEND-AFTER
 is the tail of TWEETS starting with the last previously rendered tweet.
 UNFILTERED includes loaded posts hidden by local rules."
-  (let* ((collection (cond ((eq kind 'bookmarks) :bookmarked-p)
-                           ((eq (car-safe kind) 'likes) :liked-p)))
+  (let* ((collection (chirp-collection-state-key kind))
          (visible (chirp-remaining-posts tweets collection
                                          (buffer-local-value 'chirp-view-session buffer))))
     (when (and append-after (not (eq visible tweets)))

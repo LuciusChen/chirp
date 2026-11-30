@@ -80,59 +80,48 @@
       (when (buffer-live-p buffer)
         (kill-buffer buffer)))))
 
-(ert-deftest chirp-thread-open-prefetched-article-is-applied-before-first-render ()
-  "Article enrichment should overlap thread loading and feed the first render."
-  (let ((buffer (generate-new-buffer " *chirp-thread-test*"))
-        article-callback
-        thread-callback
-        rendered)
-    (unwind-protect
-        (cl-letf (((symbol-function 'chirp-begin-background-request)
-                   (lambda (_buffer _title)
-                     'thread-token))
-                  ((symbol-function 'chirp-request-current-p)
-                   (lambda (_buffer token)
-                     (eq token 'thread-token)))
-                  ((symbol-function 'chirp-backend-article)
-                   (lambda (_tweet-id callback &optional _errback)
+(ert-deftest chirp-thread-open-retains-the-richest-article-response ()
+  "Keep the readable seed while loading and enrich it in either callback order."
+  (let* ((seed (chirp-normalize-tweet
+                '((rest_id . "123") (article (article_results
+                                              (result (title . "Article") (plain_text . "Fallback")))))))
+         (preview '(:kind tweet :id "123" :article-title "Edited" :like-count 42))
+         (rich '(:kind tweet :id "123" :article-body ((:type paragraph :text "Full"))))
+         article-callback thread-callback rendered)
+    (dolist (order '(article-first thread-first plain-last fresh-plain))
+      (with-temp-buffer
+        (cl-letf (((symbol-function 'chirp-backend-article)
+                   (lambda (_id callback &optional _errback)
+                     (should-not article-callback)
                      (setq article-callback callback)))
                   ((symbol-function 'chirp-backend-thread)
-                   (lambda (_target callback &optional _errback)
-                     (setq thread-callback callback)))
+                   (lambda (_id callback &optional _errback) (setq thread-callback callback)))
                   ((symbol-function 'chirp-thread--render-view)
-                   (lambda (_buffer _title _refresh ordered &rest _options)
-                     (setq rendered ordered)))
-                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
-                  ((symbol-function 'chirp-display-buffer) #'ignore))
-          (chirp-thread-open
-           '(:kind tweet
-             :id "123"
-             :article-title "Article"
-             :text ""
-             :urls ("https://example.com/article"))
-           "123"
-           buffer)
-          (should (functionp article-callback))
-          (should (functionp thread-callback))
-          (funcall article-callback
-                   '(:kind tweet
-                     :id "123"
-                     :article-title "Article"
-                     :article-text "Full body")
-                   nil)
-          (funcall thread-callback
-                   (list '(:kind tweet
-                           :id "123"
-                           :article-title "Article"
-                           :text ""
-                           :urls ("https://example.com/article"))
-                         '(:kind tweet
-                           :id "456"
-                           :text "Reply"))
-                   nil)
-          (should (equal (plist-get (car rendered) :article-text) "Full body")))
-      (when (buffer-live-p buffer)
-        (kill-buffer buffer)))))
+                   (lambda (_buffer _title _refresh ordered &rest _) (setq rendered ordered)))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+          (setq article-callback nil)
+          (chirp-thread-open seed "123" (current-buffer))
+          (should (equal (chirp-tweet-article-body (car rendered)) "Fallback"))
+          (pcase order
+            ('article-first
+             (funcall article-callback rich nil)
+             (funcall thread-callback (list preview) nil))
+            ('thread-first
+             (funcall thread-callback (list preview) nil)
+             (should (equal (chirp-tweet-article-body (car rendered)) "Fallback"))
+             (should (equal (plist-get (car rendered) :article-title) "Edited"))
+             (funcall article-callback rich nil))
+            ('plain-last
+             (funcall thread-callback (list (append '(:like-count 42) rich)) nil)
+             (funcall article-callback seed nil))
+            ('fresh-plain
+             (funcall thread-callback
+                      (list (append preview '(:article-text "New body" :article-plain-p t))) nil)
+             (should (equal (plist-get (car rendered) :article-title) "Edited"))))
+          (if (eq order 'fresh-plain)
+              (should (equal (chirp-tweet-article-body (car rendered)) "New body"))
+            (should (equal (chirp-tweet-article-body (car rendered) t) (plist-get rich :article-body))))
+          (should (= (plist-get (car rendered) :like-count) 42)))))))
 
 (ert-deftest chirp-thread-open-filters-keyword-spam-replies ()
   "Thread loading should hide matching replies without hiding the focus tweet."

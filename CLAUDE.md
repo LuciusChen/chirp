@@ -45,8 +45,8 @@ Keep it practical. If a rule does not help this codebase, do not cargo-cult it.
 - Before committing, run:
 
 ```bash
-emacs -Q -batch --eval '(setq load-prefer-newer t)' -L . -L lisp -l chirp.el
-emacs -Q -batch --eval '(setq load-prefer-newer t)' -L . -L lisp -f batch-byte-compile chirp.el lisp/*.el test/*.el
-emacs -Q -batch -L . -L lisp -l ert -l test/chirp-actions-test.el \
+emacs -Q -batch --eval '(setq load-prefer-newer t)' -L . -l chirp.el
+emacs -Q -batch --eval '(setq load-prefer-newer t)' -L . -f batch-byte-compile *.el test/*.el
+emacs -Q -batch -L . -l ert -l test/chirp-actions-test.el \
   --eval '(ert-run-tests-batch-and-exit)'
 ```

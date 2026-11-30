@@ -8,7 +8,14 @@ Chirp is an Emacs client for X/Twitter. Read timelines side by side, follow a th
 
 ## Quick start
 
-Requires GNU Emacs 29.1+ with libxml and Transient 0.4.3+. For a checkout at `~/chirp`, add this to your init file:
+Requires GNU Emacs 29.1+ with libxml and Transient 0.4.3+. With Emacs 30 or later, you can install Chirp from GitHub:
+
+```elisp
+(use-package chirp
+  :vc (:url "https://github.com/LuciusChen/chirp" :rev :newest))
+```
+
+For a manual checkout at `~/chirp`, add this to your init file:
 
 ```elisp
 (add-to-list 'load-path "~/chirp")
@@ -61,7 +68,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `/` / `i` | Search X with minibuffer history / open notifications. |
 | `q` | Leave the view. Timeline menu buffers keep their position and loaded pages for the current account. |
 | `c` / `r` / `Q` | Compose a post, reply, or quote. |
-| `l` / `R` / `B` | Toggle like, repost, or bookmark. In Likes, `l` removes the listed post. In Bookmarks, `B` removes it. |
+| `l` / `R` / `B` | Toggle like, repost, or bookmark. Removing the current post from Likes or Bookmarks moves point to the next post, or the previous one at the end. |
 | `T` | Translate the post inline. |
 | `m` / `D` | Open the first media item / download the item at point or choose one from the post. |
 | `A` / `y` / `o` | Open the author’s profile / copy the post URL / open the item in your browser. |
@@ -131,13 +138,15 @@ Press `S` on a post to add a mute. Selected text or a link domain prefills the p
 
 `chirp-thread-spam-rules-file` defaults to `~/.emacs.d/chirp/spam-rules.txt`. It stores personal mutes and your edits to the built-in reply rules. You can also set `chirp-thread-spam-keywords` in Lisp, for example `'("check my bio" ("offer" "DM me"))`. A nested list requires every fragment. Set the option to `nil` to disable both filters and mutes. After an external edit, refresh the view with `g` or use `M-x revert-buffer` in the rules editor.
 
-To suggest a new built-in rule, see the [default patterns](lisp/chirp-spam-rules.el) and the [submission form](https://github.com/LuciusChen/chirp/issues/new?template=spam-rule.yml).
+To suggest a new built-in rule, see the [default patterns](chirp-spam-rules.el) and the [submission form](https://github.com/LuciusChen/chirp/issues/new?template=spam-rule.yml).
 
 ## Appearance and media
 
 Graphical Emacs shows avatars, inline media, X articles, and website cards. Media thumbnails share a single row and adjust their slices when you change the buffer’s text size. Each video shows its duration in the lower-left corner when X supplies it. Press `RET` on `+N` to open the first item that didn’t fit. In `emacs -nw`, media entries show text and any available alt text. The same opening and download keys work there.
 
 Press `RET` on a photo to open it in `image-mode`, on a video to play it with `mpv` or in your browser, or on an X article card to read it. In the media viewer, `n` / `p` switches items, `c` or `w` copies the photo, `v` plays a video, `D` downloads, `o` opens the browser, and `q` closes the viewer.
+
+Expanded X Articles preserve headings, emphasis, links, and lists. Embedded Markdown code blocks keep their original text. Table columns adjust when you split a window or change the text size. If the columns no longer fit side by side, each value appears with its heading. Links inside cells open with `RET`. If X supplies only plain text, Chirp displays it while loading the formatted article.
 
 | Option | Default | Controls |
 | --- | --- | --- |

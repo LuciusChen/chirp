@@ -616,7 +616,7 @@ When FALLBACK is non-nil, call it if remote extraction fails."
 
 (defun chirp-media-prefetch-article-body (tweet buffer)
   "Load the inline images of TWEET when its full article is shown in BUFFER."
-  (when (and (plist-get tweet :article-text) chirp-show-tweet-media (chirp-media--prefetch-enabled-p))
+  (when (and (chirp-tweet-article-body tweet) chirp-show-tweet-media (chirp-media--prefetch-enabled-p))
     (dolist (image (chirp-tweet-article-images tweet))
       (chirp-media-prefetch-media image buffer))))
 

@@ -598,6 +598,36 @@ Return a list of (compose source foreign)."
                (should (= (plist-get (chirp-entry-at-point) :like-count) 9))))))
       (clrhash chirp-tweet-state-overrides))))
 
+(ert-deftest chirp-unlike-keeps-the-reading-position-in-likes ()
+  (let ((chirp-tweet-state-overrides (make-hash-table :test #'equal))
+        (chirp-pending-tweet-states (make-hash-table :test #'equal))
+        (chirp-show-avatars nil)
+        (session 'likes-test)
+        confirm)
+    (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () session))
+              ((symbol-function 'chirp-backend-request)
+               (lambda (_args ok _fail) (setq confirm ok))))
+      (save-window-excursion
+        (with-temp-buffer
+          (switch-to-buffer (current-buffer))
+          (chirp-view-mode)
+          (setq chirp-view-session session)
+          (chirp-timeline--render
+           (current-buffer) "Likes" #'ignore
+           (mapcar (lambda (id) (list :kind 'tweet :id id :text (concat "Post " id)))
+                   '("1" "2" "3" "4" "5"))
+           :kind '(likes "reader"))
+          (chirp-goto-entry-id "3")
+          (set-window-start nil (chirp-entry-position-by-id "2"))
+          (dolist (pair '(("3" . "4") ("4" . "5") ("5" . "2")))
+            (call-interactively (key-binding (kbd "l")))
+            (funcall confirm nil nil)
+            (cancel-timer chirp--rerender-timer)
+            (chirp--run-pending-redraw (current-buffer))
+            (should-not (chirp-entry-position-by-id (car pair)))
+            (should (equal (chirp-entry-id-at-point) (cdr pair)))
+            (should (= (window-start) (chirp-entry-position-by-id "2")))))))))
+
 (ert-deftest chirp-follow-tracks-confirmed-and-requested-relationships ()
   (let ((account 'account) args respond)
     (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () account))

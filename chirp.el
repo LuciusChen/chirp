@@ -4,7 +4,7 @@
 ;; SPDX-License-Identifier: MIT
 
 ;; Author: Lucius Chen <chenyh572@gmail.com>
-;; Assisted-by: OpenAI Codex:gpt-6
+;; Assisted-by: OpenAI Codex:gpt-6.2
 ;; Maintainer: Lucius Chen <chenyh572@gmail.com>
 ;; Version: 0.1.0
 ;; Package-Requires: ((emacs "29.1") (transient "0.4.3"))
@@ -36,14 +36,6 @@
 ;; to connect an X account and M-x chirp-notifications to browse its activity.
 
 ;;; Code:
-
-(eval-and-compile
-  ;; A source checkout keeps its modules in lisp/.  MELPA installs them
-  ;; alongside this file.
-  (let* ((file (or load-file-name (buffer-file-name) default-directory))
-         (dir (expand-file-name "lisp" (file-name-directory (file-truename file)))))
-    (when (file-directory-p dir)
-      (add-to-list 'load-path dir))))
 
 (require 'browse-url)
 (require 'subr-x)

@@ -4,6 +4,12 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Make `M-x chirp` available on a fresh `use-package :vc` installation.
+
+- Keep your reading position when removing a post from Likes or Bookmarks.
+
+- Preserve X Article formatting and render embedded Markdown code blocks and tables in Emacs. Table cells preserve links and wrap when the window width or text size changes. Wide tables switch to labeled fields in narrow windows.
+
 - Open your lists from the timeline menu with `x M`.
 - Update individual entries as media, translations, and quoted posts arrive while reading.
 
