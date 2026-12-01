@@ -518,6 +518,93 @@
           (funcall chirp--rerender-function)
           (should (equal-including-properties paged (buffer-string))))))))
 
+(ert-deftest chirp-thread-keeps-related-heading-when-focus-post-deleted ()
+  "Deleting the focus post must keep remaining related tweets under their heading."
+  (with-temp-buffer
+    (let ((focus '(:kind tweet :id "1" :text "Focus post"))
+          (related '(:kind tweet :id "2" :text "Suggested post" :timeline-context related))
+          (chirp-deleted-posts (make-hash-table :test #'equal))
+          (chirp-thread-spam-keywords nil)
+          success)
+      (cl-letf (((symbol-function 'chirp-backend-thread)
+                 (lambda (_target ok &rest _) (setq success ok)))
+                ((symbol-function 'chirp-display-buffer) #'ignore)
+                ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+        (chirp-thread-open "1" "1" (current-buffer))
+        (funcall success (list focus related) nil)
+        (should (= 1 (how-many "Related tweets" (point-min) (point-max))))
+        (puthash "1" t chirp-deleted-posts)
+        (funcall chirp--rerender-function)
+        (should-not (string-match-p "Focus post" (buffer-string)))
+        (should (= 1 (how-many "Related tweets" (point-min) (point-max))))
+        (goto-char (point-min))
+        (search-forward "Related tweets")
+        (search-forward "Suggested post")))))
+
+(ert-deftest chirp-thread-appends-related-tweets-incrementally-with-collapsed-replies ()
+  "Appending related tweets must not redraw the thread when collapsed reply count is unchanged."
+  (with-temp-buffer
+    (let* ((focus '(:kind tweet :id "1" :text "Focus post"))
+           (spam '(:kind tweet :id "spam-1" :text "高额返佣"))
+           (existing (cl-loop for i from 1 to 30
+                              collect (list :kind 'tweet
+                                            :id (format "rel-%d" i)
+                                            :text (format "Suggestion %d" i)
+                                            :timeline-context 'related)))
+           (next-related '(:kind tweet :id "rel-31" :text "Suggestion 31"
+                           :timeline-context related))
+           (late-reply '(:kind tweet :id "reply-1" :text "Late reply"))
+           (next-related-after-reply '(:kind tweet :id "rel-32" :text "Suggestion 32"
+                                       :timeline-context related))
+           (next-spam '(:kind tweet :id "spam-2" :text "更多返佣"))
+           (next-related-2 '(:kind tweet :id "rel-33" :text "Suggestion 33"
+                             :timeline-context related))
+           (chirp-thread-spam-keywords '("返佣"))
+           (chirp-thread-spam-rules-file (make-temp-file "chirp-thread-rel-rules-"))
+           (orig-insert-list (symbol-function 'chirp-render-insert-tweet-list))
+           (rendered-count 0)
+           success)
+      (unwind-protect
+          (cl-letf (((symbol-function 'chirp-backend-thread)
+                     (lambda (_target ok &rest _) (setq success ok)))
+                    ((symbol-function 'chirp-display-buffer) #'ignore)
+                    ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
+                    ((symbol-function 'chirp-render-insert-tweet-list)
+                     (lambda (tweets &rest rest)
+                       (cl-incf rendered-count (length tweets))
+                       (apply orig-insert-list tweets rest))))
+            (chirp-thread-open "1" "1" (current-buffer))
+            (funcall success (cons focus (cons spam existing))
+                     '(("pagination" ("nextCursor" . "p2"))))
+            (should (string-match-p "Show 1 filtered reply" (buffer-string)))
+            ;; Page 2 adds 1 related tweet and 0 hidden replies -> only 1 tweet rendered.
+            (setq rendered-count 0)
+            (chirp-load-more)
+            (funcall success (list next-related) '(("pagination" ("nextCursor" . "p3"))))
+            (should (= rendered-count 1))
+            (should (= 1 (how-many "Related tweets" (point-min) (point-max))))
+            (should (string-match-p "Suggestion 31" (buffer-string)))
+            ;; Page 3 returns a normal reply (grouping keeps related tweets at the bottom).
+            (chirp-load-more)
+            (funcall success (list late-reply) '(("pagination" ("nextCursor" . "p4"))))
+            ;; Page 4 adds 1 related tweet after that normal reply -> still only 1 tweet rendered.
+            (setq rendered-count 0)
+            (chirp-load-more)
+            (funcall success (list next-related-after-reply) '(("pagination" ("nextCursor" . "p5"))))
+            (should (= rendered-count 1))
+            (should (= 1 (how-many "Related tweets" (point-min) (point-max))))
+            (should (string-match-p "Suggestion 32" (buffer-string)))
+            (let ((paged (buffer-string)))
+              (funcall chirp--rerender-function)
+              (should (equal-including-properties paged (buffer-string))))
+            ;; Page 5 also adds a hidden reply -> redraws so the filter count updates.
+            (chirp-load-more)
+            (funcall success (list next-spam next-related-2) nil)
+            (should (string-match-p "Show 2 filtered replies" (buffer-string)))
+            (should (= 1 (how-many "Related tweets" (point-min) (point-max))))
+            (should (string-match-p "Suggestion 33" (buffer-string))))
+        (delete-file chirp-thread-spam-rules-file)))))
+
 (ert-deftest chirp-thread-hidden-replies-toggle-expands-with-rule-badges ()
   "The filter control follows visible replies, including those on later pages."
   (let ((buffer (generate-new-buffer " *chirp-thread-toggle-test*"))

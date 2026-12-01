@@ -1485,6 +1485,7 @@ The first post in TAIL is the last previously displayed post."
                               (if expanded "Hide" "Show") count
                               (if (= count 1) "reply" "replies"))
                       'face 'shadow 'chirp-replies-heading t
+                      'chirp-replies-count count
                       'pointer 'hand 'mouse-face 'highlight
                       'help-echo "RET or click to toggle filtered replies")
           "\n\n"))

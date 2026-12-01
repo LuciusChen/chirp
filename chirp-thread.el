@@ -78,7 +78,8 @@ non-nil, append replies after its first entry.  HIDDEN-ENTRIES holds
 `(TWEET . RULE)' pairs.  When SHOW-HIDDEN-P is non-nil,
 append filtered replies with their matched rule labels.  ANCESTORS precede
 the focus in conversation order."
-  (let ((focus-id (plist-get (car ordered) :id)))
+  (let* ((original-focus (car ordered))
+         (focus-id (plist-get original-focus :id)))
     (setq ordered (chirp-remaining-posts ordered)
           ancestors (chirp-remaining-posts ancestors)
           tail (and tail (not (chirp-post-deleted-p (car tail))) (chirp-remaining-posts tail)))
@@ -99,27 +100,43 @@ the focus in conversation order."
                      (chirp-render-insert-related-heading)
                      (chirp-render-insert-tweet-list related nil focus-id)))))
       (with-current-buffer buffer
-        (let ((heading (and tail (text-property-any (point-min) (point-max)
-                                                    'chirp-related-heading t)))
-              (inhibit-read-only t))
+        (let* ((heading (and tail (text-property-any (point-min) (point-max)
+                                                     'chirp-related-heading t)))
+               (footer (and tail (text-property-any (point-min) (point-max)
+                                                    'chirp-replies-heading t)))
+               (rendered-hidden (and footer (get-text-property footer 'chirp-replies-count)))
+               (inhibit-read-only t))
           (cond
-           ((and heading (not hidden-entries) (related-p (car tail))
-                 (seq-every-p #'related-p (cdr tail)))
-            (goto-char (point-max))
-            (chirp-render-insert-tweet-list (cdr tail) (car tail) focus-id))
+           ((and heading
+                 (eql (or rendered-hidden 0) (length hidden-entries))
+                 (seq-every-p #'related-p (cdr tail))
+                 (when-let* ((last-pos (chirp--entry-position-backward (point-max)))
+                             ((> last-pos heading))
+                             (last-related (get-text-property last-pos 'chirp-entry-item))
+                             ((and (related-p last-related)
+                                   (not (chirp-post-deleted-p last-related)))))
+                   (goto-char (point-max))
+                   (chirp-render-insert-tweet-list (cdr tail) last-related focus-id)
+                   t)))
            ((and tail (not heading))
             (goto-char (point-max))
-            (when-let* ((footer (text-property-any (point-min) (point) 'chirp-replies-heading t)))
+            (when footer
               (delete-region footer (point)))
             (insert-posts (cdr tail) (car tail)))
            (t
             (chirp-render-into-buffer
              buffer title refresh
              (lambda ()
-               (if ordered
-                   (progn
-                     (chirp-render-insert-tweet-list (append ancestors (list (car ordered))) nil focus-id)
-                     (insert-posts (cdr ordered) (car ordered)))
+               (if (or ordered ancestors hidden-entries)
+                   (let* ((focus (and ordered
+                                      (or (eq (car ordered) original-focus)
+                                          (and focus-id
+                                               (equal (plist-get (car ordered) :id) focus-id)))
+                                      (car ordered)))
+                          (head (append ancestors (and focus (list focus))))
+                          (body (if focus (cdr ordered) ordered)))
+                     (chirp-render-insert-tweet-list head nil focus-id)
+                     (insert-posts body (car (last head))))
                  (chirp-render-insert-empty "No thread data returned.")))))))))
     (with-current-buffer buffer
       (or (chirp-restore-point-anchor anchor-id)
