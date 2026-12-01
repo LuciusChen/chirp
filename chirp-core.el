@@ -373,10 +373,11 @@ LIMIT defaults to 512.  Supports storing nil values and external `clrhash'."
             (setcdr (aref state 1) cell)
           (aset state 0 cell))
         (aset state 1 cell)
-        (aset state 2 (1+ (aref state 2))))
-      (when (> (aref state 2) (* 2 (max cap 8)))
-        (chirp--cache-compact-queue table state)))
-    (puthash key value table)))
+        (aset state 2 (1+ (aref state 2)))))
+    (let ((result (puthash key value table)))
+      (when (and (not present) (> (aref state 2) (* 2 (max cap 8))))
+        (chirp--cache-compact-queue table state))
+      result)))
 
 (defun chirp-cache-sweep (table predicate)
   "Remove all entries from TABLE for which PREDICATE(KEY VALUE) is non-nil."
