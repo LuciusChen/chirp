@@ -86,59 +86,66 @@ the focus in conversation order."
           tail (and tail (not (chirp-post-deleted-p (car tail))) (chirp-remaining-posts tail)))
     (when (> (hash-table-count chirp-deleted-posts) 0)
       (setq hidden-entries (seq-remove (lambda (item) (chirp-post-deleted-p (car item))) hidden-entries)))
-    (cl-flet* ((related-p (tweet) (eq (plist-get tweet :timeline-context) 'related))
-               (insert-posts (posts previous)
-                 (let* ((groups (seq-group-by #'related-p posts))
-                        (replies (alist-get nil groups)))
-                   (chirp-render-insert-tweet-list replies previous focus-id)
-                   (when hidden-entries
-                     (chirp-render-insert-filter-toggle (length hidden-entries) show-hidden-p)
-                     (when show-hidden-p
-                       (chirp-render-insert-tweet-list
-                        (mapcar #'car hidden-entries) (or (car (last replies)) previous)
-                        focus-id hidden-entries)))
-                   (when-let* ((related (alist-get t groups)))
-                     (chirp-render-insert-related-heading)
-                     (chirp-render-insert-tweet-list related nil focus-id)))))
-      (with-current-buffer buffer
-        (let* ((heading (and tail (text-property-any (point-min) (point-max)
-                                                     'chirp-related-heading t)))
-               (footer (and tail (text-property-any (point-min) (point-max)
-                                                    'chirp-replies-heading t)))
-               (rendered-hidden (and footer (get-text-property footer 'chirp-replies-count)))
-               (inhibit-read-only t))
-          (cond
-           ((and heading
-                 (eql (or rendered-hidden 0) (length hidden-entries))
-                 (seq-every-p #'related-p (cdr tail))
-                 (when-let* ((last-pos (chirp--entry-position-backward (point-max)))
-                             ((> last-pos heading))
-                             (last-related (get-text-property last-pos 'chirp-entry-item))
-                             ((and (related-p last-related)
-                                   (not (chirp-post-deleted-p last-related)))))
-                   (goto-char (point-max))
-                   (chirp-render-insert-tweet-list (cdr tail) last-related focus-id)
-                   t)))
-           ((and tail (not heading))
-            (goto-char (point-max))
-            (when footer
-              (delete-region footer (point)))
-            (insert-posts (cdr tail) (car tail)))
-           (t
-            (chirp-render-into-buffer
-             buffer title refresh
-             (lambda ()
-               (if (or ordered ancestors hidden-entries)
-                   (let* ((focus (and ordered
-                                      (or (eq (car ordered) original-focus)
-                                          (and focus-id
-                                               (equal (plist-get (car ordered) :id) focus-id)))
-                                      (car ordered)))
-                          (head (append ancestors (and focus (list focus))))
-                          (body (if focus (cdr ordered) ordered)))
-                     (chirp-render-insert-tweet-list head nil focus-id)
-                     (insert-posts body (car (last head))))
-                 (chirp-render-insert-empty "No thread data returned.")))))))))
+    (let ((focus-present (and ordered
+                              (or (eq (car ordered) original-focus)
+                                  (and focus-id
+                                       (equal (plist-get (car ordered) :id) focus-id)))
+                              (car ordered))))
+      (cl-flet* ((related-p (tweet) (eq (plist-get tweet :timeline-context) 'related))
+                 (insert-posts (posts previous)
+                   (let* ((groups (seq-group-by #'related-p posts))
+                          (replies (alist-get nil groups)))
+                     (when (and focus-present (or replies hidden-entries)
+                                (not (text-property-any (point-min) (point-max)
+                                                        'chirp-replies-section-heading t)))
+                       (chirp-render-insert-replies-heading))
+                     (chirp-render-insert-tweet-list replies previous focus-id)
+                     (when hidden-entries
+                       (chirp-render-insert-filter-toggle (length hidden-entries) show-hidden-p)
+                       (when show-hidden-p
+                         (chirp-render-insert-tweet-list
+                          (mapcar #'car hidden-entries) (or (car (last replies)) previous)
+                          focus-id hidden-entries)))
+                     (when-let* ((related (alist-get t groups)))
+                       (chirp-render-insert-related-heading)
+                       (chirp-render-insert-tweet-list related nil focus-id)))))
+        (with-current-buffer buffer
+          (let* ((heading (and tail (text-property-any (point-min) (point-max)
+                                                       'chirp-related-heading t)))
+                 (footer (and tail (text-property-any (point-min) (point-max)
+                                                      'chirp-replies-heading t)))
+                 (rendered-hidden (and footer (get-text-property footer 'chirp-replies-count)))
+                 (inhibit-read-only t))
+            (cond
+             ((and heading
+                   (eql (or rendered-hidden 0) (length hidden-entries))
+                   (seq-every-p #'related-p (cdr tail))
+                   (when-let* ((last-pos (chirp--entry-position-backward (point-max)))
+                               ((> last-pos heading))
+                               (last-related (get-text-property last-pos 'chirp-entry-item))
+                               ((and (related-p last-related)
+                                     (not (chirp-post-deleted-p last-related)))))
+                     (goto-char (point-max))
+                     (chirp-render-insert-tweet-list (cdr tail) last-related focus-id)
+                     t)))
+             ((and tail (not heading))
+              (goto-char (point-max))
+              (when footer
+                (delete-region footer (point)))
+              (insert-posts (cdr tail) (car tail)))
+             (t
+              (chirp-render-into-buffer
+               buffer title refresh
+               (lambda ()
+                 (if (or ordered ancestors hidden-entries)
+                     (let* ((focus focus-present)
+                            (head (append ancestors (and focus (list focus))))
+                            (body (if focus (cdr ordered) ordered))
+                            (roles (append (mapcar (lambda (item) (cons item 'ancestor)) ancestors)
+                                           (and focus (list (cons focus 'focus))))))
+                       (chirp-render-insert-tweet-list head nil focus-id nil roles)
+                       (insert-posts body (car (last head))))
+                   (chirp-render-insert-empty "No thread data returned."))))))))))
     (with-current-buffer buffer
       (or (chirp-restore-point-anchor anchor-id)
           (and ancestors (chirp-restore-point-anchor focus-id))

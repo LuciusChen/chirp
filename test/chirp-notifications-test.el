@@ -103,8 +103,13 @@
               (should (< (chirp-entry-position-by-id "1") (chirp-entry-position-by-id "2")
                          (point) (chirp-entry-position-by-id "4")))
               (let ((context (buffer-string)))
+                (should (string-search "Replies" context))
                 (with-temp-buffer
-                  (chirp-render-insert-tweet-list (list root parent reply child) nil "3")
+                  (chirp-render-insert-tweet-list
+                   (list root parent reply) nil "3" nil
+                   (list (cons root 'ancestor) (cons parent 'ancestor) (cons reply 'focus)))
+                  (chirp-render-insert-replies-heading)
+                  (chirp-render-insert-tweet-list (list child) reply "3")
                   (should (equal-including-properties context (buffer-string)))))
               (search-forward "↳ replying to @me above")
               (backward-char)

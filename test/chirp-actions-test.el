@@ -1271,7 +1271,7 @@ Return a list of (compose source foreign)."
         (should-not (string-search "TAIL-OUTER" (buffer-string)))
         ;; On the quoted post body, TAB toggles only the quote independently.
         (goto-char (point-min))
-        (search-forward "Quoted @bob")
+        (search-forward "@bob")
         (call-interactively (key-binding (kbd "TAB")))
         (should (string-search "TAIL-QUOTE" (buffer-string)))
         (should-not (string-search "TAIL-OUTER" (buffer-string)))
@@ -1323,9 +1323,10 @@ Return a list of (compose source foreign)."
         (with-current-buffer compose
           (should (= (point) (point-min)))
           (should (= (marker-position chirp-compose-body-start-marker) (point-min)))
-          (should (string-prefix-p "\n\n│ Alice ✪ @alice · 2 photos\n" (buffer-string)))
+          (should (string-prefix-p "\n\n── Quoting @alice ──\n▎ Alice ✪ @alice · 2 photos\n"
+                                   (buffer-string)))
           (should (string-match-p "C-c C-c" (chirp-compose--header-line)))
-          (should (string-match-p "│ First line\n│ Second line" (buffer-string)))
+          (should (string-match-p "▎ First line\n▎ Second line" (buffer-string)))
           (should-not (string-match-p "https://x.com/alice/status/123" (buffer-string)))
           (should-not (string-match-p "No images attached" (buffer-string)))
           ;; Leaving line 1 blank and typing on the blank line above the card should work.
@@ -1356,7 +1357,7 @@ Return a list of (compose source foreign)."
           (let ((body-start (marker-position chirp-compose-body-start-marker)))
             (should (> body-start (point-min)))
             (let ((header (buffer-substring-no-properties (point-min) body-start)))
-              (should (string-match-p "│ Bob @bob" header))
+              (should (string-match-p "▎ Bob @bob" header))
               (should (string-match-p "↳ Replying to @bob" header)))
             (insert "Agreed")
             (should (equal (chirp-compose--current-body) "Agreed"))))

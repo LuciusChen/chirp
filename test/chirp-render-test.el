@@ -491,8 +491,7 @@
         (chirp-render-insert-tweet post)
         (chirp-render-insert-tweet quote-post)
         (goto-char (point-min))
-        (should (= (how-many "Alice ✪ @alice") (if chirp-show-premium-badges 2 0)))
-        (should (= (how-many "Quoted @alice (Alice) ✪") (if chirp-show-premium-badges 1 0)))
+        (should (= (how-many "Alice ✪ @alice") (if chirp-show-premium-badges 3 0)))
         (should (search-forward "Bob @bob" nil t))))))
 
 (ert-deftest chirp-user-premium-badge-requires-a-blue-checkmark ()
@@ -567,14 +566,14 @@
           (should (equal (get-text-property (point-min) 'line-prefix) "  "))
           (when (eq mode 'avatars)
             (should (equal (get-text-property (point-min) 'display) '(space :width (23)))))
-          (dolist (label '("replying to" "Commentary" "Translated" "[image" "Quoted @"))
+          (dolist (label '("replying to" "Commentary" "Translated" "[image" "Bob @bob"))
             (search-forward label)
             (let* ((start (match-beginning 0))
                    (prefix (get-text-property start 'line-prefix)))
               (should (= start (line-beginning-position)))
               (should (equal-including-properties prefix (get-text-property start 'wrap-prefix)))
-              (if (equal label "Quoted @")
-                  (should (equal prefix (concat expected "│ ")))
+              (if (equal label "Bob @bob")
+                  (should (equal prefix (concat expected "▎ ")))
                 (should (equal-including-properties prefix expected)))))
           (goto-char (text-property-any (point) (point-max) 'chirp-tweet-action 'reply))
           (should (bolp))
@@ -604,7 +603,7 @@
              (pos (- (point) (length needle)))
              (wrap-prefix (get-text-property pos 'wrap-prefix)))
         (should (stringp wrap-prefix))
-        (should (string-match-p "^  " wrap-prefix))))))
+        (should (string-match-p "^│ " wrap-prefix))))))
 
 (ert-deftest chirp-open-at-point-jumps-to-visible-reply-parent ()
   "RET on an inline reply context should jump to the visible parent tweet."
@@ -727,7 +726,7 @@
           (if (zerop limit)
               (progn (search-forward " https://v.ps/cloud")
                      (should-not (search-forward "Cloud KVM VPS" nil t)))
-            (search-forward "\nCloud KVM VPS\nv.ps")
+            (search-forward "\nCloud KVM VPS\n↗ v.ps")
             (should (equal (get-text-property (1- (point)) 'chirp-link-url) "https://v.ps/cloud"))
             (should-not (string-search "https://v.ps/cloud" (buffer-string)))))))))
 
@@ -744,7 +743,7 @@
                 ((symbol-function 'image-size) (lambda (&rest _) '(160 . 60)))
                 ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(20 . 75)))
                 ((symbol-function 'chirp-render--media-grid-max-width)
-                 (lambda (prefix _) (if prefix 120 200)))
+                 (lambda (prefix _) (if (and prefix (> (string-width prefix) 2)) 120 200)))
                 ((symbol-function 'browse-url) (lambda (url &rest _) (push url opened))))
         (let ((inhibit-read-only t)) (chirp-render-insert-tweet tweet))
         (let ((slices (chirp-test--slice-displays)))
@@ -754,7 +753,8 @@
                    do (goto-char (car slice))
                    do (let ((quoted (equal (get-text-property (point) 'chirp-link-url) page)))
                         (should (bolp))
-                        (should (equal (get-text-property (point) 'line-prefix) (and quoted "│ ")))
+                        (should (equal (get-text-property (point) 'line-prefix)
+                                       (if quoted "▎ ▎ " "▎ ")))
                         (should (equal (nth 3 (cadr slice)) (if quoted 120 1.0)))
                         (if final-p
                             (progn
@@ -860,11 +860,11 @@
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet tweet)))
       (let ((rendered (buffer-string)))
-        (should (string-match-p "Quoted @bob (Bob)" rendered))
+        (should (string-match-p "Bob @bob" rendered))
         (should (string-match-p "Quoted body text" rendered))
         (should-not (string-match-p "https://x\\.com/bob/status/456" rendered)))
       (goto-char (point-min))
-      (search-forward "Quoted @bob (Bob)")
+      (search-forward "Bob @bob")
       (should (eq (get-text-property (1- (point)) 'pointer) 'hand))
       (search-forward "Quoted body")
       (should-not (get-text-property (point) 'pointer))
@@ -903,7 +903,7 @@
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet tweet)))
       (goto-char (point-min))
-      (search-forward "Quoted @bob (Bob)")
+      (search-forward "Bob @bob")
       (should (chirp-test--face-member-p
                'chirp-quoted-tweet-block-face
                (get-text-property (match-beginning 0) 'face)))
@@ -928,7 +928,7 @@
                (pos (- (point) (length needle)))
                (wrap-prefix (get-text-property pos 'wrap-prefix)))
           (should (stringp wrap-prefix))
-        (should (string-match-p "^│ " wrap-prefix))))))
+        (should (string-match-p "^▎ " wrap-prefix))))))
 
 (ert-deftest chirp-render-thumbnail-slices-cover-an-integer-pixel-canvas ()
   "Thumbnail slices should cover a copied one-to-one pixel canvas exactly."
@@ -978,7 +978,7 @@
                  '(0 24 48 72)))
         (cl-loop for (position . display) in slices
                  for finalp = (= position (caar (last slices)))
-                 do (should (equal (get-text-property position 'line-prefix) "│ "))
+                 do (should (equal (get-text-property position 'line-prefix) "▎ "))
                  do (should (= (plist-get (cdr (cadr display)) :height) 96))
                  do (should (= (plist-get (cdr (cadr display)) :ascent) 75))
                  do (should (plist-get
@@ -1354,7 +1354,7 @@
           (chirp-render-insert-tweet tweet-a)
           (chirp-render-insert-tweet tweet-b)))
       (goto-char (point-min))
-      (search-forward "Quoted @bob (Bob)")
+      (search-forward "Bob @bob")
       (chirp-next-entry)
       (should (equal (plist-get (chirp-entry-at-point) :id) "123"))
       (search-forward "First paragraph")
@@ -1795,9 +1795,9 @@
             (chirp-render-insert-tweet (car pair)))
           (let ((slices (chirp-test--slice-displays)))
             (should (= (length slices) 2))
-            ;; Preceding text newline has spacing before the first slice.
+            ;; Preceding text newline has card spacing before the first slice.
             (should (equal (get-text-property (1- (caar slices)) 'line-spacing)
-                           chirp-render-media-line-spacing))
+                           chirp-render-card-line-spacing))
             ;; Interior slice keeps gapless line-height t.
             (goto-char (caar slices))
             (should (eq (get-text-property (line-end-position) 'line-height) t))
