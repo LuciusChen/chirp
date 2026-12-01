@@ -656,6 +656,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                             'keymap chirp-compose--target-link-map
                             'help-echo (format "Click to open %s" chirp-compose-target-url))
               heading))
+           (inner-nl (propertize "\n" 'line-height '((nil . 1.0) (nil . 1.0))))
            (body-lines
             (when chirp-compose--target-preview
               (mapcar (lambda (line)
@@ -663,7 +664,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                       (split-string chirp-compose--target-preview "\n"))))
            (card (concat (propertize (concat bar header-line) 'wrap-prefix bar)
                          (when body-lines
-                           (concat "\n" (string-join body-lines "\n")))
+                           (concat inner-nl (string-join body-lines inner-nl)))
                          "\n")))
       (add-face-text-property 0 (length card)
                               'chirp-quoted-tweet-block-face 'append card)
