@@ -125,14 +125,7 @@
   '((((class color) (background light)) :foreground "#94a3b8")
     (((class color) (background dark)) :foreground "#484f58")
     (t :inherit shadow))
-  "Face used for reply indentation rails and thread connectors."
-  :group 'chirp)
-
-(defface chirp-thread-focus-border-face
-  '((((class color) (background light)) :foreground "#2563eb")
-    (((class color) (background dark)) :foreground "#58a6ff")
-    (t :inherit font-lock-keyword-face))
-  "Face used for the left accent rail on the focused post in a thread."
+  "Face used for thread connectors and section divider rules."
   :group 'chirp)
 
 (defface chirp-entry-separator-face
@@ -173,9 +166,8 @@
   "Face used for the related tweets heading in thread views."
   :group 'chirp)
 
-(defconst chirp-render-list-reply-prefix
-  (concat (propertize "│" 'face 'chirp-reply-rail-face) " ")
-  "Indentation rail used for direct replies to the previous visible tweet.")
+(defconst chirp-render-list-reply-prefix "  "
+  "Indentation used for direct replies to the previous visible tweet.")
 
 (defconst chirp-render-media-line-spacing 0.25
   "Vertical spacing around graphical media rows, relative to default line height.")
@@ -183,10 +175,44 @@
 (defconst chirp-render-card-line-spacing 0.35
   "Vertical breathing space above and below embedded cards.")
 
+(defun chirp-render--pixel-bar (border-face width &optional fallback)
+  "Return a solid vertical bar in BORDER-FACE of WIDTH pixels for graphical frames.
+On text terminals, return FALLBACK (default \"▎\") styled with BORDER-FACE."
+  (let ((text (or fallback "▎")))
+    (if (display-graphic-p)
+        (let ((color (face-foreground border-face nil t)))
+          (propertize text
+                      'display `(space :width (,width))
+                      'face (if (and (stringp color)
+                                     (not (equal color "unspecified-fg")))
+                                (list (list :background color) border-face)
+                              (list :inverse-video t border-face))))
+      (propertize text 'face border-face))))
+
 (defun chirp-render-card-rail (border-face &optional block-face)
-  "Return a left accent rail styled with BORDER-FACE and optional BLOCK-FACE."
-  (concat (propertize "▎" 'face (if block-face (list border-face block-face) border-face))
-          (if block-face (propertize " " 'face block-face) " ")))
+  "Return a continuous left accent rail with BORDER-FACE and optional BLOCK-FACE."
+  (let ((bar (chirp-render--pixel-bar border-face 3 "▎"))
+        (gap (if (display-graphic-p)
+                 (propertize " " 'display '(space :width (8)) 'face block-face)
+               (if block-face (propertize " " 'face block-face) " "))))
+    (when (and block-face (not (display-graphic-p)))
+      (add-face-text-property 0 1 block-face 'append bar))
+    (concat bar gap)))
+
+(defun chirp-render--seal-card-spacing (start end)
+  "Convert internal `line-spacing' in START..END to `line-height'.
+Keeping spacing inside the row box prevents horizontal breaks across
+a card's left accent rail and tinted background."
+  (let ((pos start))
+    (while (< pos end)
+      (let ((next (next-single-property-change pos 'line-spacing nil end))
+            (spacing (get-text-property pos 'line-spacing)))
+        (when (and (numberp spacing) (> spacing 0)
+                   (not (get-text-property pos 'line-height)))
+          (remove-text-properties pos next '(line-spacing nil))
+          (put-text-property pos next 'line-height
+                             `((nil . 1.0) (nil . ,(+ 1.0 spacing)))))
+        (setq pos next)))))
 
 (defun chirp-render--pad-before-media (&optional spacing)
   "Add vertical SPACING on the preceding text line before graphical media or cards."
@@ -222,6 +248,7 @@ Return `(START . END)' when content was inserted, or nil."
                   (eq (char-before) ?\n)
                   (eq (char-before (1- (point))) ?\n))
         (delete-char -1))
+      (chirp-render--seal-card-spacing start (1- (point)))
       (chirp-render-indent start (point) card-prefix)
       (add-face-text-property start (point) block-face 'append)
       (chirp-render--pad-block-end chirp-render-card-line-spacing)
@@ -1633,9 +1660,10 @@ Optional OUTER-PREFIX aligns the separator with the entry's outer indent."
 Align under AVATAR-SIZE when present, after OUTER-PREFIX."
   (let ((start (point))
         (pad (if avatar-size
-                 (propertize " " 'display `(space :width (,(max 0 (/ (- avatar-size (frame-char-width)) 2)))))
-               "")))
-    (insert pad (propertize "│" 'face 'chirp-reply-rail-face) "\n")
+                 (propertize " " 'display `(space :width (,(max 0 (/ (- avatar-size 2) 2)))))
+               ""))
+        (bar (chirp-render--pixel-bar 'chirp-reply-rail-face 2 "│")))
+    (insert pad bar "\n")
     (when outer-prefix
       (put-text-property start (point) 'line-prefix outer-prefix))))
 
@@ -1649,9 +1677,7 @@ handle is available.  ARTICLE-MODE controls full article rendering, and
 REPLY-PARENT supplies the visible parent.  FILTERED-RULE labels a revealed
 reply with its matched rule.  THREAD-ROLE is `ancestor', `focus', or nil."
   (let* ((start (point))
-         (outer-prefix (if (eq thread-role 'focus)
-                           (concat prefix (chirp-render-card-rail 'chirp-thread-focus-border-face))
-                         prefix))
+         (outer-prefix prefix)
          (avatar-size (chirp-render--author-avatar-size))
          (prefix (chirp-render--author-prefix avatar-size outer-prefix))
          (author (plist-get tweet :author-name))

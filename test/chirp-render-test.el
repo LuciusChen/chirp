@@ -603,7 +603,7 @@
              (pos (- (point) (length needle)))
              (wrap-prefix (get-text-property pos 'wrap-prefix)))
         (should (stringp wrap-prefix))
-        (should (string-match-p "^│ " wrap-prefix))))))
+        (should (string-match-p "^  " wrap-prefix))))))
 
 (ert-deftest chirp-open-at-point-jumps-to-visible-reply-parent ()
   "RET on an inline reply context should jump to the visible parent tweet."
@@ -758,9 +758,10 @@
                         (should (equal (nth 3 (cadr slice)) (if quoted 120 1.0)))
                         (if final-p
                             (progn
-                              (should-not (get-text-property (line-end-position) 'line-height))
-                              (should (equal (get-text-property (line-end-position) 'line-spacing)
-                                             chirp-render-media-line-spacing)))
+                              (should-not (get-text-property (line-end-position) 'line-spacing))
+                              (should (equal (get-text-property (line-end-position) 'line-height)
+                                             `((nil . 1.0)
+                                               (nil . ,(+ 1.0 chirp-render-media-line-spacing))))))
                           (should (eq (get-text-property (line-end-position) 'line-height) t)))
                         (should (eq (get-text-property (point) 'pointer) 'hand))
                         (call-interactively (key-binding (kbd "RET"))))))
@@ -1786,9 +1787,11 @@
         (should (search-forward "Read https://example.com/post" nil t))
         (should (equal (get-text-property (point) 'line-spacing)
                        chirp-render-media-line-spacing))
+        ;; Inside cards, spacing uses `line-height' so the left rail stays seamless.
         (should (search-forward "Quoted caption" nil t))
-        (should (equal (get-text-property (point) 'line-spacing)
-                       chirp-render-media-line-spacing)))
+        (should-not (get-text-property (point) 'line-spacing))
+        (should (equal (get-text-property (point) 'line-height)
+                       `((nil . 1.0) (nil . ,(+ 1.0 chirp-render-media-line-spacing))))))
       ;; Link card and X Article covers pad both above and below without blank lines.
       (dolist (pair (list (cons card-tweet "Story headline")
                           (cons article-tweet "Deep Dive")))
@@ -1804,10 +1807,11 @@
             ;; Interior slice keeps gapless line-height t.
             (goto-char (caar slices))
             (should (eq (get-text-property (line-end-position) 'line-height) t))
-            ;; Last slice carries spacing and leads directly into the card title.
+            ;; Last slice keeps breathing room inside `line-height' for a continuous rail.
             (goto-char (caadr slices))
-            (should (equal (get-text-property (line-end-position) 'line-spacing)
-                           chirp-render-media-line-spacing))
+            (should-not (get-text-property (line-end-position) 'line-spacing))
+            (should (equal (get-text-property (line-end-position) 'line-height)
+                           `((nil . 1.0) (nil . ,(+ 1.0 chirp-render-media-line-spacing)))))
             (forward-line 1)
             (should (looking-at-p (regexp-quote (cdr pair)))))))
       ;; An existing blank line before media is left untouched.
@@ -1971,29 +1975,36 @@
         (should (search-forward "@bob" (line-end-position) t))
         (goto-char (point-min))
         (should (search-forward "Quoted insight" nil t))
-        (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
-          (should (string-search "▎" lp))
+        (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
+               (idx (string-search "▎" lp)))
+          (should idx)
+          (should (equal (get-text-property idx 'display lp) '(space :width (3))))
           (should (chirp-test--face-member-p
-                   'chirp-quote-border-face (get-text-property (string-search "▎" lp) 'face lp))))
+                   'chirp-quote-border-face (get-text-property idx 'face lp))))
         (should (chirp-test--face-member-p
                  'chirp-quoted-tweet-block-face (get-text-property (point) 'face)))
-        ;; Link card uses ↗ domain and link card border/surface.
+        ;; Link card uses ↗ domain and continuous pixel link card border/surface.
         (should (search-forward "↗ example.org" nil t))
-        (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
+        (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
+               (idx (string-search "▎" lp)))
+          (should (equal (get-text-property idx 'display lp) '(space :width (3))))
           (should (chirp-test--face-member-p
-                   'chirp-link-card-border-face (get-text-property (string-search "▎" lp) 'face lp))))
+                   'chirp-link-card-border-face (get-text-property idx 'face lp))))
         (should (chirp-test--face-member-p
                  'chirp-card-block-face (get-text-property (point) 'face)))
-        ;; Article card uses article border/surface.
+        ;; Article card uses continuous pixel article border/surface.
         (should (search-forward "Deep Essay" nil t))
-        (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
+        (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
+               (idx (string-search "▎" lp)))
+          (should (equal (get-text-property idx 'display lp) '(space :width (3))))
           (should (chirp-test--face-member-p
-                   'chirp-article-card-border-face (get-text-property (string-search "▎" lp) 'face lp))))
+                   'chirp-article-card-border-face (get-text-property idx 'face lp))))
         (should (chirp-test--face-member-p
                  'chirp-card-block-face (get-text-property (point) 'face)))
         ;; Entry separators carry `chirp-entry-separator-face'.
         (should (text-property-any (point-min) (point-max) 'face 'chirp-entry-separator-face)))
-      ;; Thread view: ancestor connector `│', focal blue `▎' rail, Replies heading, reply `│ ' rail.
+      ;; Thread view: ancestor connector, full-width focal post (no left rail),
+      ;; centered Replies heading, and clean 2-space indented reply (no left rail).
       (with-temp-buffer
         (chirp-view-mode)
         (let ((inhibit-read-only t))
@@ -2005,14 +2016,14 @@
         (goto-char (point-min))
         (should (search-forward "│" nil t))
         (should (search-forward "Focused" nil t))
-        (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
-          (should (string-search "▎" lp))
-          (should (chirp-test--face-member-p
-                   'chirp-thread-focus-border-face
-                   (get-text-property (string-search "▎" lp) 'face lp))))
+        (let ((lp (or (get-text-property (line-beginning-position) 'line-prefix) "")))
+          (should-not (string-search "▎" lp))
+          (should-not (string-search "│" lp)))
         (should (search-forward "───  Replies  ───" nil t))
         (should (get-text-property (line-beginning-position) 'chirp-replies-section-heading))
         (should (search-forward "Child reply" nil t))
-        (should (string-search "│" (get-text-property (line-beginning-position) 'line-prefix)))))))
+        (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
+          (should (string-prefix-p "  " lp))
+          (should-not (string-search "│" lp)))))))
 
 ;;; chirp-render-test.el ends here
