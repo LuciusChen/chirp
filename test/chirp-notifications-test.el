@@ -406,6 +406,8 @@
 (ert-deftest chirp-notifications-mode-timer-lifecycle-and-interval-reschedule ()
   "Enabling the mode schedules one timer, interval updates reschedule it, disabling stops it."
   (let ((orig (default-value 'chirp-notifications-interval))
+        (orig-cust (get 'chirp-notifications-interval 'customized-value))
+        (orig-theme (get 'chirp-notifications-interval 'theme-value))
         (orig-run-at-time (symbol-function 'run-at-time))
         scheduled)
     (unwind-protect
@@ -417,14 +419,21 @@
           (set-default 'chirp-notifications-interval 60)
           (chirp-notifications-mode 1)
           (should (timerp chirp-notifications--timer))
+          (should (memq chirp-notifications--timer timer-list))
           (should (equal (car scheduled) '(60 60 chirp-notifications-check)))
           (let ((first-timer chirp-notifications--timer))
             (customize-set-variable 'chirp-notifications-interval 120)
             (should (= chirp-notifications-interval 120))
             (should-not (eq chirp-notifications--timer first-timer))
+            (should-not (memq first-timer timer-list))
+            (should (memq chirp-notifications--timer timer-list))
             (should (equal (car scheduled) '(120 120 chirp-notifications-check))))
-          (chirp-notifications-mode -1)
-          (should-not chirp-notifications--timer))
-      (set-default 'chirp-notifications-interval orig))))
+          (let ((second-timer chirp-notifications--timer))
+            (chirp-notifications-mode -1)
+            (should-not chirp-notifications--timer)
+            (should-not (memq second-timer timer-list))))
+      (set-default 'chirp-notifications-interval orig)
+      (put 'chirp-notifications-interval 'customized-value orig-cust)
+      (put 'chirp-notifications-interval 'theme-value orig-theme))))
 
 ;;; chirp-notifications-test.el ends here

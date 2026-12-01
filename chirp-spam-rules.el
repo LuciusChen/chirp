@@ -401,10 +401,6 @@ Existing `@handle' rules continue to match locally."
        (or (equal host target-host)
            (string-suffix-p (concat "." target-host) host))))
 
-(defun chirp-spam-rules--url-host-matches-p (url target-host)
-  "Return non-nil when URL belongs to TARGET-HOST or a subdomain."
-  (chirp-spam-rules--host-matches-p (chirp-spam-rules--url-host url) target-host))
-
 (defun chirp-spam-rules--tweet-match-content (tweet)
   "Return normalized searchable text for TWEET, its author, and quoted tweet."
   (let ((quoted (plist-get tweet :quoted-tweet)))

@@ -70,18 +70,36 @@
       (cl-pushnew timer (car chirp-test--tracked-timers) :test #'eq))
     timer))
 
+(defun chirp-test--owned-buffer-p (buf)
+  "Return non-nil when BUF was created by Chirp or a Chirp test."
+  (let ((name (buffer-name buf)))
+    (or (string-match-p "chirp" (downcase name))
+        (string-prefix-p " *http" name)
+        (string-prefix-p " *url-http-temp*" name)
+        (with-current-buffer buf
+          (derived-mode-p 'chirp-view-mode 'chirp-compose-mode
+                          'chirp-media-view-mode 'chirp-media-image-mode
+                          'chirp-spam-rules--mode)))))
+
+(defun chirp-test--owned-process-p (proc)
+  "Return non-nil when PROC was started by Chirp or a Chirp test."
+  (let ((name (process-name proc))
+        (buf (process-buffer proc)))
+    (or (string-match-p "chirp" (downcase name))
+        (and (buffer-live-p buf) (chirp-test--owned-buffer-p buf)))))
+
 (defun chirp-test--cleanup-leaked-resources (initial-buffers initial-processes test-root)
-  "Clean up buffers, processes, and TEST-ROOT created during one test.
+  "Clean up Chirp buffers, processes, and TEST-ROOT created during one test.
 INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
   (dolist (proc (process-list))
-    (unless (memq proc initial-processes)
-      (when (process-live-p proc)
-        (ignore-errors (delete-process proc)))))
+    (when (and (not (memq proc initial-processes))
+               (process-live-p proc)
+               (chirp-test--owned-process-p proc))
+      (ignore-errors (delete-process proc))))
   (dolist (buf (buffer-list))
-    (unless (or (memq buf initial-buffers)
-                (not (buffer-live-p buf))
-                (member (buffer-name buf)
-                        '("*Messages*" "*Warnings*" "*scratch*" "*Backtrace*")))
+    (when (and (not (memq buf initial-buffers))
+               (buffer-live-p buf)
+               (chirp-test--owned-buffer-p buf))
       (with-current-buffer buf
         (set-buffer-modified-p nil))
       (ignore-errors (kill-buffer buf))))
@@ -116,7 +134,6 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
            (chirp-x-auth-file (expand-file-name "missing-auth.json" test-root))
            (chirp-x--auth-file-cache nil)
            (chirp-x--auth-source-cache nil)
-           (chirp-x--session-key-cache nil)
            (chirp-x-query-id-overrides nil)
            (chirp-x-feature-overrides nil)
            (chirp-x-field-toggle-overrides nil)
@@ -134,6 +151,9 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
            (chirp-pending-tweet-states (make-hash-table :test #'equal))
            (chirp-quoted-tweet-cache (make-hash-table :test #'equal))
            (chirp-deleted-posts (make-hash-table :test #'equal))
+           (chirp--cache-queues (make-hash-table :test #'eq :weakness 'key))
+           (chirp--before-render-hook (copy-sequence chirp--before-render-hook))
+           (chirp--after-render-hook (copy-sequence chirp--after-render-hook))
            (chirp--session-generation 0)
            (chirp-response-session nil)
            (chirp-search-history nil)
@@ -142,6 +162,7 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
            (chirp-actions--last-sent nil)
            (chirp-timeline--pin-request nil)
            (chirp--login-attempt nil)
+           (chirp-media-cache-max-bytes (* 256 1024 1024))
            (chirp-media--prefetch-queue nil)
            (chirp-media--prefetch-active 0)
            (chirp-media--single-transfer-command nil)
@@ -149,16 +170,17 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
            (chirp-media--thumbnail-pending (make-hash-table :test #'equal))
            (chirp-media--thumbnail-queue nil)
            (chirp-media--thumbnail-active 0)
-           (chirp-media--created-subdirs (make-hash-table :test #'equal))
            (chirp-media--image-size-cache (make-hash-table :test #'equal))
            (chirp-media--avatar-cache (make-hash-table :test #'equal))
            (chirp-media--thumbnail-cache (make-hash-table :test #'equal))
            (chirp-media--svg-ui-cache (make-hash-table :test #'equal))
            (chirp-media--pruned-cache-dir nil)
            (chirp-media-missing-files :ignore)
+           (chirp-show-entry-separators t)
            (chirp-render--icon-cache (make-hash-table :test #'equal))
            (chirp-render--fit-range nil)
            (chirp-notifications-mode nil)
+           (chirp-notifications-interval 300)
            (chirp-notifications--timer nil)
            (chirp-notifications--checking nil)
            (chirp-notifications--session nil)
@@ -212,7 +234,7 @@ HEADERS is an optional list of \"Name: Value\" lines."
   (let ((buffer (generate-new-buffer " *chirp-test-http*")))
     (with-current-buffer buffer
       (set-buffer-multibyte nil)
-      (insert (format "HTTP/1.1 %d OK\r\n" (or status 200)))
+      (insert (format "HTTP/1.1 %d\r\n" (or status 200)))
       (dolist (header headers)
         (insert header "\r\n"))
       (insert "\r\n")

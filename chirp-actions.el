@@ -16,7 +16,6 @@
 (require 'chirp-backend)
 
 (require 'chirp-x)
-(require 'chirp-media)
 (require 'chirp-render)
 (require 'chirp-spam-rules)
 (require 'chirp-timeline)
@@ -109,6 +108,7 @@ cancelled, the attachment is removed, or the send completes."
   (setq-local header-line-format '(:eval (chirp-compose--header-line)))
   (add-hook 'kill-buffer-hook #'chirp-compose--cleanup-temp-attachments nil t)
   (setq-local require-final-newline nil)
+  (setq-local line-spacing 0)
   (setq-local mode-line-process
               '(:eval (chirp-compose--count-label)))
   (setq-local completion-ignore-case t)
@@ -433,7 +433,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 
 (defun chirp-actions-reset-session ()
   "Clear per-session action state and cached block overrides."
-  (clrhash chirp-actions--block-states)
+  (chirp-cache-clear chirp-actions--block-states)
   (setq chirp-actions--last-sent nil))
 
 (defun chirp-actions--block-state (key)
@@ -452,6 +452,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   (let* ((key (or (chirp-actions--block-key) (user-error "No author at point")))
          (handle (cdr key))
          (session (chirp-actions--write-session))
+         (generation chirp--session-generation)
          (buffer (current-buffer))
          (window (selected-window))
          (previous (gethash key chirp-actions--block-states))
@@ -460,9 +461,10 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
         (message "Updating block for @%s…" handle)
       (cl-labels
           ((restore ()
-             (if previous
-                 (chirp-cache-put key previous chirp-actions--block-states)
-               (remhash key chirp-actions--block-states)))
+             (when (= generation chirp--session-generation)
+               (if previous
+                   (chirp-cache-put key previous chirp-actions--block-states)
+                 (remhash key chirp-actions--block-states))))
            (fail (reason)
              (restore)
              (chirp-actions--show-error reason))
@@ -473,8 +475,9 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                (chirp-actions--perform
                 (list (if unblock "unblock" "block") handle)
                 (lambda (_data _envelope)
-                  (chirp-cache-put key (if unblock 'unblocked 'blocked)
-                                   chirp-actions--block-states)
+                  (when (= generation chirp--session-generation)
+                    (chirp-cache-put key (if unblock 'unblocked 'blocked)
+                                     chirp-actions--block-states))
                   (chirp-timeline-reload-primary)
                   (when (and (eq buffer (window-buffer (selected-window)))
                              (not (chirp--persistent-timeline-buffer-p buffer)))
@@ -498,13 +501,19 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                    (chirp-defer-in-view
                     (lambda () (prompt-and-submit current))
                     :window window :buffer buffer :session session
+                    :check (lambda () (equal key (chirp-actions--block-key)))
                     :on-inactive
                     (lambda ()
-                      (restore)
-                      (if (not (equal session (chirp-x-session-key)))
-                          (chirp-actions--show-error "X account changed")
-                        (message "Confirm %s @%s from the Chirp view."
-                                 (if unblock "unblocking" "blocking") handle)))))
+                      (if (and (= generation chirp--session-generation)
+                               (equal session (chirp-x-session-key)))
+                          (progn
+                            (chirp-cache-put key current chirp-actions--block-states)
+                            (when (buffer-live-p buffer)
+                              (message "Confirm %s @%s from the Chirp view."
+                                       (if unblock "unblocking" "blocking") handle)))
+                        (restore)
+                        (unless (equal session (chirp-x-session-key))
+                          (chirp-actions--show-error "X account changed"))))))
                (prompt-and-submit current))))
         (condition-case err
             (if state
@@ -550,7 +559,14 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                 (chirp-defer-in-view
                  #'confirm
                  :window window :buffer buffer :session session
-                 :check (lambda () (equal id (chirp-entry-id-at-point))))))
+                 :check (lambda () (equal id (chirp-entry-id-at-point)))
+                 :on-inactive
+                 (lambda ()
+                   (cond
+                    ((not (equal session (chirp-x-session-key)))
+                     (chirp-actions--show-error "X account changed"))
+                    ((buffer-live-p buffer)
+                     (message "Confirm deleting post %s from the Chirp view." id)))))))
             #'chirp-actions--show-error))))))
 
 (defun chirp-compose--buffer-name ()
@@ -632,7 +648,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 (defun chirp-compose--target-card-string ()
   "Return a styled read-only card for the reply or quote target, or nil."
   (when (memq chirp-compose-kind '(reply quote))
-    (let* ((bar (chirp-render-card-rail 'chirp-quote-border-face
+    (let* ((bar (chirp-render-card-rail 'chirp-quote-border
                                         'chirp-quoted-tweet-block-face))
            (name chirp-compose--target-author-label)
            (handle (chirp-first-nonblank chirp-compose-target-handle))
@@ -656,7 +672,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                             'keymap chirp-compose--target-link-map
                             'help-echo (format "Click to open %s" chirp-compose-target-url))
               heading))
-           (inner-nl (propertize "\n" 'line-height '((nil . 1.0) (nil . 1.0))))
+           (inner-nl (propertize "\n" 'line-height t))
            (body-lines
             (when chirp-compose--target-preview
               (mapcar (lambda (line)
@@ -671,8 +687,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       card)))
 
 (defun chirp-compose--section-label (prefix target)
-  "Return a clean divider line with PREFIX and TARGET handle/label."
-  (let ((rule (propertize "──" 'face 'chirp-reply-rail-face)))
+  "Return a divider line with PREFIX and TARGET handle/label."
+  (let ((rule (propertize "──" 'face 'chirp-reply-rail)))
     (concat rule " "
             (propertize prefix 'face 'chirp-thread-reply-context-face)
             target " " rule)))
@@ -1362,17 +1378,17 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
 
 (defun chirp-actions--media-available-p ()
   "Return non-nil when media can be opened or downloaded at point."
-  (not (null (chirp-media-target-at-point))))
+  (chirp-media-target-at-point))
 
 (defun chirp-actions--browse-url-available-p ()
   "Return non-nil when point has an external URL to browse."
-  (not (null (chirp-browse-url-at-point))))
+  (chirp-browse-url-at-point))
 
 (defun chirp-actions--copy-url-available-p ()
   "Return non-nil when point is on a tweet with a canonical URL."
   (let ((entry (chirp-entry-at-point)))
     (and (eq (plist-get entry :kind) 'tweet)
-         (not (null (car (chirp-tweet-candidate-urls entry)))))))
+         (car (chirp-tweet-candidate-urls entry)))))
 
 (transient-define-prefix chirp-dispatch ()
   "Show Chirp views, compose, and entry actions."

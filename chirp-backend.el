@@ -552,7 +552,7 @@ FETCHER is called with success and error callbacks."
         (pending (gethash key chirp-backend--pending-read-requests))
         (waiters (list (cons callback errback))))
     (cond
-     ((null key) (funcall fetcher callback (or errback (lambda (reason) (message "%s" reason)))))
+     ((null key) (funcall fetcher callback (or errback #'chirp--message-error)))
      (entry (funcall callback (copy-tree (plist-get entry :value))
                      (copy-tree (plist-get entry :envelope))))
      (pending (nconc (plist-get pending :waiters) waiters))
@@ -595,14 +595,7 @@ FETCHER is called with success and error callbacks."
 
 (defun chirp-backend--codepoint-in-ranges-p (codepoint ranges)
   "Return non-nil when CODEPOINT belongs to one of RANGES."
-  (let ((found nil))
-    (while (and ranges (not found))
-      (let ((range (car ranges)))
-        (when (and (>= codepoint (car range))
-                   (<= codepoint (cdr range)))
-          (setq found t)))
-      (setq ranges (cdr ranges)))
-    found))
+  (cl-some (lambda (range) (<= (car range) codepoint (cdr range))) ranges))
 
 (defun chirp-backend--emoji-base-p (codepoint)
   "Return non-nil when CODEPOINT can start an emoji sequence."
@@ -673,8 +666,9 @@ FETCHER is called with success and error callbacks."
         (weight 0))
     (while (< index end)
       (let ((cp (aref text index)))
+        ;; Skip emoji matching for ASCII except keycap starters (#, *, 0-9).
         (if (and (< cp 128)
-                 (not (or (= cp 35) (= cp 42) (<= 48 cp 57))))
+                 (not (or (= cp ?#) (= cp ?*) (<= ?0 cp ?9))))
             (setq weight (1+ weight)
                   index (1+ index))
           (if-let* ((emoji-end
@@ -1700,19 +1694,25 @@ CALLBACK receives the normalized tweet and ERRBACK receives errors."
 Coalesces onto an active or cached thread fetch for TWEET-ID when present;
 otherwise uses the lightweight single-tweet operation."
   (let* ((id (chirp-backend--tweet-id-from-target tweet-id))
-         (thread-key (and id (list :thread id chirp-thread-max-results))))
-    (if (and thread-key
-             (or (chirp-backend--cached-result thread-key)
-                 (gethash thread-key chirp-backend--pending-read-requests)))
-        (chirp-backend-thread
-         tweet-id
-         (lambda (tweets envelope) (funcall callback (car tweets) envelope))
-         errback)
-      (chirp-backend--fetch-tweet-result (or id tweet-id) callback errback))))
+         (limit (chirp-backend--timeline-limit chirp-thread-max-results))
+         (thread-key (and id (list :thread id limit))))
+    (cond
+     ((not id)
+      (funcall (or errback #'chirp--message-error)
+               "Tweet target does not contain a numeric ID"))
+     ((and (equal (chirp-x-session-key) chirp-backend--read-session)
+           (or (chirp-backend--cached-result thread-key)
+               (gethash thread-key chirp-backend--pending-read-requests)))
+      (chirp-backend-thread
+       id
+       (lambda (tweets envelope) (funcall callback (car tweets) envelope))
+       errback))
+     (t
+      (chirp-backend--fetch-tweet-result id callback errback)))))
 
 (defun chirp-backend-article (tweet-id callback &optional errback)
   "Fetch article content for TWEET-ID and call CALLBACK, or ERRBACK on failure."
-  (let ((error-fn (or errback (lambda (reason) (message "%s" reason)))))
+  (let ((error-fn (or errback #'chirp--message-error)))
     (chirp-backend--fetch-tweet-result
      tweet-id
      (lambda (tweet envelope)

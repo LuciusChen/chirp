@@ -327,6 +327,7 @@ Call ON-SUCCESS with the decoded response body or ON-ERROR with a message."
    :user-agent user-agent
    :accept (or accept "*/*")
    :timeout chirp-x-transaction--timeout
+   :keepalive t
    :on-response
    (lambda (status)
      (let ((result

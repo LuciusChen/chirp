@@ -191,14 +191,6 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
         (aset opad i (logxor byte #x5c))))
     (cons ipad opad)))
 
-(defun chirp-x-cookies--hmac-sha1 (key message)
-  "Return the 20-byte unibyte HMAC-SHA1 of MESSAGE under KEY."
-  (pcase-let ((`(,ipad . ,opad) (chirp-x-cookies--hmac-sha1-pads key))
-              (raw-msg (chirp-x-cookies--to-unibyte message)))
-    (secure-hash 'sha1
-                 (concat opad (secure-hash 'sha1 (concat ipad raw-msg) nil nil t))
-                 nil nil t)))
-
 (defun chirp-x-cookies--pbkdf2-sha1 (password salt iterations dk-len)
   "Derive DK-LEN bytes from PASSWORD and SALT using ITERATIONS of PBKDF2-SHA1."
   (pcase-let* ((`(,ipad . ,opad) (chirp-x-cookies--hmac-sha1-pads password))

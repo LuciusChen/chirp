@@ -1546,24 +1546,26 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
           (chirp-x-clear-credentials)
           (should-not (file-exists-p chirp-x-auth-file))
           (should (equal (plist-get (chirp-x-credentials) :auth-token) "as-tok"))))
-      ;; Repeated auth-file and session-key reads should hit caches until rewritten.
-      (let ((reads 0) (hashes 0)
-            (orig-read (symbol-function 'insert-file-contents-literally))
-            (orig-hash (symbol-function 'secure-hash)))
+      ;; Repeated auth-file reads should hit the file cache until rewritten.
+      (let ((reads 0)
+            (orig-read (symbol-function 'insert-file-contents-literally)))
         (chirp-x-save-credentials "tok-1" "ct0-1")
         (cl-letf (((symbol-function 'insert-file-contents-literally)
-                   (lambda (&rest args) (cl-incf reads) (apply orig-read args)))
-                  ((symbol-function 'secure-hash)
-                   (lambda (&rest args) (cl-incf hashes) (apply orig-hash args))))
+                   (lambda (&rest args) (cl-incf reads) (apply orig-read args))))
           (let ((k1 (chirp-x-session-key))
                 (k2 (chirp-x-session-key)))
             (should (equal k1 k2))
             (should (= reads 1))
-            (should (= hashes 1)))
-          (chirp-x-save-credentials "tok-2" "ct0-2")
-          (should (chirp-x-session-key))
-          (should (= reads 2))
-          (should (= hashes 2)))))))
+            (chirp-x-save-credentials "tok-2" "ct0-2")
+            (let ((k3 (chirp-x-session-key)))
+              (should k3)
+              (should-not (equal k1 k3))
+              (should (= reads 2))))))
+      ;; HTTP 401 should clear cached auth-source credentials so updated entries take effect.
+      (let ((chirp-x--auth-source-cache '("stale-tok" . "stale-ct0")))
+        (with-current-buffer (chirp-test-make-http-buffer 401 "{}")
+          (should (eq (car (chirp-x--decode-response nil nil 'get)) :error)))
+        (should-not chirp-x--auth-source-cache)))))
 
 (ert-deftest chirp-x-cookies-pbkdf2-and-chromium-decryption-round-trip ()
   "PBKDF2-SHA1 and Chromium cookie decryption should handle legacy and v24+ blobs."
@@ -2195,8 +2197,12 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
   (should-error (chirp-x--ascii-header "X-Test" "non-ascii-中文"))
   (let ((buf (chirp-test-make-http-buffer 200 (make-string 64 ?a))))
     (with-current-buffer buf
-      (should-error (chirp-x--response-body-start 10))
-      (should (integerp (chirp-x--response-body-start 64)))))
+      (should-error (chirp-http-response-body-start 10 "X response body"))
+      (should (integerp (chirp-http-response-body-start 64 "X response body")))))
+  ;; Trailing non-JSON content must be rejected.
+  (let ((buf (chirp-test-make-http-buffer 200 "{\"ok\":true}<html>")))
+    (with-current-buffer buf
+      (should (eq (car (chirp-x--decode-response nil nil 'get)) :error))))
   ;; GET vs POST timeouts report different outcome certainty.
   (let ((creds '(:auth-token "a" :ct0 "c" :bearer-token "b"))
         get-err post-err)
@@ -2265,6 +2271,11 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
           (should (chirp-goto-entry-id "101"))
           (should (plist-get (chirp-entry-at-point) :liked-p))
           (should (= (plist-get (chirp-entry-at-point) :like-count) 3))
+          (let* ((start (chirp-entry-position-by-id "101"))
+                 (end (chirp-entry-position-by-id "102"))
+                 (rendered (buffer-substring-no-properties start end)))
+            (should (string-match-p "3" rendered))
+            (should-not (string-match-p "2" rendered)))
           (should (chirp-goto-entry-id "102"))
           (should (= (plist-get (chirp-entry-at-point) :like-count) 5)))))))
 
