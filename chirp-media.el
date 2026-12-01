@@ -393,13 +393,35 @@ Return the number of removed cache files."
               (size (file-attribute-size attrs)))
     (> size 0)))
 
+(defun chirp-media--image-type-from-header (file)
+  "Return the image type symbol detected from FILE's header bytes, or nil."
+  (when (and (stringp file) (file-readable-p file))
+    (or (and (fboundp 'image-type-from-file-header)
+             (ignore-errors (image-type-from-file-header file)))
+        (condition-case nil
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (insert-file-contents-literally file nil 0 32)
+              (let ((head (buffer-string)))
+                (cond
+                 ((string-prefix-p "\211PNG\r\n\032\n" head) 'png)
+                 ((string-prefix-p "\377\330\377" head) 'jpeg)
+                 ((or (string-prefix-p "GIF87a" head)
+                      (string-prefix-p "GIF89a" head))
+                  'gif)
+                 ((and (>= (length head) 12)
+                       (string-prefix-p "RIFF" head)
+                       (equal (substring head 8 12) "WEBP"))
+                  'webp)
+                 ((string-match-p "\\`[ \t\r\n]*<\\(?:\\?xml\\|svg\\)" head) 'svg))))
+          (error nil)))))
+
 (defun chirp-media--valid-downloaded-file-p (partial target)
   "Return non-nil when downloaded PARTIAL is valid for cache file TARGET."
   (and (chirp-media--nonempty-file-p partial)
        (let ((ext (downcase (or (file-name-extension target) ""))))
-         (if (and (member ext '("jpg" "jpeg" "png" "gif" "webp"))
-                  (fboundp 'image-type-from-file-header))
-             (not (null (ignore-errors (image-type-from-file-header partial))))
+         (if (member ext '("jpg" "jpeg" "png" "gif" "webp"))
+             (not (null (chirp-media--image-type-from-header partial)))
            t))))
 
 (defun chirp-media--pbs-sized-url (url size-name &optional media-only)
@@ -897,10 +919,7 @@ every thumbnail in a row shares the same height."
 
 (defun chirp-media--mime-type (file)
   "Return a MIME type for FILE, preferring file header inspection."
-  (pcase (and (stringp file)
-              (file-readable-p file)
-              (fboundp 'image-type-from-file-header)
-              (ignore-errors (image-type-from-file-header file)))
+  (pcase (chirp-media--image-type-from-header file)
     ('jpeg "image/jpeg")
     ('png "image/png")
     ('gif "image/gif")

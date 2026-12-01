@@ -441,7 +441,7 @@ When zero or negative, the in-memory read cache is disabled."
   "Cached `(SESSION-KEY . HANDLE)' pair from the most recent `whoami' response.")
 
 (defun chirp-backend-clear-cache (&optional session-change)
-  "Clear cached reads and detach pending reads, discarding them on SESSION-CHANGE."
+  "Clear the read cache and detach in-flight work, dropping it on SESSION-CHANGE."
   (interactive)
   (when session-change
     (cl-incf chirp-backend--read-session-generation)
@@ -1049,7 +1049,7 @@ ERRBACK receives a single human-readable string."
     (nreverse tweets)))
 
 (defun chirp-backend--timeline-entries (instructions)
-  "Return entries from add, replace and module updates in INSTRUCTIONS."
+  "Return timeline entries from add, replace, and module data in INSTRUCTIONS."
   (cl-loop for instruction in instructions
            append (or (chirp-get instruction "entries")
                       (when-let* ((items (chirp-get instruction "moduleItems")))
@@ -1793,7 +1793,7 @@ MAX-RESULTS sets the page size, and CURSOR selects the next page."
   (chirp-backend--profile-timeline 'user-replies handle callback errback max-results cursor))
 
 (defun chirp-backend-user-highlights (handle callback &optional errback max-results cursor)
-  "Fetch highlights for HANDLE and call CALLBACK, reporting failures to ERRBACK.
+  "Fetch highlighted posts for HANDLE and call CALLBACK, or ERRBACK on error.
 MAX-RESULTS sets the page size, and CURSOR selects the next page."
   (chirp-backend--profile-timeline 'user-highlights handle callback errback max-results cursor))
 
