@@ -48,7 +48,7 @@
 
 (defface chirp-link-face
   '((t :inherit (link font-lock-constant-face)))
-  "Face used for expanded links."
+  "Face used for links and inline expansion controls in posts and articles."
   :group 'chirp)
 
 (defface chirp-article-title-face
@@ -403,7 +403,7 @@ When ACTIVE is non-nil, emphasize the metric."
                                   "%b %-d" "%Y-%m-%d") time)))))
         (propertize label 'face 'chirp-meta-face 'help-echo
                     (format-time-string "%Y-%m-%d %H:%M:%S %Z" time)))
-    (error (propertize stamp 'face 'chirp-meta-face))))
+    (error (propertize (format "%s" stamp) 'face 'chirp-meta-face))))
 
 (defun chirp-render--mark-text-links (start end)
   "Activate links carried by text between START and END."

@@ -106,7 +106,7 @@ Threads group recommendations under **Related tweets**, after the conversation a
 
 Long posts open as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently.
 
-Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point. Handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable. To change the color of links in post text, customize `chirp-link-face`.
+Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point, while handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable. To change the color of links in post text, customize `chirp-link-face`.
 
 ### Composing
 
@@ -131,7 +131,7 @@ Press `i` to read activity and `TAB` to switch between All, Verified, and Mentio
 (chirp-notifications-mode 1)
 ```
 
-The first poll after enabling the mode or switching accounts records existing activity silently. Later polls announce new events through D-Bus on Linux or AppleScript on macOS. `chirp-notifications-interval` defaults to 300 seconds and `chirp-notifications-max-results` to 20 events per poll.
+The first poll after enabling the mode or switching accounts records existing activity silently. Later polls announce new events via D-Bus on Linux, AppleScript on macOS, or echo-area messages on Windows. `chirp-notifications-interval` defaults to 300 seconds and `chirp-notifications-max-results` to 20 events per poll.
 
 ## Translation
 
@@ -146,9 +146,9 @@ A base language code covers its regional variants, so `"en"` also covers `"en-GB
 
 ## Reply filters and content mutes
 
-Built-in rules hide spam replies in threads. They exempt the focus post, the thread author’s own replies, related posts, your posts, and accounts you follow. Use **Show N filtered replies** to see what matched. Personal mutes also apply to Home, Following, Search, and List views. Likes and Bookmarks show the full list.
+Built-in rules hide spam replies in threads while exempting the focus post, the thread author’s replies, related posts, your own posts, and accounts you follow; use **Show N filtered replies** to inspect what matched. Personal mutes apply to Home, Following, Search, List, and thread replies, whereas Likes and Bookmarks always show everything.
 
-Press `x S` on a post to add a mute. Selected text or a link domain prefills the prompt. Press `x F` to edit **Reply filters** and **Content mutes** together, then `C-x C-s` to apply them to open views.
+Press `x S` on a post to add a mute (selected text or a link domain prefills the prompt), or press `x F` to edit **Reply filters** and **Content mutes** together and save with `C-x C-s`.
 
 | Rule | Matches |
 | --- | --- |
@@ -156,7 +156,7 @@ Press `x S` on a post to add a mute. Selected text or a link domain prefills the
 | `host:t.me` | Links to that host or its subdomains. |
 | `phrase1 && phrase2` | Both fragments. |
 | `/regexp/` | An Emacs regular expression. |
-| `@handle` | That author’s handle. |
+| `@handle` | Legacy/Lisp-only author handle match (use `x k` to block an account on X). |
 
 `chirp-thread-spam-rules-file` defaults to `~/.emacs.d/chirp/spam-rules.txt`. It stores personal mutes and your edits to the built-in reply rules. You can also set `chirp-thread-spam-keywords` in Lisp, for example `'("check my bio" ("offer" "DM me"))`. A nested list requires every fragment. Set the option to `nil` to disable both filters and mutes. After an external edit, refresh the view with `g` or use `M-x revert-buffer` in the rules editor.
 
@@ -168,11 +168,12 @@ Graphical Emacs shows avatars, inline media, X articles, and website cards. Medi
 
 Press `RET` on a photo to open it in `image-mode`, on a video to play it with `mpv` or in your browser, or on an X article card to read it. In the media viewer, `n` / `p` switches items, `c` or `w` copies the photo, `v` plays a video, `D` downloads, `o` opens the browser, and `q` closes the viewer.
 
-Expanded X Articles preserve headings, emphasis, links, and lists. Embedded Markdown code blocks keep their original text. Table columns adjust when you split a window or change the text size. If the columns no longer fit side by side, each value appears with its heading. Links inside cells open with `RET`. If X supplies only plain text, Chirp displays it while loading the formatted article.
+Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blocks, and tables. Tables reflow when you resize the window or zoom text, switching to labeled rows if columns no longer fit side by side.
 
 | Option | Default | Controls |
 | --- | --- | --- |
 | `chirp-highlight-current-entry` | `t` | Highlight the current entry’s header. |
+| `chirp-link-face` | `(link font-lock-constant-face)` | Face for links and inline expansion controls. |
 | `chirp-show-premium-badges` | `t` | Show a blue verification badge beside the account name (`✪` in text mode). |
 | `chirp-show-avatars` / `chirp-show-tweet-media` | `t` / `t` | Show avatars and media thumbnails independently. |
 | `chirp-media-strip-max-width` | `540` | Maximum width of a thumbnail row in pixels. |
@@ -184,7 +185,7 @@ Expanded X Articles preserve headings, emphasis, links, and lists. Embedded Mark
 
 ## X API notes
 
-If adding a bookmark returns HTTP 404, open the post on X to bookmark it. You can still read your bookmarks in Chirp. If X changes a GraphQL operation’s query ID, `chirp-x-query-id-overrides` lets you supply the new ID.
+If adding a bookmark returns HTTP 404, open the post on X to bookmark it; reading bookmarks still works in Chirp. If X rotates a GraphQL query ID or requires a new feature flag, override them with `chirp-x-query-id-overrides` and `chirp-x-feature-overrides`.
 
 ## Acknowledgments
 

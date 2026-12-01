@@ -55,11 +55,13 @@ all of its strings occur.")
 
 Each nonempty string is matched case-insensitively against reply text, expanded
 URLs, quoted tweet text, author bio, display name, and handle.  Strings also
-support `@handle' exact author mutes, `host:example.com' link domain filters,
-`A && B' combined literal rules, and `/regexp/' patterns.  A nested list matches
-only when all of its strings are nonempty and occur.  The thread focus tweet,
-the focus author's own replies, your own posts, and accounts you follow are
-exempt from built-in spam rules.  Set this option to nil to disable filtering."
+support `host:example.com' link domain filters, `A && B' combined literal
+rules, `/regexp/' patterns, and legacy `@handle' author mutes (for blocking on
+X, use `chirp-toggle-block-at-point' instead).  A nested list matches only when
+all of its strings are nonempty and occur.  The thread focus tweet, the focus
+author's own replies, your own posts, and accounts you follow are exempt from
+built-in spam rules.  Set this option to nil to disable both thread reply
+filters and timeline mutes."
   :type '(repeat (choice string (repeat string)))
   :group 'chirp)
 
@@ -259,9 +261,9 @@ Existing `@handle' rules continue to match locally."
     (let* ((defaults (buffer-local-value 'chirp-spam-rules--defaults buffer))
            (heading (chirp-spam-rules--mute-heading-position))
            (mute-start (line-beginning-position 2))
-           (replies (buffer-substring-no-properties
-                     (progn (goto-char (point-min)) (line-beginning-position 2)) heading))
-           (lines (butlast (split-string replies "\n"))))
+           (lines (chirp-spam-rules--lines
+                   (progn (goto-char (point-min)) (line-beginning-position 2))
+                   heading)))
       (delete-region (point-min) mute-start)
       (goto-char (point-min))
       (dolist (line defaults)
@@ -432,13 +434,33 @@ Existing `@handle' rules continue to match locally."
                                 (ignore-error invalid-regexp (string-match-p value content)))
                          return (plist-get rule :label))))))))
 
-(defun chirp-spam-rules--reply-exempt-p (tweet &optional focus-handle user-only-p)
+(declare-function chirp-backend-viewer-handle "chirp-backend" ())
+
+(defun chirp-spam-rules--viewer-handle ()
+  "Return the verified viewer handle when known in memory, without I/O."
+  (when (and (boundp 'chirp-backend--viewer-identity)
+             (symbol-value 'chirp-backend--viewer-identity)
+             (fboundp 'chirp-backend-viewer-handle))
+    (chirp-backend-viewer-handle)))
+
+(defun chirp-spam-rules--self-post-p (tweet &optional viewer-handle)
+  "Return non-nil when TWEET was authored by the signed-in VIEWER-HANDLE."
+  (or (plist-get tweet :author-self-p)
+      (and (stringp viewer-handle)
+           (stringp (plist-get tweet :author-handle))
+           (string-equal-ignore-case
+            (string-remove-prefix "@" viewer-handle)
+            (string-remove-prefix "@" (plist-get tweet :author-handle))))))
+
+(defun chirp-spam-rules--reply-exempt-p
+    (tweet &optional focus-handle user-only-p viewer-handle)
   "Return non-nil when TWEET should never be hidden by spam filtering.
 
 FOCUS-HANDLE identifies the thread's original author.  When USER-ONLY-P is
-non-nil, followed accounts may still match explicit user mute rules."
+non-nil, followed accounts may still match explicit user mute rules.
+VIEWER-HANDLE identifies the signed-in account."
   (or (eq (plist-get tweet :timeline-context) 'related)
-      (plist-get tweet :author-self-p)
+      (chirp-spam-rules--self-post-p tweet viewer-handle)
       (and (not user-only-p)
            (or (plist-get tweet :author-following-p)
                (and (stringp focus-handle)
@@ -456,6 +478,7 @@ HIDDEN-ALIST holds `(TWEET . MATCHED-RULE)' pairs for filtered replies."
       (cons tweets nil)
     (let* ((focus (car tweets))
            (focus-handle (plist-get focus :author-handle))
+           (viewer-handle (chirp-spam-rules--viewer-handle))
            (matchers (chirp-spam-rules--matchers))
            (builtin-compiled (car matchers))
            (user-compiled (cdr matchers))
@@ -463,9 +486,11 @@ HIDDEN-ALIST holds `(TWEET . MATCHED-RULE)' pairs for filtered replies."
       (dolist (reply (cdr tweets))
         (let ((matched
                (or (and user-compiled
-                        (not (chirp-spam-rules--reply-exempt-p reply focus-handle t))
+                        (not (chirp-spam-rules--reply-exempt-p
+                              reply focus-handle t viewer-handle))
                         (chirp-spam-rules--match reply user-compiled))
-                   (and (not (chirp-spam-rules--reply-exempt-p reply focus-handle nil))
+                   (and (not (chirp-spam-rules--reply-exempt-p
+                              reply focus-handle nil viewer-handle))
                         (chirp-spam-rules--match reply builtin-compiled)))))
           (if matched
               (push (cons reply matched) hidden)
@@ -480,10 +505,11 @@ Built-in thread spam defaults are not applied to timeline views.  Setting
 `chirp-thread-spam-keywords' to nil disables user rules as well."
   (if-let* (tweets chirp-thread-spam-keywords
             (mutes (cdr (chirp-spam-rules--matchers))))
-      (cl-remove-if (lambda (tweet)
-                      (and (not (plist-get tweet :author-self-p))
-                           (chirp-spam-rules--match tweet mutes)))
-                    tweets)
+      (let ((viewer-handle (chirp-spam-rules--viewer-handle)))
+        (cl-remove-if (lambda (tweet)
+                        (and (not (chirp-spam-rules--self-post-p tweet viewer-handle))
+                             (chirp-spam-rules--match tweet mutes)))
+                      tweets))
     tweets))
 
 (provide 'chirp-spam-rules)

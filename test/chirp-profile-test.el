@@ -7,6 +7,9 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'chirp-test-helpers
+         (expand-file-name "chirp-test-helpers"
+                           (file-name-directory (or load-file-name byte-compile-current-file buffer-file-name))))
 (require 'chirp)
 (require 'chirp-profile)
 (require 'chirp-timeline)

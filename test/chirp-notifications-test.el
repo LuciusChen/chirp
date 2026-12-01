@@ -9,6 +9,9 @@
 (require 'cl-lib)
 (require 'dom)
 (require 'text-property-search)
+(require 'chirp-test-helpers
+         (expand-file-name "chirp-test-helpers"
+                           (file-name-directory (or load-file-name byte-compile-current-file buffer-file-name))))
 (require 'chirp-notifications)
 (require 'chirp)
 

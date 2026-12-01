@@ -360,13 +360,11 @@ MODE selects the active profile subview and defaults to `posts'."
              (fetch-content mode))
            (present-current)))))))
 
-;;;###autoload
 (defun chirp-profile-open-followers (handle &optional buffer)
   "Open followers for HANDLE in BUFFER."
   (interactive "sProfile handle: ")
   (chirp-profile--open-user-list 'followers handle buffer))
 
-;;;###autoload
 (defun chirp-profile-open-following-users (handle &optional buffer)
   "Open followed accounts for HANDLE in BUFFER."
   (interactive "sProfile handle: ")

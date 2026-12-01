@@ -36,8 +36,7 @@ This file applies to the entire repository. Keep it self-contained: agents shoul
 - Prefer `cl-loop` over `dolist` plus manual accumulation for non-trivial iteration. Do not use `mapcar` when its result is discarded; use `dolist` for multi-form side effects and `seq-do` for applying one existing function.
 - Prefer idiomatic primitives over reconstructed equivalents, such as `vconcat` for vectors and direct predicate results instead of `(not (null ...))`.
 - Prefer `let*`, `pcase-let`, alists/plists, small helpers, or table-driven mappings for short-lived context. Avoid more than three or four positional parameters; use `cl-defun` keyword arguments or one documented plist/alist when order becomes hard to remember. Reserve structs or object layers for stable state crossing module or lifecycle boundaries.
-- Use `#'function-name` for executable function values. Use lambdas only for genuinely local behavior; hooks, keymaps, advice, customizable callbacks, and other long-lived registrations normally use named functions. Do not wrap a function in a lambda that only forwards the same arguments.
-- Do not write a macro when a function suffices. Keep macros as thin syntax layers over testable functions, design the call form first, use backquote/unquote, prevent capture with generated symbols, and never evaluate arguments more often than the contract permits. Every macro declares an Edebug `debug` specification and, when appropriate, an `indent` declaration.
+- Use `#'function-name` for executable function values. Use lambdas only for genuinely local behavior; hooks, keymaps, advice, and long-lived registrations normally use named functions. Do not wrap a function in a lambda that only forwards the same arguments.
 - Keep interactive commands thin. Separate data shaping and geometry calculations from process I/O and buffer mutation.
 - Public functions, macros, variables, and options require complete docstrings. Document arguments in uppercase and write complete first sentences.
 - Require direct runtime dependencies explicitly. Do not rely on transitive loading or use declarations to patch an ownership problem.
@@ -78,11 +77,7 @@ This file applies to the entire repository. Keep it self-contained: agents shoul
 - Completion, hooks, async callbacks, command routing, and other dispatcher bugs need at least one test through the installed or public path.
 - Match test weight to the change. Remove duplicate assertions and direct tests of deleted helpers.
 - User-visible behavior, defaults, keys, and configuration update `README.md` in the same change. Release-relevant features and fixes also update the Unreleased section of `CHANGELOG.md`.
-- Documentation claims that state commands, capabilities, compatibility, metrics, benchmarks, or trust signals need evidence from code, manifests, tests, workflows, or release records; label claims that remain unverified.
-- Keep documentation-only work documentation-only: do not change product code, configuration, CI, or dependencies merely to make a documentation claim true unless explicitly requested.
-- Substantial `README.md` changes open with what the project is, who it serves, the problem it solves, and the reader's next action, and keep installation and Quick Start easy to find. Lead with user outcomes; avoid vague promotional claims, feature piles, and unnecessary badges or calls to action.
-- Use a `Breaking Changes` section only for real installation, API, or configuration breaks; omit empty sections instead of writing `None`.
-- Keep each semantic Markdown paragraph or bullet on one source line unless code or a table requires otherwise.
+- Keep `README.md` concise and user-focused: verify commands, defaults, and platform claims against code and tests, omit empty changelog sections, and keep each Markdown paragraph or bullet on one source line unless code or a table requires otherwise.
 
 ## Pre-Commit Gates
 

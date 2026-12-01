@@ -7,6 +7,9 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'chirp-test-helpers
+         (expand-file-name "chirp-test-helpers"
+                           (file-name-directory (or load-file-name byte-compile-current-file buffer-file-name))))
 (require 'chirp-core)
 (require 'chirp-render)
 (require 'chirp-thread)
@@ -291,24 +294,27 @@
 (ert-deftest chirp-normalize-user-parses-structured-profile-payload-with-blank-name ()
   "Structured profile payloads should survive blank display-name fields."
   (let ((user (chirp-normalize-user
-               '(("id" . "50683")
-                 ("name" . "")
-                 ("screenName" . "dingyi")
-                 ("bio" . "promote")
-                 ("followers" . 148033)
-                 ("following" . 4908)
-                 ("tweets" . 59745)
-                 ("profileImageUrl" . "")
-                 ("viewerFollowing" . t)
-                 ("viewerFollowedBy" . chirp-json-false)))))
+               '(("rest_id" . "50683")
+                 ("legacy" . (("name" . "")
+                              ("screen_name" . "dingyi")
+                              ("description" . "promote")
+                              ("followers_count" . 148033)
+                              ("friends_count" . 4908)
+                              ("statuses_count" . 59745)
+                              ("profile_image_url_https" . "")))
+                 ("relationship_perspectives" . (("following" . t)
+                                                 ("followed_by" . :json-false)))))))
     (should user)
     (should (equal (plist-get user :handle) "dingyi"))
     (should (equal (plist-get user :name) "dingyi"))
     (should (equal (plist-get user :bio) "promote"))
     (should (= (plist-get user :followers) 148033))
+    (should (= (plist-get user :following) 4908))
     (should (= (plist-get user :posts) 59745))
     (should (plist-get user :viewer-following-p))
-    (should-not (plist-get user :viewer-followed-by-p))))
+    (should-not (plist-get user :viewer-followed-by-p))
+    ;; Non-string unparseable timestamps must not crash `chirp-render-timestamp'.
+    (should (stringp (chirp-render-timestamp '(bad . stamp))))))
 
 (ert-deftest chirp-render-insert-tweet-renders-expanded-links-and-article-preview ()
   "Tweet rendering should show expanded links and article metadata."

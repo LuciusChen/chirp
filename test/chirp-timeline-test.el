@@ -7,6 +7,9 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'chirp-test-helpers
+         (expand-file-name "chirp-test-helpers"
+                           (file-name-directory (or load-file-name byte-compile-current-file buffer-file-name))))
 (require 'chirp-core)
 (require 'chirp-timeline)
 (require 'chirp)
@@ -776,6 +779,50 @@
           (cl-letf (((symbol-function 'window-end) (lambda (&rest _) (point-max))))
             (chirp--load-visible-page (selected-window) (current-buffer) "bottom"))
           (should (equal requests '("bottom" nil "bottom" nil))))))))
+
+(ert-deftest chirp-observe-scroll-preserves-bottom-window-when-another-window-scrolls ()
+  "Coalesced scroll checks must keep any window that reached the load zone."
+  (save-window-excursion
+    (with-temp-buffer
+      (chirp-view-mode)
+      (let ((inhibit-read-only t)
+            (chirp-auto-load-distance 50)
+            (orig-run-at-time (symbol-function 'run-at-time))
+            (scheduled nil)
+            (loads 0))
+        (dotimes (_ 120)
+          (insert "timeline line\n"))
+        (setq-local chirp--timeline-next-cursor "next")
+        (setq-local chirp--timeline-load-more-function (lambda (_anchor) (cl-incf loads)))
+        (switch-to-buffer (current-buffer))
+        (let* ((win-top (selected-window))
+               (win-bottom (split-window win-top)))
+          (unwind-protect
+              (progn
+                (set-window-buffer win-bottom (current-buffer))
+                (set-window-start win-top (point-min))
+                (set-window-point win-top (point-min))
+                (set-window-start win-bottom (max (point-min) (- (point-max) 20)))
+                (set-window-point win-bottom (point-max))
+                (when (timerp chirp--scroll-timer)
+                  (cancel-timer chirp--scroll-timer))
+                (setq-local chirp--scroll-timer nil
+                            chirp--scroll-windows nil)
+                (cl-letf (((symbol-function 'run-at-time)
+                           (lambda (delay repeat fn &rest args)
+                             (if (eq fn #'chirp--load-visible-page)
+                                 (progn
+                                   (push (cons fn args) scheduled)
+                                   (timer-create))
+                               (apply orig-run-at-time delay repeat fn args))))
+                          ((symbol-function 'cancel-timer) #'ignore))
+                  (chirp--observe-scroll win-bottom (window-start win-bottom))
+                  (chirp--observe-scroll win-top (window-start win-top))
+                  (should (= (length scheduled) 1))
+                  (apply (caar scheduled) (cdar scheduled))
+                  (should (= loads 1))))
+            (when (window-live-p win-bottom)
+              (delete-window win-bottom))))))))
 
 (ert-deftest chirp-timeline-refresh-skips-rerender-when-page-is-unchanged ()
   "Refreshing should avoid a full rerender when the visible page is unchanged."

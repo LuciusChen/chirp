@@ -7,6 +7,9 @@
 
 (require 'ert)
 (require 'cl-lib)
+(require 'chirp-test-helpers
+         (expand-file-name "chirp-test-helpers"
+                           (file-name-directory (or load-file-name byte-compile-current-file buffer-file-name))))
 (require 'chirp-thread)
 
 (ert-deftest chirp-thread-continues-replies-and-can-retry ()
@@ -675,6 +678,39 @@
           (should (equal (mapcar (lambda (tweet) (plist-get tweet :id))
                                  (chirp-thread-filter-user-tweets tweets))
                          '("1" "4"))))
+      (delete-file file))))
+
+(ert-deftest chirp-spam-rules-exempts-viewer-handle-and-ignores-comments-on-encode ()
+  "Self-post exemption should use the verified viewer handle and encoding should skip comments."
+  (let* ((file (make-temp-file "chirp-spam-self-"))
+         (chirp-thread-spam-rules-file file)
+         (chirp-thread-spam-keywords '("返佣"))
+         (chirp-backend--viewer-identity (cons "sess-1" "MyHandle")))
+    (unwind-protect
+        (progn
+          (with-temp-file file (insert "剧透\n"))
+          (cl-letf (((symbol-function 'chirp-x-session-key) (lambda (&optional _) "sess-1")))
+            ;; Even without :author-self-p set, matching viewer handle exempts own posts.
+            (let ((tweets (list '(:id "1" :text "剧透我自己发的" :author-handle "myhandle")
+                                '(:id "2" :text "剧透别人发的" :author-handle "other"))))
+              (should (equal (mapcar (lambda (tw) (plist-get tw :id))
+                                     (chirp-thread-filter-user-tweets tweets))
+                             '("1"))))
+            (pcase-let ((`(,visible . ,hidden)
+                         (chirp-spam-rules-partition-replies
+                          (list '(:id "op" :text "topic" :author-handle "op")
+                                '(:id "self" :text "返佣说明" :author-handle "myhandle")
+                                '(:id "spam" :text "返佣85" :author-handle "bot")))))
+              (should (equal (mapcar (lambda (tw) (plist-get tw :id)) visible)
+                             '("op" "self")))
+              (should (equal (mapcar (lambda (entry) (plist-get (car entry) :id)) hidden)
+                             '("spam")))))
+          ;; Encoding Reply filters must ignore blank lines and # comments.
+          (with-temp-buffer
+            (setq-local chirp-spam-rules--defaults '("返佣"))
+            (insert "# Reply filters\n\n# my comment\n返佣\n新规则\n\n# Content mutes\n剧透\n")
+            (chirp-spam-rules--encode (point-min) (point-max) (current-buffer))
+            (should (equal (buffer-string) "# chirp-reply+ 新规则\n剧透\n"))))
       (delete-file file))))
 
 ;;; chirp-thread-test.el ends here
