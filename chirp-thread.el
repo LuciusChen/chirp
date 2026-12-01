@@ -165,6 +165,7 @@ the focus in conversation order."
          (buffer (or buffer (chirp-buffer)))
          (refresh (lambda ()
                     (chirp-backend-invalidate-thread request-target)
+                    (when focus-id (chirp-backend-invalidate-article focus-id))
                     (chirp-thread-open request-target focus-id buffer)))
          (saved-ordered nil)
          (ancestors nil)

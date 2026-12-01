@@ -19,6 +19,12 @@
 (defvar-local chirp-timeline--unfiltered nil
   "Loaded posts before local rules, including posts hidden on older pages.")
 
+(defun chirp-timeline--reset-render-state ()
+  "Clear `chirp-timeline--unfiltered' before a full view render."
+  (setq-local chirp-timeline--unfiltered nil))
+
+(add-hook 'chirp--before-render-hook #'chirp-timeline--reset-render-state)
+
 (defun chirp-timeline--set-kind (buffer kind)
   "Record timeline KIND in BUFFER."
   (with-current-buffer buffer

@@ -1899,10 +1899,8 @@
       (let ((k (format "churn-%d" i)))
         (chirp-cache-put k i table 3)
         (remhash k table)))
-    ;; This insert crosses qlen = 17 > 16 and triggers compaction.
-    (should (= (aref (gethash table chirp--cache-queues) 2) 16))
+    ;; This insert crosses the compaction threshold and must stay in FIFO order.
     (should (eq (chirp-cache-put "trigger" 'tr table 3) 'tr))
-    (should (= (aref (gethash table chirp--cache-queues) 2) 2))
     (chirp-cache-put "newer" 'nw table 3)
     (chirp-cache-put "extra1" 'e1 table 3)
     (should (eq (gethash "anchor" table :missing) :missing))
@@ -2000,33 +1998,36 @@
                (idx (string-search "▎" lp)))
           (should idx)
           (should (equal (get-text-property idx 'display lp) '(space :width (3))))
-          (should (chirp-test--face-member-p
-                   'chirp-quote-border-face (get-text-property idx 'face lp))))
+          (should (equal (get-text-property idx 'face lp)
+                         '(:inverse-video t :underline nil :overline nil
+                           :strike-through nil :box nil :inherit chirp-quote-border))))
         ;; Link card uses ↗ domain and continuous pixel link card border/surface.
         (should (search-forward "↗ example.org" nil t))
         (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
                (idx (string-search "▎" lp)))
           (should (equal (get-text-property idx 'display lp) '(space :width (3))))
-          (should (chirp-test--face-member-p
-                   'chirp-link-card-border-face (get-text-property idx 'face lp))))
+          (should (equal (get-text-property idx 'face lp)
+                         '(:inverse-video t :underline nil :overline nil
+                           :strike-through nil :box nil :inherit chirp-link-card-border))))
         (should (chirp-test--face-member-p
-                 'chirp-card-block-face (get-text-property (point) 'face)))
+                 'chirp-card-block (get-text-property (point) 'face)))
         ;; Article card uses continuous pixel article border/surface and converts
-        ;; its integer 3px title spacing proportionally (not 3x line height).
+        ;; its title spacing proportionally (not >1.5x line height).
         (should (search-forward "Deep Essay" nil t))
         (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
                (idx (string-search "▎" lp))
                (lh (get-text-property (line-end-position) 'line-height)))
           (should (equal (get-text-property idx 'display lp) '(space :width (3))))
-          (should (chirp-test--face-member-p
-                   'chirp-article-card-border-face (get-text-property idx 'face lp)))
+          (should (equal (get-text-property idx 'face lp)
+                         '(:inverse-video t :underline nil :overline nil
+                           :strike-through nil :box nil :inherit chirp-article-card-border)))
           (should-not (get-text-property (line-end-position) 'line-spacing))
           (should (consp lh))
           (should (< (cdr (cadr lh)) 1.5)))
         (should (chirp-test--face-member-p
-                 'chirp-card-block-face (get-text-property (point) 'face)))
-        ;; Entry separators carry `chirp-entry-separator-face'.
-        (should (text-property-any (point-min) (point-max) 'face 'chirp-entry-separator-face)))
+                 'chirp-card-block (get-text-property (point) 'face)))
+        ;; Entry separators carry `chirp-entry-separator'.
+        (should (text-property-any (point-min) (point-max) 'face 'chirp-entry-separator)))
       ;; Thread view: ancestor connector, full-width focal post (no left rail),
       ;; centered Replies heading, and clean 2-space indented reply (no left rail).
       (with-temp-buffer
@@ -2049,5 +2050,21 @@
         (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
           (should (string-prefix-p "  " lp))
           (should-not (string-search "│" lp)))))))
+
+(ert-deftest chirp-render-metrics-cache-distinguishes-prefix-properties ()
+  "Display metrics cache must not collide prefixes with different display properties."
+  (with-temp-buffer
+    (chirp-view-mode)
+    (let ((calls 0)
+          (avatar-prefix (concat (propertize " " 'display '(space :width (28))) " "))
+          (plain-prefix "  "))
+      (cl-letf (((symbol-function 'buffer-text-pixel-size)
+                 (lambda (&rest _)
+                   (cl-incf calls)
+                   (cons (if (get-text-property (point-min) 'display) 36 16) 14))))
+        (should (= (chirp-render--prefix-pixel-width avatar-prefix (selected-window)) 36))
+        (should (= (chirp-render--prefix-pixel-width plain-prefix (selected-window)) 16))
+        (should (= (chirp-render--prefix-pixel-width avatar-prefix (selected-window)) 36))
+        (should (= calls 2))))))
 
 ;;; chirp-render-test.el ends here

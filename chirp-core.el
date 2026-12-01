@@ -14,6 +14,8 @@
 (require 'seq)
 (require 'subr-x)
 (require 'browse-url)
+(require 'url)
+(require 'url-http)
 (require 'face-remap)
 
 (autoload 'chirp-x-session-key "chirp-x")
@@ -197,6 +199,12 @@ commands still work, and displays alt text when X provides it."
 (defvar-local chirp--pending-redraw nil
   "Post IDs or media paths awaiting redraw, or t when the whole view has changed.")
 
+(defvar-local chirp--scroll-timer nil
+  "Coalesced timer checking whether scrolled windows reached the load zone.")
+
+(defvar-local chirp--scroll-windows nil
+  "Pending `(CURSOR . WINDOWS)' awaiting a deferred scroll load check.")
+
 (defvar-local chirp--entry-wrap-navigation t
   "When non-nil, entry navigation wraps around at buffer boundaries.")
 
@@ -284,21 +292,25 @@ commands still work, and displays alt text when X provides it."
 (defconst chirp--cache-missing (make-symbol "chirp-cache-missing")
   "Sentinel distinguishing absent keys from stored nil values in caches.")
 
+(cl-defstruct (chirp--cache-queue (:constructor chirp--make-cache-queue))
+  "FIFO eviction queue for a bounded hash table."
+  head tail (len 0) (seq 0) epochs)
+
 (defvar chirp--cache-queues (make-hash-table :test #'eq :weakness 'key)
-  "Map bounded cache hash tables to FIFO queue vectors.
-Each vector is `[HEAD TAIL QLEN SEQ EPOCHS]'.")
+  "Map bounded cache hash tables to `chirp--cache-queue' structs.")
 
 (defun chirp--cache-new-queue (table)
-  "Return a fresh FIFO queue state vector for hash table TABLE."
-  (vector nil nil 0 0 (make-hash-table :test (hash-table-test table))))
+  "Return a fresh FIFO queue for hash table TABLE."
+  (chirp--make-cache-queue
+   :epochs (make-hash-table :test (hash-table-test table))))
 
 (defun chirp--cache-compact-queue (table state)
   "Drop stale queue entries from STATE for TABLE in place."
-  (let* ((epochs (aref state 4))
+  (let* ((epochs (chirp--cache-queue-epochs state))
          (new-head nil)
          (new-tail nil)
          (new-len 0))
-    (dolist (entry (aref state 0))
+    (dolist (entry (chirp--cache-queue-head state))
       (let ((key (car entry))
             (stamp (cdr entry)))
         (when (and (not (eq (gethash key table chirp--cache-missing)
@@ -310,9 +322,9 @@ Each vector is `[HEAD TAIL QLEN SEQ EPOCHS]'.")
               (setq new-head cell))
             (setq new-tail cell
                   new-len (1+ new-len))))))
-    (aset state 0 new-head)
-    (aset state 1 new-tail)
-    (aset state 2 new-len)
+    (setf (chirp--cache-queue-head state) new-head
+          (chirp--cache-queue-tail state) new-tail
+          (chirp--cache-queue-len state) new-len)
     (when (> (hash-table-count epochs) new-len)
       (let (dead)
         (maphash (lambda (k _)
@@ -337,20 +349,21 @@ LIMIT defaults to 512.  Supports storing nil values and external `clrhash'."
                     (puthash table (chirp--cache-new-queue table) chirp--cache-queues)
                   (or (gethash table chirp--cache-queues)
                       (puthash table (chirp--cache-new-queue table) chirp--cache-queues))))
-         (epochs (aref state 4))
+         (epochs (chirp--cache-queue-epochs state))
          (present (and (not empty)
                        (not (eq (gethash key table chirp--cache-missing)
                                 chirp--cache-missing)))))
     (unless present
       (while (>= (hash-table-count table) cap)
         (let ((evicted nil))
-          (while (and (not evicted) (aref state 0))
-            (let* ((entry (pop (aref state 0)))
+          (while (and (not evicted) (chirp--cache-queue-head state))
+            (let* ((entry (pop (chirp--cache-queue-head state)))
                    (old (car entry))
                    (stamp (cdr entry)))
-              (aset state 2 (max 0 (1- (aref state 2))))
-              (unless (aref state 0)
-                (aset state 1 nil))
+              (setf (chirp--cache-queue-len state)
+                    (max 0 (1- (chirp--cache-queue-len state))))
+              (unless (chirp--cache-queue-head state)
+                (setf (chirp--cache-queue-tail state) nil))
               (when (and (not (eq (gethash old table chirp--cache-missing)
                                   chirp--cache-missing))
                          (eql stamp (gethash old epochs)))
@@ -365,17 +378,16 @@ LIMIT defaults to 512.  Supports storing nil values and external `clrhash'."
                          (remhash old epochs)
                          (throw 'done t))
                        table)))))
-      (let* ((stamp (1+ (aref state 3)))
+      (let* ((stamp (cl-incf (chirp--cache-queue-seq state)))
              (cell (list (cons key stamp))))
-        (aset state 3 stamp)
         (puthash key stamp epochs)
-        (if (aref state 1)
-            (setcdr (aref state 1) cell)
-          (aset state 0 cell))
-        (aset state 1 cell)
-        (aset state 2 (1+ (aref state 2)))))
+        (if (chirp--cache-queue-tail state)
+            (setcdr (chirp--cache-queue-tail state) cell)
+          (setf (chirp--cache-queue-head state) cell))
+        (setf (chirp--cache-queue-tail state) cell)
+        (cl-incf (chirp--cache-queue-len state))))
     (let ((result (puthash key value table)))
-      (when (and (not present) (> (aref state 2) (* 2 (max cap 8))))
+      (when (and (not present) (> (chirp--cache-queue-len state) (* 2 (max cap 8))))
         (chirp--cache-compact-queue table state))
       result)))
 
@@ -388,14 +400,14 @@ LIMIT defaults to 512.  Supports storing nil values and external `clrhash'."
              table)
     (when stale
       (let* ((state (gethash table chirp--cache-queues))
-             (epochs (and state (aref state 4))))
+             (epochs (and state (chirp--cache-queue-epochs state))))
         (dolist (k stale)
           (remhash k table)
           (when epochs (remhash k epochs)))
         (when state
           (if (zerop (hash-table-count table))
               (remhash table chirp--cache-queues)
-            (when (> (aref state 2) (* 2 (max 8 (hash-table-count table))))
+            (when (> (chirp--cache-queue-len state) (* 2 (max 8 (hash-table-count table))))
               (chirp--cache-compact-queue table state))))))
     (length stale)))
 
@@ -407,6 +419,7 @@ LIMIT defaults to 512.  Supports storing nil values and external `clrhash'."
 
 (defconst chirp--mime-extensions
   '(("image/jpeg" . ".jpg")
+    ("image/jpeg" . ".jpeg")
     ("image/jpg" . ".jpg")
     ("image/png" . ".png")
     ("image/gif" . ".gif")
@@ -432,7 +445,7 @@ LIMIT defaults to 512.  Supports storing nil values and external `clrhash'."
 
 (defun chirp-prune-append-tail (tweets append-after state-key buffer)
   "Filter deleted/removed posts from TWEETS and revalidate APPEND-AFTER.
-STATE-KEY identifies a Lights/Bookmarks collection for BUFFER's session.
+STATE-KEY identifies a Likes/Bookmarks collection for BUFFER's session.
 Return `(VISIBLE . VALID-APPEND-AFTER)'."
   (let ((visible (chirp-remaining-posts
                   tweets state-key
@@ -473,12 +486,12 @@ Return `(VISIBLE . VALID-APPEND-AFTER)'."
 Optional LABEL describes the response in size-limit error messages."
   (let* ((header-end (and (boundp 'url-http-end-of-headers)
                           url-http-end-of-headers))
+         (raw-pos
+          (cond
+           ((markerp header-end) (marker-position header-end))
+           ((integerp header-end) header-end)))
          (header-pos
-          (max (point-min)
-               (cond
-                ((markerp header-end) (marker-position header-end))
-                ((integerp header-end) header-end)
-                (t (point-min)))))
+          (min (point-max) (max (point-min) (or raw-pos (point-min)))))
          ;; url.el leaves `url-http-end-of-headers' on the LF terminating the
          ;; blank header line rather than on the first response-body byte.
          (start
@@ -496,7 +509,8 @@ Optional LABEL describes the response in size-limit error messages."
          (timeout 65) keepalive on-response on-timeout)
   "Issue an async cookie-free HTTP request to URL without redirects.
 METHOD, HEADERS, DATA, USER-AGENT, ACCEPT, and KEEPALIVE configure `url.el'.
-ON-RESPONSE is called inside the response buffer with `status' before cleanup.
+ON-RESPONSE is called inside the response buffer with `status' before cleanup;
+if it returns a function, that thunk is called after the buffer is killed.
 ON-TIMEOUT is called if the request exceeds TIMEOUT seconds."
   (let* ((url-request-method method)
          (url-user-agent (and (stringp user-agent)
@@ -956,24 +970,31 @@ KIND identifies the view.  Optional CYCLE-SUBVIEW cycles subview tabs."
              (funcall fetch #'receive #'fail cursor))))
       (load-page))))
 
-(defun chirp--run-pending-redraw (buffer)
-  "Apply queued redraw work to BUFFER once idle."
+(defun chirp--run-pending-redraw (buffer &optional idle-wait)
+  "Apply queued redraw work to BUFFER once idle.
+When IDLE-WAIT is non-nil and the user is no longer idle, defer to an
+idle timer of IDLE-WAIT seconds instead of redrawing during active input."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (let ((pending chirp--pending-redraw))
-        (setq chirp--rerender-timer nil chirp--pending-redraw nil)
-        (cond
-         ((and (listp pending) pending
-               (text-property-not-all (point-min) (point-max) 'chirp-render--fit nil))
-          (chirp-render-refresh-entries pending))
-         (chirp--rerender-function
-          (let* ((states (mapcar #'chirp-capture-window-state
-                                 (get-buffer-window-list buffer nil t)))
-                 (anchor (unless states (chirp-capture-point-anchor))))
-            (funcall chirp--rerender-function)
-            (if anchor
-                (chirp-restore-point-anchor anchor)
-              (mapc #'chirp-restore-window-state states)))))))))
+      (let ((pending chirp--pending-redraw)
+            (idle (and idle-wait (current-idle-time))))
+        (if (and pending idle-wait
+                 (or (null idle) (< (float-time idle) (min idle-wait 0.05))))
+            (setq chirp--rerender-timer
+                  (run-with-idle-timer idle-wait nil
+                                       #'chirp--run-pending-redraw buffer))
+          (setq chirp--rerender-timer nil chirp--pending-redraw nil)
+          (when pending
+            (unless (and (listp pending)
+                         (chirp-render-refresh-entries pending))
+              (when chirp--rerender-function
+                (let* ((states (mapcar #'chirp-capture-window-state
+                                       (get-buffer-window-list buffer nil t)))
+                       (anchor (unless states (chirp-capture-point-anchor))))
+                  (funcall chirp--rerender-function)
+                  (if anchor
+                      (chirp-restore-point-anchor anchor)
+                    (mapc #'chirp-restore-window-state states)))))))))))
 
 (defun chirp-request-rerender (&optional buffer delay change)
   "Schedule a cached redraw of BUFFER after DELAY seconds.
@@ -993,16 +1014,17 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
                 (cancel-timer chirp--rerender-timer))
               (setq chirp--rerender-timer
                     (run-at-time 0 nil #'chirp--run-pending-redraw target)))
-          ;; When Emacs is already idle (e.g. while curl downloads finish),
-          ;; `run-with-idle-timer' fires immediately with no batching.  Use a
-          ;; short wall-clock batch window so bursts coalesce cleanly.
+          ;; When Emacs is already near or past WAIT seconds idle, an idle timer
+          ;; fires almost immediately with no batching.  Wait a brief window and
+          ;; re-check idle state before redrawing so active input is not hit.
           (unless (timerp chirp--rerender-timer)
             (let* ((idle (current-idle-time))
-                   (idle-secs (and idle (float-time idle))))
+                   (idle-secs (and idle (float-time idle)))
+                   (batch (min wait 0.1)))
               (setq chirp--rerender-timer
-                    (if (and idle-secs (>= idle-secs wait))
-                        (run-at-time (min wait 0.1) nil
-                                     #'chirp--run-pending-redraw target)
+                    (if (and idle-secs (> idle-secs (max 0.0 (- wait batch))))
+                        (run-at-time batch nil
+                                     #'chirp--run-pending-redraw target wait)
                       (run-with-idle-timer wait nil
                                            #'chirp--run-pending-redraw target))))))))))
 
@@ -1185,12 +1207,6 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
         (user-error "Account changed; refresh this view first"))))
    (chirp--timeline-exhausted-p (message "No older posts."))
    (t (user-error "Current view does not support loading more posts"))))
-
-(defvar-local chirp--scroll-timer nil
-  "Coalesced timer checking whether scrolled windows reached the load zone.")
-
-(defvar-local chirp--scroll-windows nil
-  "Pending `(CURSOR . WINDOWS)' awaiting a deferred scroll load check.")
 
 (defun chirp--observe-scroll (window _start)
   "Check WINDOW for older entries after redisplay computes its visible end."
@@ -1471,11 +1487,14 @@ view, cycle that view's subview tab instead."
   (interactive)
   (if (chirp-media-at-point)
       (chirp-media-open-at-point)
-    (if-let* ((media-list (chirp-media-target-at-point)))
-        (chirp-media-open media-list
-                          0
-                          (or chirp--view-title "Chirp Media"))
-      (user-error "No media available at point"))))
+    (let* ((entry (chirp-entry-at-point))
+           (media-list (or (plist-get entry :media)
+                           (chirp-tweet-article-images entry))))
+      (if media-list
+          (chirp-media-open media-list
+                            0
+                            (or chirp--view-title "Chirp Media"))
+        (user-error "No media available at point")))))
 
 (defun chirp-open-author-at-point ()
   "Open the author profile for the current entry."
@@ -1519,18 +1538,11 @@ view, cycle that view's subview tab instead."
                   (or (stringp (car head))
                       (symbolp (car head))))))))
 
-(defun chirp--alist-cell (key object)
-  "Look up KEY in alist OBJECT with a symbol fast path before `assoc-string'."
-  (or (and (stringp key)
-           (when-let* ((sym (intern-soft key)))
-             (assq sym object)))
-      (assoc-string key object t)))
-
 (defun chirp-get (object &rest keys)
   "Return the first matching value in OBJECT for KEYS."
   (when (chirp-object-p object)
     (cl-loop for key in keys
-             for cell = (chirp--alist-cell key object)
+             for cell = (assoc-string key object t)
              when cell
              return (cdr cell))))
 
@@ -1542,7 +1554,7 @@ view, cycle that view's subview tab instead."
         (setq value
               (cond
                ((chirp-object-p value)
-                (let ((cell (chirp--alist-cell key value)))
+                (let ((cell (assoc-string key value t)))
                   (if cell
                       (cdr cell)
                     (throw 'missing nil))))

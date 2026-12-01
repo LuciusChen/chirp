@@ -195,9 +195,6 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 (defvar chirp-media--thumbnail-active 0
   "Number of active background thumbnail extraction jobs.")
 
-(defvar chirp-media--created-subdirs (make-hash-table :test #'equal)
-  "Set of cache subdirectories already created during this Emacs session.")
-
 (defvar chirp-media--image-size-cache (make-hash-table :test #'equal)
   "Map `(FILE MTIME SIZE)' to cached pixel dimensions `(WIDTH . HEIGHT)'.")
 
@@ -211,11 +208,10 @@ When nil, Chirp falls back to a text placeholder for video-like media."
   "Shared bounded cache for small UI SVGs (badges, placeholders, icons).")
 
 (defvar chirp-media--pruned-cache-dir nil
-  "Cache directory most recently pruned in this Emacs session.")
+  "Last `(DIRECTORY . TIMESTAMP)' scheduled for idle disk-cache pruning.")
 
 (defun chirp-media-clear-memory-caches ()
-  "Clear Chirp's in-memory image, dimension, SVG, and subdir caches."
-  (clrhash chirp-media--created-subdirs)
+  "Clear Chirp's in-memory image, dimension, and SVG caches."
   (chirp-cache-clear chirp-media--image-size-cache)
   (chirp-cache-clear chirp-media--avatar-cache)
   (chirp-cache-clear chirp-media--thumbnail-cache)
@@ -244,6 +240,7 @@ When nil, Chirp falls back to a text placeholder for video-like media."
                     (dims (ignore-errors (image-size image t))))
           (chirp-cache-put sig dims chirp-media--image-size-cache 512)))))
 
+;;;###autoload
 (defun chirp-media-prune-cache (&optional max-bytes)
   "Remove stale partial downloads and oldest files past MAX-BYTES.
 Return the number of removed cache files."
@@ -253,40 +250,45 @@ Return the number of removed cache files."
          (total 0)
          (removed 0)
          entries)
-    (when (and (integerp limit) (> limit 0)
-               (stringp chirp-cache-directory)
-               (file-directory-p chirp-cache-directory))
+    (when (and (stringp chirp-cache-directory)
+               (file-directory-p chirp-cache-directory)
+               (not (file-symlink-p chirp-cache-directory)))
       (dolist (sub '("avatars" "media" "video-thumbnails"))
         (let ((dir (expand-file-name sub chirp-cache-directory)))
-          (when (file-directory-p dir)
+          (when (and (file-directory-p dir) (not (file-symlink-p dir)))
             (dolist (file (directory-files dir t "\\`[^.]"))
               (when-let* ((attrs (file-attributes file))
                           ((not (file-attribute-type attrs)))
                           (size (or (file-attribute-size attrs) 0))
                           (mtime (float-time (file-attribute-modification-time attrs))))
-                (if (and (string-match-p "\\.part-" (file-name-nondirectory file))
-                         (> (- now mtime) 3600))
-                    (when (ignore-error file-error (delete-file file) t)
-                      (cl-incf removed))
+                (if (string-match-p "\\.part-" (file-name-nondirectory file))
+                    (when (> (- now mtime) 3600)
+                      (when (ignore-error file-error (delete-file file) t)
+                        (cl-incf removed)))
                   (cl-incf total size)
                   (push (list mtime size file) entries)))))))
-      (when (> total limit)
+      (when (and (integerp limit) (>= limit 0) (> total limit))
         (setq entries (sort entries (lambda (a b) (< (car a) (car b)))))
         (while (and entries (> total limit))
           (pcase-let ((`(,_ ,size ,file) (pop entries)))
             (when (ignore-error file-error (delete-file file) t)
-              (cl-incf removed))
-            (cl-decf total size)))))
+              (cl-incf removed)
+              (cl-decf total size))))))
+    (when (called-interactively-p 'interactive)
+      (message "Pruned %d cached media file%s." removed (if (= removed 1) "" "s")))
     removed))
 
 (defun chirp-media--maybe-schedule-prune ()
-  "Schedule one idle disk-cache prune per `chirp-cache-directory' per session."
+  "Schedule an idle disk-cache prune at most once per hour per cache directory."
   (when (and (not noninteractive)
              chirp-media-cache-max-bytes
-             (stringp chirp-cache-directory)
-             (not (equal chirp-media--pruned-cache-dir chirp-cache-directory)))
-    (setq chirp-media--pruned-cache-dir chirp-cache-directory)
-    (run-with-idle-timer 15 nil #'chirp-media-prune-cache)))
+             (stringp chirp-cache-directory))
+    (let ((now (float-time)))
+      (when (or (not (equal (car-safe chirp-media--pruned-cache-dir)
+                            chirp-cache-directory))
+                (> (- now (or (cdr-safe chirp-media--pruned-cache-dir) 0)) 3600))
+        (setq chirp-media--pruned-cache-dir (cons chirp-cache-directory now))
+        (run-with-idle-timer 15 nil #'chirp-media-prune-cache)))))
 
 (defconst chirp-media--user-agent
   (concat "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -362,10 +364,8 @@ Return the number of removed cache files."
 (defun chirp-media--cache-subdir (kind)
   "Return the cache subdirectory for KIND."
   (let ((dir (expand-file-name kind chirp-cache-directory)))
-    (unless (and (gethash dir chirp-media--created-subdirs)
-                 (file-directory-p dir))
-      (make-directory dir t)
-      (puthash dir t chirp-media--created-subdirs))
+    (unless (file-directory-p dir)
+      (make-directory dir t))
     dir))
 
 (defun chirp-media--url-extension (url fallback)
@@ -401,7 +401,7 @@ Return the number of removed cache files."
         (condition-case nil
             (with-temp-buffer
               (set-buffer-multibyte nil)
-              (insert-file-contents-literally file nil 0 32)
+              (insert-file-contents-literally file nil 0 512)
               (let ((head (buffer-string)))
                 (cond
                  ((string-prefix-p "\211PNG\r\n\032\n" head) 'png)
@@ -413,16 +413,23 @@ Return the number of removed cache files."
                        (string-prefix-p "RIFF" head)
                        (equal (substring head 8 12) "WEBP"))
                   'webp)
-                 ((string-match-p "\\`[ \t\r\n]*<\\(?:\\?xml\\|svg\\)" head) 'svg))))
+                 ((string-match-p
+                   "\\`[ \t\r\n]*\\(?:<\\?xml[^>]*\\?>[ \t\r\n]*\\)?\\(?:<!DOCTYPE[ \t\r\n]+svg[^>]*>[ \t\r\n]*\\)?<svg\\b"
+                   head)
+                  'svg))))
           (error nil)))))
 
 (defun chirp-media--valid-downloaded-file-p (partial target)
   "Return non-nil when downloaded PARTIAL is valid for cache file TARGET."
   (and (chirp-media--nonempty-file-p partial)
        (let ((ext (downcase (or (file-name-extension target) ""))))
-         (if (member ext '("jpg" "jpeg" "png" "gif" "webp"))
-             (not (null (chirp-media--image-type-from-header partial)))
-           t))))
+         (cond
+          ((member ext '("jpg" "jpeg" "png" "gif" "webp"))
+           (memq (chirp-media--image-type-from-header partial)
+                 '(jpeg png gif webp)))
+          ((equal ext "svg")
+           (eq (chirp-media--image-type-from-header partial) 'svg))
+          (t t)))))
 
 (defun chirp-media--pbs-sized-url (url size-name &optional media-only)
   "Return URL with `pbs.twimg.com' `name=' set to SIZE-NAME when applicable.
@@ -439,10 +446,6 @@ When MEDIA-ONLY is non-nil, only rewrite `/media/' photo URLs."
           (concat url (if (string-match-p "\\?" url) "&" "?")
                   "name=" size-name))
       url)))
-
-(defun chirp-media--photo-original-url (url)
-  "Return the original-resolution photo URL for URL when possible."
-  (chirp-media--pbs-sized-url url "orig"))
 
 (defun chirp-media--photo-thumbnail-url (url)
   "Return a lightweight thumbnail URL for timeline photos when possible."
@@ -930,7 +933,7 @@ every thumbnail in a row shares the same height."
 
 (defun chirp-media--circular-avatar-image (file size)
   "Return FILE rendered as a circular avatar of SIZE pixels."
-  (when (and file (display-images-p))
+  (when (and file (display-images-p) (image-type-available-p 'svg))
     (let* ((sig (chirp-media--file-signature file))
            (key (and sig (cons size sig))))
       (or (and key (gethash key chirp-media--avatar-cache))
@@ -1020,7 +1023,7 @@ COVER-SIZE gives the exact dimensions of an article cover."
                          (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
                          (duration (and video (plist-get media :duration-ms)))
                          (sig (chirp-media--file-signature file))
-                         (key (and sig (list sig w h dark-p video duration (not (null cover-size))))))
+                         (key (and sig (list sig w h dark-p video duration (and cover-size t)))))
               (or (and key (gethash key chirp-media--thumbnail-cache))
                   (let* ((svg (chirp-media--rounded-thumbnail-svg file w h cover-size)))
                     (when video
@@ -1034,7 +1037,9 @@ COVER-SIZE gives the exact dimensions of an article cover."
 
 (defun chirp-media-thumbnail-placeholder-image (media)
   "Return a stable thumbnail placeholder image for MEDIA, or nil."
-  (when (and (chirp-media-video-like-p media) (display-images-p))
+  (when (and (chirp-media-video-like-p media)
+             (display-images-p)
+             (image-type-available-p 'svg))
     (let* ((size chirp-media-thumbnail-size)
            (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
            (type (plist-get media :type))
@@ -1070,7 +1075,8 @@ COVER-SIZE gives the exact dimensions of an article cover."
 (defun chirp-media-overflow-badge-image (count width height)
   "Return a `+COUNT' overflow card SVG of WIDTH by HEIGHT pixels, or nil."
   (when (and (> count 0)
-             (display-images-p))
+             (display-images-p)
+             (image-type-available-p 'svg))
     (let* ((w (max 1 width))
            (h (max 1 height))
            (dark-p (eq (frame-parameter nil 'background-mode) 'dark)))
@@ -1112,7 +1118,7 @@ COVER-SIZE gives the exact dimensions of an article cover."
 For an article cover, COVER-SIZE gives its displayed width and height."
   (let* ((photo (equal (plist-get media :type) "photo"))
          (url (plist-get media :url))
-         (thumb-url (and photo (chirp-media--photo-thumbnail-url url)))
+         (thumb-url (and photo (if cover-size url (chirp-media--photo-thumbnail-url url))))
          (file (cond
                 (photo
                  (if chirp-media-render-from-cache-only
@@ -1153,7 +1159,7 @@ For an article cover, COVER-SIZE gives its displayed width and height."
   "Return the best download URL for MEDIA."
   (pcase (plist-get media :type)
     ("photo"
-     (chirp-media--photo-original-url (plist-get media :url)))
+     (chirp-media--pbs-sized-url (plist-get media :url) "orig"))
     ((or "video" "animated_gif")
      (let ((chirp-video-playback-max-bitrate nil))
        (chirp-media-playback-url media)))
@@ -1201,7 +1207,9 @@ For an article cover, COVER-SIZE gives its displayed width and height."
   (or (chirp-media-at-point)
       (and chirp--media-list
            (nth chirp--media-index chirp--media-list))
-      (let ((media-list (chirp-media-target-at-point)))
+      (let* ((entry (chirp-entry-at-point))
+             (media-list (or (plist-get entry :media)
+                             (chirp-tweet-article-images entry))))
         (pcase media-list
           (`nil (user-error "No media available at point"))
           (`(,single) single)

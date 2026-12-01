@@ -170,19 +170,15 @@ Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
                           chirp-x-bearer-token)))
 
 (defvar chirp-x--auth-file-cache nil
-  "Cached auth file signature and pair `(FILE MTIME SIZE . (AUTH . CT0))'.")
+  "Cached auth file signature and pair `(FILE MTIME SIZE MODES . (AUTH . CT0))'.")
 
 (defvar chirp-x--auth-source-cache nil
   "Cached positive `(AUTH . CT0)' pair returned by `auth-source'.")
 
-(defvar chirp-x--session-key-cache nil
-  "Cached `(AUTH-TOKEN . SHA256-HEX)' pair for `chirp-x-session-key'.")
-
 (defun chirp-x-clear-credential-cache ()
-  "Clear in-memory caches for `chirp-x-credentials' and `chirp-x-session-key'."
+  "Clear in-memory caches for `chirp-x-credentials'."
   (setq chirp-x--auth-file-cache nil
-        chirp-x--auth-source-cache nil
-        chirp-x--session-key-cache nil))
+        chirp-x--auth-source-cache nil))
 
 (defun chirp-x--read-auth-file ()
   "Return (AUTH-TOKEN . CT0) from `chirp-x-auth-file', or nil when unavailable."
@@ -191,7 +187,8 @@ Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
               (attrs (file-attributes file)))
     (let ((sig (list file
                      (file-attribute-modification-time attrs)
-                     (file-attribute-size attrs))))
+                     (file-attribute-size attrs)
+                     (file-attribute-modes attrs))))
       (if (and chirp-x--auth-file-cache
                (equal (car chirp-x--auth-file-cache) sig))
           (cdr chirp-x--auth-file-cache)
@@ -200,6 +197,7 @@ Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
                    (when (file-readable-p file)
                      (let* ((payload
                              (with-temp-buffer
+                               (set-buffer-multibyte nil)
                                (insert-file-contents-literally file)
                                (json-parse-buffer
                                 :object-type 'alist
@@ -215,7 +213,7 @@ Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
                        (when (chirp-x--session-cookie-values-valid-p auth ct0)
                          (cons auth ct0))))
                  (error nil))))
-          (setq chirp-x--auth-file-cache (cons sig pair))
+          (setq chirp-x--auth-file-cache (and pair (cons sig pair)))
           pair)))))
 
 (defun chirp-x-save-credentials (auth-token ct0)
@@ -292,12 +290,7 @@ Lookup order is environment variables (`TWITTER_AUTH_TOKEN' and `TWITTER_CT0'),
 Return nil when signed out.  Rotating the CSRF token preserves the key."
   (when-let* ((creds (or credentials (chirp-x-credentials)))
               (token (plist-get creds :auth-token)))
-    (if (and chirp-x--session-key-cache
-             (equal (car chirp-x--session-key-cache) token))
-        (cdr chirp-x--session-key-cache)
-      (let ((digest (secure-hash 'sha256 token)))
-        (setq chirp-x--session-key-cache (cons token digest))
-        digest))))
+    (secure-hash 'sha256 token)))
 
 (defun chirp-x--operation-query-id (operation)
   "Return the effective GraphQL query ID for OPERATION."
@@ -465,18 +458,6 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
     (when transaction-id
       `(("X-Client-Transaction-Id" . ,transaction-id))))))
 
-(defun chirp-x--response-body-start (limit)
-  "Return the start position of the HTTP body when no larger than LIMIT bytes."
-  (chirp-http-response-body-start limit "X response body"))
-
-(defun chirp-x--response-body (limit)
-  "Return the current HTTP response body when no larger than LIMIT bytes."
-  (buffer-substring-no-properties (chirp-x--response-body-start limit) (point-max)))
-
-(defun chirp-x--response-status (request-status)
-  "Return HTTP status from REQUEST-STATUS in the current retrieval buffer."
-  (chirp-http-response-status request-status))
-
 (defun chirp-x--graphql-errors (payload)
   "Return top-level or mutation-nested GraphQL errors from PAYLOAD."
   (or (chirp-get payload "errors")
@@ -569,11 +550,12 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
 When ALLOW-EMPTY is non-nil, accept an empty successful response as an empty
 object.  METHOD identifies writes whose transport outcome can be uncertain.
 Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
-  (let* ((http-status (chirp-x--response-status request-status))
-         (start (chirp-x--response-body-start
+  (let* ((http-status (chirp-http-response-status request-status))
+         (start (chirp-http-response-body-start
                  (if (eq method 'post)
                      chirp-x--write-response-limit
-                   chirp-x--read-response-limit)))
+                   chirp-x--read-response-limit)
+                 "X response body"))
          (empty-p (save-excursion
                     (goto-char start)
                     (skip-chars-forward " \t\r\n")
@@ -583,11 +565,14 @@ Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
             (save-excursion
               (goto-char start)
               (condition-case nil
-                  (json-parse-buffer
-                   :object-type 'alist
-                   :array-type 'list
-                   :null-object nil
-                   :false-object nil)
+                  (let ((parsed
+                         (json-parse-buffer
+                          :object-type 'alist
+                          :array-type 'list
+                          :null-object nil
+                          :false-object nil)))
+                    (skip-chars-forward " \t\r\n")
+                    (when (eobp) parsed))
                 (error nil))))))
     (when (seq-some (lambda (item) (eq (chirp-get item "code") 226))
                     (chirp-x--graphql-errors payload))
@@ -600,6 +585,7 @@ Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
           (and (memq http-status '(200 403))
                (seq-some (lambda (item) (memq (chirp-get item "code") '(32 89 353)))
                          (chirp-x--graphql-errors payload))))
+      (chirp-x-clear-credential-cache)
       (chirp-x-transaction-clear-cache)
       (list :error (concat (chirp-x--failure-message
                             (unless (eq http-status 200) http-status) payload request-status)

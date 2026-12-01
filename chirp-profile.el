@@ -24,6 +24,14 @@
 (defvar-local chirp-profile--available-modes chirp-profile--base-modes
   "Buffer-local list of available profile subview modes.")
 
+(defun chirp-profile--reset-render-state ()
+  "Clear profile buffer-local cache slots before a full view render."
+  (setq-local chirp-profile--user nil
+              chirp-profile--tweets nil
+              chirp-profile--available-modes chirp-profile--base-modes))
+
+(add-hook 'chirp--before-render-hook #'chirp-profile--reset-render-state)
+
 (defun chirp-profile--list-title (kind handle)
   "Return a title for KIND list belonging to HANDLE."
   (format "%s: @%s"
@@ -305,60 +313,76 @@ MODE selects the active profile subview and defaults to `posts'."
               buffer
               (format "%s ready · loading profile..."
                       (capitalize (symbol-name mode))))))))
-      (setq token (chirp-begin-background-request buffer title))
-      (chirp-set-status buffer "Loading profile...")
-      (with-current-buffer buffer
-        (setq-local chirp--profile-switch-mode-function
-                    (lambda (target)
-                      (chirp-profile--switch-mode clean-handle target buffer))))
-      (chirp-backend-user
-       clean-handle
-       (lambda (user _envelope)
-         (when (chirp-request-current-p buffer token)
-           (setq saved-user user
-                 user-ready t)
-           (plist-put saved-user :self-p (memq 'likes available-modes))
-           (update-status)
-           (present-current)
-           (chirp-media-prefetch-user saved-user buffer)))
-       (lambda (message)
-         (when (chirp-request-current-p buffer token)
-           (with-current-buffer buffer
-             (setq-local chirp--request-token nil))
-           (chirp-show-error buffer title refresh message))))
-      (unless (eq mode 'likes) (fetch-content mode))
-      (cl-flet ((apply-viewer-handle (self-handle)
-                  (let* ((previous-modes available-modes)
-                         (modes (if (chirp-same-handle-p self-handle clean-handle)
+      (let ((known-handle (chirp-backend-viewer-handle)))
+        (when known-handle
+          (setq available-modes (if (chirp-same-handle-p known-handle clean-handle)
                                     (append chirp-profile--base-modes '(likes))
-                                  chirp-profile--base-modes)))
-                    (setq available-modes modes
-                          whoami-ready t)
-                    (when saved-user
-                      (plist-put saved-user :self-p (memq 'likes modes)))
-                    (when (eq mode 'likes)
-                      (unless (memq mode modes)
-                        (setq mode 'posts title (chirp-profile--title clean-handle mode)))
-                      (fetch-content mode))
-                    (when user-ready
-                      (update-status)
-                      (if (and displayed (equal previous-modes modes)
-                               (not (eq mode 'likes)))
-                          (with-current-buffer buffer
-                            (when timeline-ready
-                              (setq-local chirp--request-token nil))
-                            (setq-local chirp--timeline-next-cursor timeline-next-cursor
-                                        chirp--timeline-exhausted-p (and timeline-ready (not timeline-next-cursor))
-                                        chirp--timeline-load-more-function
-                                        (and timeline-ready timeline-next-cursor
-                                             #'chirp-profile--load-more)))
-                        (present-current))))))
-        (if-let* ((known-handle (chirp-backend-viewer-handle)))
-            (apply-viewer-handle known-handle)
+                                  chirp-profile--base-modes)
+                whoami-ready t)
+          (when (and (eq mode 'likes) (not (memq 'likes available-modes)))
+            (setq mode 'posts
+                  title (chirp-profile--title clean-handle mode))))
+        (setq token (chirp-begin-background-request buffer title))
+        (chirp-set-status buffer "Loading profile...")
+        (with-current-buffer buffer
+          (setq-local chirp--profile-switch-mode-function
+                      (lambda (target)
+                        (chirp-profile--switch-mode clean-handle target buffer))))
+        (chirp-backend-user
+         clean-handle
+         (lambda (user _envelope)
+           (when (chirp-request-current-p buffer token)
+             (setq saved-user user
+                   user-ready t)
+             (plist-put saved-user :self-p (memq 'likes available-modes))
+             (update-status)
+             (present-current)
+             (chirp-media-prefetch-user saved-user buffer)))
+         (lambda (message)
+           (when (chirp-request-current-p buffer token)
+             (with-current-buffer buffer
+               (setq-local chirp--request-token nil))
+             (chirp-show-error buffer title refresh message))))
+        (when (or known-handle (not (eq mode 'likes)))
+          (fetch-content mode))
+        (unless known-handle
           (chirp-backend-whoami
            (lambda (user _envelope)
              (when (chirp-request-current-p buffer token)
-               (apply-viewer-handle (plist-get user :handle))))
+               (let* ((previous-modes available-modes)
+                      (was-likes (eq mode 'likes))
+                      (modes (if (chirp-same-handle-p (plist-get user :handle) clean-handle)
+                                 (append chirp-profile--base-modes '(likes))
+                               chirp-profile--base-modes)))
+                 (setq available-modes modes
+                       whoami-ready t)
+                 (when saved-user
+                   (plist-put saved-user :self-p (memq 'likes modes)))
+                 (when was-likes
+                   (unless (memq mode modes)
+                     (setq mode 'posts title (chirp-profile--title clean-handle mode)))
+                   (fetch-content mode))
+                 (when user-ready
+                   (update-status)
+                   (if (and displayed (equal previous-modes modes) (not was-likes))
+                       (with-current-buffer buffer
+                         (when timeline-ready
+                           (setq-local chirp--request-token nil))
+                         (setq-local chirp--timeline-next-cursor timeline-next-cursor
+                                     chirp--timeline-exhausted-p (and timeline-ready (not timeline-next-cursor))
+                                     chirp--timeline-load-more-function
+                                     (and timeline-ready timeline-next-cursor
+                                          #'chirp-profile--load-more)
+                                     chirp--rerender-function
+                                     (lambda ()
+                                       (chirp-profile--render
+                                        buffer title refresh saved-user saved-tweets mode modes
+                                        :anchor-id (chirp-capture-point-anchor)
+                                        :timeline-ready timeline-ready
+                                        :next-cursor timeline-next-cursor
+                                        :paging-pending nil
+                                        :status-message (and timeline-ready timeline-error-message)))))
+                     (present-current))))))
            (lambda (_message)
              (when (chirp-request-current-p buffer token)
                (setq whoami-ready t)

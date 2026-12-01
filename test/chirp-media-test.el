@@ -929,21 +929,33 @@ rerender and creates a CPU loop."
           (should (= (plist-get (cdr a1) :width) chirp-avatar-size)))))))
 
 (ert-deftest chirp-media-prune-cache-evicts-oldest-entries-to-budget ()
-  "Cache pruner should delete oldest cached files until within byte budget."
+  "Cache pruner should delete stale partials and oldest cached files, preserving active partials."
   (chirp-test-with-temp-dir chirp-cache-directory "chirp-prune-"
     (let* ((sub (expand-file-name "media" chirp-cache-directory))
            (old (expand-file-name "old.jpg" sub))
            (mid (expand-file-name "mid.jpg" sub))
-           (new (expand-file-name "new.jpg" sub)))
+           (new (expand-file-name "new.jpg" sub))
+           (active-part (expand-file-name "live.jpg.part-123" sub))
+           (stale-part (expand-file-name "dead.jpg.part-999" sub))
+           (xml-err (expand-file-name "error.jpg" sub))
+           (now (float-time)))
       (make-directory sub t)
       (dolist (spec (list (list old 100 1000)
                           (list mid 100 2000)
-                          (list new 100 3000)))
+                          (list new 100 3000)
+                          (list active-part 200 (- now 30))
+                          (list stale-part 100 (- now 7200))))
         (write-region (make-string (nth 1 spec) ?x) nil (nth 0 spec) nil 'silent)
         (set-file-times (nth 0 spec) (seconds-to-time (nth 2 spec))))
-      (should (= (chirp-media-prune-cache 150) 2))
+      (should (= (chirp-media-prune-cache 150) 3))
       (should-not (file-exists-p old))
       (should-not (file-exists-p mid))
-      (should (file-exists-p new)))))
+      (should-not (file-exists-p stale-part))
+      (should (file-exists-p new))
+      (should (file-exists-p active-part))
+      ;; Non-SVG XML error responses must not validate as raster images.
+      (write-region "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>"
+                    nil xml-err nil 'silent)
+      (should-not (chirp-media--valid-downloaded-file-p xml-err xml-err)))))
 
 ;;; chirp-media-test.el ends here

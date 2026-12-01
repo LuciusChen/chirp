@@ -74,77 +74,49 @@
   :group 'chirp)
 
 (defcustom chirp-show-entry-separators t
-  "When non-nil, draw a subtle horizontal hairline between top-level entries."
+  "When non-nil, draw a horizontal separator line between top-level entries."
   :type 'boolean
   :group 'chirp)
 
 (defface chirp-quoted-tweet-block-face
-  '((((class color) (background light))
-     :background "#f4f6f8"
-     :extend t)
-    (((class color) (background dark))
-     :background "#1e242c"
-     :extend t)
-    (t :inherit fringe
-       :foreground unspecified
+  '((t :inherit fringe
+       :foreground reset
        :extend t))
   "Face layered beneath quoted-tweet cards."
   :group 'chirp)
 
-(defface chirp-card-block-face
-  '((((class color) (background light))
-     :background "#f6f8fa"
-     :extend t)
-    (((class color) (background dark))
-     :background "#1c2128"
-     :extend t)
-    (t :inherit chirp-quoted-tweet-block-face))
+(defface chirp-card-block
+  '((t :inherit chirp-quoted-tweet-block-face))
   "Face layered beneath external link cards and X Article cards."
   :group 'chirp)
 
-(defface chirp-quote-border-face
-  '((((class color) (background light)) :foreground "#64748b")
-    (((class color) (background dark)) :foreground "#6e7f91")
-    (t :inherit shadow))
+(defface chirp-quote-border
+  '((t :inherit shadow))
   "Face used for the left accent rail on quoted-tweet cards."
   :group 'chirp)
 
-(defface chirp-link-card-border-face
-  '((((class color) (background light)) :foreground "#3b82f6")
-    (((class color) (background dark)) :foreground "#58a6ff")
-    (t :inherit link))
+(defface chirp-link-card-border
+  '((t :inherit link :underline nil))
   "Face used for the left accent rail on external link cards."
   :group 'chirp)
 
-(defface chirp-article-card-border-face
-  '((((class color) (background light)) :foreground "#d97706")
-    (((class color) (background dark)) :foreground "#e3b341")
-    (t :inherit warning))
+(defface chirp-article-card-border
+  '((t :inherit warning))
   "Face used for the left accent rail on X Article cards."
   :group 'chirp)
 
-(defface chirp-reply-rail-face
-  '((((class color) (background light)) :foreground "#94a3b8")
-    (((class color) (background dark)) :foreground "#484f58")
-    (t :inherit shadow))
+(defface chirp-reply-rail
+  '((t :inherit shadow))
   "Face used for thread connectors and section divider rules."
   :group 'chirp)
 
-(defface chirp-entry-separator-face
-  '((((class color) (background light))
-     :foreground "#e2e8f0"
-     :strike-through "#e2e8f0")
-    (((class color) (background dark))
-     :foreground "#2d333b"
-     :strike-through "#2d333b")
-    (t :inherit shadow))
-  "Face used for the subtle horizontal hairline between entries."
+(defface chirp-entry-separator
+  '((t :inherit shadow :strike-through t))
+  "Face used for the horizontal line between entries."
   :group 'chirp)
 
-(defface chirp-thread-section-face
-  '((((class color) (background light)) :foreground "#64748b" :weight semi-bold)
-    (((class color) (background dark)) :foreground "#8b949e" :weight semi-bold)
-    (t :inherit shadow))
+(defface chirp-thread-section
+  '((t :inherit (shadow bold)))
   "Face used for thread section headings such as Replies."
   :group 'chirp)
 
@@ -175,29 +147,37 @@
   "Vertical spacing around graphical media rows, relative to default line height.")
 
 (defconst chirp-render-card-line-spacing 0.35
-  "Vertical breathing space above and below embedded cards.")
+  "Vertical spacing above and below embedded cards, relative to line height.")
+
+(defun chirp-render--graphic-p ()
+  "Return non-nil when the current buffer displays on a graphical frame."
+  (if-let* ((window (get-buffer-window (current-buffer) 'visible)))
+      (display-graphic-p (window-frame window))
+    (display-graphic-p)))
 
 (defun chirp-render--pixel-bar (border-face width &optional fallback)
   "Return a solid vertical bar in BORDER-FACE of WIDTH pixels for graphical frames.
 On text terminals, return FALLBACK (default \"▎\") styled with BORDER-FACE."
   (let ((text (or fallback "▎")))
-    (if (display-graphic-p)
-        (let ((color (face-foreground border-face nil t)))
-          (propertize text
-                      'display `(space :width (,width))
-                      'face (if (and (stringp color)
-                                     (not (equal color "unspecified-fg")))
-                                (list (list :background color) border-face)
-                              (list :inverse-video t border-face))))
+    (if (chirp-render--graphic-p)
+        (propertize text
+                    'display `(space :width (,width))
+                    'face `(:inverse-video t
+                            :underline nil
+                            :overline nil
+                            :strike-through nil
+                            :box nil
+                            :inherit ,border-face))
       (propertize text 'face border-face))))
 
 (defun chirp-render-card-rail (border-face &optional block-face)
   "Return a continuous left accent rail with BORDER-FACE and optional BLOCK-FACE."
-  (let ((bar (chirp-render--pixel-bar border-face 3 "▎"))
-        (gap (if (display-graphic-p)
-                 (propertize " " 'display '(space :width (8)) 'face block-face)
-               (if block-face (propertize " " 'face block-face) " "))))
-    (when (and block-face (not (display-graphic-p)))
+  (let* ((graphic (chirp-render--graphic-p))
+         (bar (chirp-render--pixel-bar border-face 3 "▎"))
+         (gap (if graphic
+                  (propertize " " 'display '(space :width (8)) 'face block-face)
+                (if block-face (propertize " " 'face block-face) " "))))
+    (when (and block-face (not graphic))
       (add-face-text-property 0 1 block-face 'append bar))
     (concat bar gap)))
 
@@ -205,21 +185,13 @@ On text terminals, return FALLBACK (default \"▎\") styled with BORDER-FACE."
   "Convert internal `line-spacing' in START..END to `line-height'.
 Keeping spacing inside the row box prevents horizontal breaks across
 a card's left accent rail and tinted background."
-  (let ((pos start)
-        row-height)
+  (let ((pos start))
     (while (< pos end)
       (let ((next (next-single-property-change pos 'line-spacing nil end))
             (spacing (get-text-property pos 'line-spacing)))
         (when (and (numberp spacing) (> spacing 0)
                    (not (get-text-property pos 'line-height)))
-          (let ((ratio (if (floatp spacing)
-                           spacing
-                         (unless row-height
-                           (setq row-height
-                                 (max 1 (if (display-graphic-p)
-                                            (car (chirp-render--thumbnail-row-metrics))
-                                          16))))
-                         (/ (float spacing) row-height))))
+          (let ((ratio (if (floatp spacing) spacing (/ (float spacing) 16.0))))
             (remove-text-properties pos next '(line-spacing nil))
             (put-text-property pos next 'line-height
                                `((nil . 1.0) (nil . ,(+ 1.0 ratio))))))
@@ -231,19 +203,11 @@ a card's left accent rail and tinted background."
     (when (and (> prev (point-min))
                (eq (char-after prev) ?\n)
                (not (eq (char-after (1- prev)) ?\n))
+               (not (get-text-property prev 'chirp-entry-item))
                (not (get-text-property prev 'line-spacing))
                (not (eq (get-text-property prev 'line-height) t)))
       (put-text-property prev (point) 'line-spacing
                          (or spacing chirp-render-media-line-spacing)))))
-
-(defun chirp-render--pad-block-end (&optional spacing)
-  "Add vertical SPACING below the line ending right before point."
-  (let ((prev (1- (point))))
-    (when (and (>= prev (point-min))
-               (eq (char-after prev) ?\n)
-               (not (eq (get-text-property prev 'line-height) t)))
-      (put-text-property prev (point) 'line-spacing
-                         (or spacing chirp-render-card-line-spacing)))))
 
 (defun chirp-render--insert-card-block (prefix border-face block-face draw-fn)
   "Insert a left-rail shaded card after PREFIX using BORDER-FACE and BLOCK-FACE.
@@ -262,7 +226,12 @@ Return `(START . END)' when content was inserted, or nil."
       (chirp-render--seal-card-spacing start (1- (point)))
       (chirp-render-indent start (point) card-prefix)
       (add-face-text-property start (point) block-face 'append)
-      (chirp-render--pad-block-end chirp-render-card-line-spacing)
+      (let ((prev (1- (point))))
+        (when (and (>= prev start)
+                   (eq (char-after prev) ?\n)
+                   (not (eq (get-text-property prev 'line-height) t)))
+          (put-text-property prev (point) 'line-spacing
+                             chirp-render-card-line-spacing)))
       (cons start (point)))))
 
 (defface chirp-social-context-face
@@ -494,7 +463,7 @@ Preserve the more specific indentation of nested cards."
           (setq start next))))))
 
 (defvar chirp-render--icon-cache (make-hash-table :test #'equal)
-  "Cached icon glyphs keyed by `(NAME . FACE)'.")
+  "Cached icon glyphs keyed by `(FN NAME FACE)'.")
 
 (defun chirp-render--icon (fn name face fallback)
   "Return a cached Nerd Icon from FN for NAME in FACE, or propertized FALLBACK."
@@ -705,8 +674,8 @@ A QUOTED card opens its post so the parent remains in view."
            (bounds
             (chirp-render--insert-card-block
              prefix
-             'chirp-article-card-border-face
-             (if quoted 'chirp-quoted-tweet-block-face 'chirp-card-block-face)
+             'chirp-article-card-border
+             (if quoted 'chirp-quoted-tweet-block-face 'chirp-card-block)
              (lambda (card-prefix)
                (let* ((width (when-let* ((available (chirp-render--media-grid-max-width
                                                      card-prefix 540 72)))
@@ -723,7 +692,9 @@ A QUOTED card opens its post so the parent remains in view."
                  (when (and title (not (equal title (plist-get tweet :text))))
                    (chirp-render--insert-face-text (chirp-render--article-card-text title columns)
                                                    'chirp-article-title-face)
-                   (when width (put-text-property (1- (point)) (point) 'line-spacing 3)))
+                   (when width
+                     (put-text-property (1- (point)) (point)
+                                        'line-spacing chirp-render-media-line-spacing)))
                  (when (and preview (not (member preview (list title (plist-get tweet :text)))))
                    (when (and (plist-get tweet :article-preview)
                               (not (or (string-suffix-p "…" preview) (string-suffix-p "..." preview)
@@ -1008,8 +979,8 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
          (bounds
           (chirp-render--insert-card-block
            prefix
-           'chirp-link-card-border-face
-           (if quoted 'chirp-quoted-tweet-block-face 'chirp-card-block-face)
+           'chirp-link-card-border
+           (if quoted 'chirp-quoted-tweet-block-face 'chirp-card-block)
            (lambda (card-prefix)
              (when (and image-url chirp-show-tweet-media)
                (chirp-render--insert-card-image image-url card-prefix))
@@ -1026,7 +997,8 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
              (when-let* ((domain (url-host (url-generic-parse-url url))))
                (chirp-render--insert-face-text (concat "↗ " domain) 'chirp-meta-face))))))
     (when bounds
-      (chirp-render--mark-url-region (car bounds) (cdr bounds) url))))
+      (chirp-render--mark-url-region
+       (car bounds) (max (car bounds) (1- (cdr bounds))) url))))
 
 (defun chirp-render--verified-badge ()
   "Return a blue verification badge sized to the surrounding text."
@@ -1064,8 +1036,7 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
   "Pixel diameter of mini avatars shown on quoted-tweet headers.")
 
 (defun chirp-render--insert-quoted-header (quoted)
-  "Insert the author header line for QUOTED post.
-Return non-nil when a graphical mini avatar was displayed."
+  "Insert the author header line for QUOTED post."
   (let* ((header-start (point))
          (handle (plist-get quoted :author-handle))
          (name (plist-get quoted :author-name))
@@ -1079,19 +1050,16 @@ Return non-nil when a graphical mini avatar was displayed."
       (insert " "))
     (cond
      ((and name handle)
-      (insert (chirp-render-account-label
-               name '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face) verified)
+      (insert (chirp-render-account-label name 'chirp-quoted-tweet-face verified)
               " "
               (propertize (concat "@" handle) 'face 'chirp-handle-face)))
      (handle
       (insert (chirp-render-account-label
-               (concat "@" handle) '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face) verified)))
+               (concat "@" handle) 'chirp-quoted-tweet-face verified)))
      (name
-      (insert (chirp-render-account-label
-               name '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face) verified)))
+      (insert (chirp-render-account-label name 'chirp-quoted-tweet-face verified)))
      (t
-      (insert (propertize "Quoted tweet"
-                          'face '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face)))))
+      (insert (propertize "Quoted tweet" 'face 'chirp-quoted-tweet-face))))
     (when created-at
       (insert (propertize " · " 'face 'chirp-meta-face)
               (chirp-render-timestamp created-at)))
@@ -1099,8 +1067,7 @@ Return non-nil when a graphical mini avatar was displayed."
                          '(pointer hand mouse-face highlight help-echo "Open quoted post"))
     (insert (if mini-avatar
                 (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
-              "\n"))
-    mini-avatar))
+              "\n"))))
 
 (defun chirp-render--insert-quoted-tweet (tweet prefix)
   "Insert the quoted post inside TWEET, nesting it below PREFIX."
@@ -1109,7 +1076,7 @@ Return non-nil when a graphical mini avatar was displayed."
     (when-let* ((bounds
                  (chirp-render--insert-card-block
                   prefix
-                  'chirp-quote-border-face
+                  'chirp-quote-border
                   'chirp-quoted-tweet-block-face
                   (lambda (quoted-prefix)
                     (chirp-render--insert-quoted-header quoted)
@@ -1240,6 +1207,10 @@ Use an avatar-sized heart on graphical displays and a text heart in terminals."
                                      (* 100 (/ (float ascent) height)))))))
               (cons height ascent-percent))))))))
 
+(define-hash-table-test 'chirp-render--equal-props
+  #'equal-including-properties
+  #'sxhash-equal-including-properties)
+
 (defvar-local chirp-render--metrics-cache nil
   "Buffer-local cache of measured row metrics and prefix pixel widths.")
 
@@ -1249,7 +1220,8 @@ Use an avatar-sized heart on graphical displays and a text heart in terminals."
 (defun chirp-render--metrics-table ()
   "Return the current buffer's display-metrics cache hash table."
   (or chirp-render--metrics-cache
-      (setq-local chirp-render--metrics-cache (make-hash-table :test #'equal))))
+      (setq-local chirp-render--metrics-cache
+                  (make-hash-table :test 'chirp-render--equal-props))))
 
 (defun chirp-render--thumbnail-row-metrics (&optional prefix)
   "Return metrics for one thumbnail row using PREFIX.
@@ -1263,8 +1235,10 @@ ascent percentage, or nil when final-layout measurement is unavailable."
                    (default-font-height)))
          (minimum-height (max 1 (ceiling height)))
          (text (or prefix ""))
+         (frame (and measure-window (window-frame measure-window)))
          (key (list 'row-metrics text minimum-height
-                    (and measure-window (display-graphic-p (window-frame measure-window)))
+                    (and frame (display-graphic-p frame))
+                    (and frame (frame-parameter frame 'font))
                     face-remapping-alist))
          (table (chirp-render--metrics-table)))
     (or (gethash key table)
@@ -1372,10 +1346,6 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
            finally return (cond (pixels (cons 'px pixels))
                                 (columns (cons 'cols columns)))))
 
-(defun chirp-render--narrowest-window-width (windows)
-  "Return the narrowest graphical body width in WINDOWS, or the TTY width."
-  (cdr (chirp-render--narrowest-window-spec windows)))
-
 (defvar chirp-render--fit-range nil
   "Inclusive window widths that preserve the layout of the entry being drawn.")
 
@@ -1432,19 +1402,22 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
           (chirp--update-current-entry-overlay))))))
 
 (defun chirp-render-refresh-entries (keys)
-  "Redraw entries matching KEYS, a list of post IDs and media paths."
-  (let ((lookup (when (> (length keys) 4)
-                  (let ((table (make-hash-table :test #'equal :size (length keys))))
-                    (dolist (item keys) (puthash item t table))
-                    table))))
+  "Redraw entries matching KEYS, a list of post IDs and media paths.
+Return non-nil when the current buffer tracks fit entries for partial redraws."
+  (when (text-property-not-all (point-min) (point-max) 'chirp-render--fit nil)
     (chirp-render--refit-entries
-     (if lookup
-         (lambda (fit) (seq-some (lambda (key) (gethash key lookup)) (nth 4 fit)))
-       (lambda (fit) (seq-some (lambda (key) (member key keys)) (nth 4 fit)))))))
+     (lambda (fit) (seq-some (lambda (key) (member key keys)) (nth 4 fit))))
+    t))
+
+(defun chirp-render--cancel-refit-timer ()
+  "Cancel any pending resize refit timer for the current buffer."
+  (when (timerp chirp-render--refit-timer)
+    (cancel-timer chirp-render--refit-timer))
+  (setq chirp-render--refit-timer nil))
 
 (defun chirp-render--refit-window ()
   "Refit entries when window width, frame unit, or text scale differ."
-  (setq chirp-render--refit-timer nil)
+  (chirp-render--cancel-refit-timer)
   (let* ((windows (get-buffer-window-list (current-buffer) nil 'visible))
          (spec (chirp-render--narrowest-window-spec windows))
          (unit (car spec))
@@ -1460,16 +1433,17 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
             chirp-render--layout-scale scale)
       (chirp-render--refit-entries
        (pcase-lambda (`(,low ,high . ,_))
-         (if reslice (or (> low 0) (< high most-positive-fixnum))
-           (not (<= low width high))))))))
+         (cond
+          (unit-changed t)
+          (reslice (or (> low 0) (< high most-positive-fixnum)))
+          (t (not (<= low width high)))))))))
 
 (defun chirp-render--schedule-refit ()
   "Schedule `chirp-render--refit-window', debouncing interactive resizes."
   (if noninteractive
       (chirp-render--refit-window)
     (let ((buffer (current-buffer)))
-      (when (timerp chirp-render--refit-timer)
-        (cancel-timer chirp-render--refit-timer))
+      (chirp-render--cancel-refit-timer)
       (setq chirp-render--refit-timer
             (run-at-time 0.05 nil
                          (lambda ()
@@ -1508,7 +1482,8 @@ growing.  TERMINAL supplies the corresponding limit in character columns."
               chirp-render--layout-width (cdr spec)
               chirp-render--layout-scale (chirp-buffer-text-scale)))
       (add-hook 'text-scale-mode-hook #'chirp-render--refit-window nil t)
-      (add-hook 'window-configuration-change-hook #'chirp-render--schedule-refit nil t))
+      (add-hook 'window-configuration-change-hook #'chirp-render--schedule-refit nil t)
+      (add-hook 'kill-buffer-hook #'chirp-render--cancel-refit-timer nil t))
     (let ((space (or available chirp-render--layout-width))
           (limit (if available natural-width (and terminal (+ terminal (string-width (or prefix "")))))))
       (when limit
@@ -1658,13 +1633,13 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
                         'help-echo "RET: open profile  x +: list member"))))
 
 (defun chirp-render--insert-entry-separator (&optional outer-prefix)
-  "Insert a subtle horizontal hairline or blank line below a rendered entry.
+  "Insert a horizontal separator line or blank line below a rendered entry.
 Optional OUTER-PREFIX aligns the separator with the entry's outer indent."
-  (if (and chirp-show-entry-separators (display-graphic-p))
+  (if (and chirp-show-entry-separators (chirp-render--graphic-p))
       (let ((start (point)))
         (insert (propertize " "
                             'display '(space :align-to (- right 1))
-                            'face 'chirp-entry-separator-face)
+                            'face 'chirp-entry-separator)
                 "\n")
         (when outer-prefix
           (put-text-property start (point) 'line-prefix outer-prefix)))
@@ -1677,7 +1652,7 @@ Align under AVATAR-SIZE when present, after OUTER-PREFIX."
         (pad (if avatar-size
                  (propertize " " 'display `(space :width (,(max 0 (/ (- avatar-size 2) 2)))))
                ""))
-        (bar (chirp-render--pixel-bar 'chirp-reply-rail-face 2 "│")))
+        (bar (chirp-render--pixel-bar 'chirp-reply-rail 2 "│")))
     (insert pad bar "\n")
     (when outer-prefix
       (put-text-property start (point) 'line-prefix outer-prefix))))
@@ -1780,15 +1755,15 @@ Indent the card with PREFIX."
 
 (defun chirp-render--reset-render-state ()
   "Reset per-render layout and reply-chain locals before a full redraw."
-  (when (timerp chirp-render--refit-timer)
-    (cancel-timer chirp-render--refit-timer))
+  (chirp-render--cancel-refit-timer)
+  (remove-hook 'text-scale-mode-hook #'chirp-render--refit-window t)
+  (remove-hook 'window-configuration-change-hook #'chirp-render--schedule-refit t)
   (setq-local chirp-render--reply-parents nil
               chirp-render--last-tweet nil
               chirp-render--layout-width nil
               chirp-render--layout-unit nil
               chirp-render--layout-scale 0
-              chirp-render--metrics-cache nil
-              chirp-render--refit-timer nil))
+              chirp-render--metrics-cache nil))
 
 (add-hook 'chirp--before-render-hook #'chirp-render--reset-render-state)
 
@@ -1834,7 +1809,7 @@ The first post in TAIL is the last previously displayed post."
 (defun chirp-render--insert-section-heading (title face &optional prop value)
   "Insert a centered section divider for TITLE in FACE.
 Optional PROP and VALUE are attached to the leading alignment character."
-  (let* ((rule (propertize "───" 'face 'chirp-reply-rail-face))
+  (let* ((rule (propertize "───" 'face 'chirp-reply-rail))
          (label (concat rule "  " (propertize title 'face face) "  " rule))
          (lead (propertize " "
                            'display `(space :align-to (- center (,(/ (string-width label) 2.0) . width))))))
@@ -1845,7 +1820,7 @@ Optional PROP and VALUE are attached to the leading alignment character."
 (defun chirp-render-insert-replies-heading ()
   "Insert the centered heading separating a thread's focus post from replies."
   (chirp-render--insert-section-heading
-   "Replies" 'chirp-thread-section-face 'chirp-replies-section-heading t))
+   "Replies" 'chirp-thread-section 'chirp-replies-section-heading t))
 
 (defun chirp-render-insert-related-heading ()
   "Insert the centered heading for a thread's related tweets."

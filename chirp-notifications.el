@@ -37,6 +37,7 @@
 (defcustom chirp-notifications-interval 300
   "Seconds between account activity checks."
   :type 'number
+  :initialize #'custom-initialize-default
   :set (lambda (symbol value)
          (set-default symbol value)
          (chirp-notifications--reschedule-timer))
@@ -198,7 +199,8 @@
         (chirp-open-paged-list
          buffer title (lambda () (chirp-notifications-open buffer tab))
          (lambda (ok fail cursor)
-           (chirp-backend-notifications ok fail chirp-notifications-max-results cursor tab))
+           (chirp-backend-notifications
+            ok fail (max 1 chirp-notifications-max-results) cursor tab))
          (lambda (item) (chirp-get item "id"))
          #'chirp-notifications--insert-row "No recent notifications."
          #'chirp-notifications--prefetch kind
