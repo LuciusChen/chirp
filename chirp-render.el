@@ -538,6 +538,9 @@ When ACTIVE is non-nil, emphasize the metric."
 (defvar-local chirp-render--layout-width nil
   "Narrowest window body width used to lay out cards and media strips.")
 
+(defvar-local chirp-render--layout-unit nil
+  "Unit of `chirp-render--layout-width': `px' for graphical frames, `cols' for TTY.")
+
 (defvar-local chirp-render--layout-scale 0
   "Text scale used for the current media slices.")
 
@@ -1168,13 +1171,18 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
                                     'face 'chirp-media-placeholder-face))
             :padding (make-string (max 1 (string-width placeholder)) ?\s)))))
 
-(defun chirp-render--narrowest-window-width (windows)
-  "Return the narrowest graphical body width in WINDOWS, or the TTY width."
+(defun chirp-render--narrowest-window-spec (windows)
+  "Return `(UNIT . WIDTH)' for WINDOWS (`px' when graphical, `cols' for TTY)."
   (cl-loop for window in windows
            for width = (window-body-width window t)
            if (display-graphic-p (window-frame window)) minimize width into pixels
            else minimize width into columns
-           finally return (or pixels columns)))
+           finally return (cond (pixels (cons 'px pixels))
+                                (columns (cons 'cols columns)))))
+
+(defun chirp-render--narrowest-window-width (windows)
+  "Return the narrowest graphical body width in WINDOWS, or the TTY width."
+  (cdr (chirp-render--narrowest-window-spec windows)))
 
 (defvar chirp-render--fit-range nil
   "Inclusive window widths that preserve the layout of the entry being drawn.")
@@ -1243,16 +1251,21 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
        (lambda (fit) (seq-some (lambda (key) (member key changes)) (nth 4 fit)))))))
 
 (defun chirp-render--refit-window ()
-  "Refit entries when window width or buffer text scale changes."
+  "Refit entries when window width, frame unit, or buffer text scale changes."
   (setq chirp-render--refit-timer nil)
   (let* ((windows (get-buffer-window-list (current-buffer) nil 'visible))
-         (width (chirp-render--narrowest-window-width windows))
+         (spec (chirp-render--narrowest-window-spec windows))
+         (unit (car spec))
+         (width (cdr spec))
          (scale (chirp-buffer-text-scale))
-         (reslice (not (equal scale chirp-render--layout-scale))))
+         (unit-changed (not (eq unit chirp-render--layout-unit)))
+         (reslice (or unit-changed (not (equal scale chirp-render--layout-scale)))))
     (when reslice
       (setq-local chirp-render--metrics-cache nil))
     (when (and width (or reslice (not (equal width chirp-render--layout-width))))
-      (setq chirp-render--layout-width width chirp-render--layout-scale scale)
+      (setq chirp-render--layout-width width
+            chirp-render--layout-unit unit
+            chirp-render--layout-scale scale)
       (chirp-render--refit-entries
        (pcase-lambda (`(,low ,high . ,_))
          (if reslice (or (> low 0) (< high most-positive-fixnum))
@@ -1298,8 +1311,10 @@ growing.  TERMINAL supplies the corresponding limit in character columns."
                    minimize (max 1 (- (window-body-width window t)
                                       (chirp-render--prefix-pixel-width prefix window))))))
     (unless chirp-render--layout-width
-      (setq chirp-render--layout-width (chirp-render--narrowest-window-width windows)
-            chirp-render--layout-scale (chirp-buffer-text-scale))
+      (let ((spec (chirp-render--narrowest-window-spec windows)))
+        (setq chirp-render--layout-unit (car spec)
+              chirp-render--layout-width (cdr spec)
+              chirp-render--layout-scale (chirp-buffer-text-scale)))
       (add-hook 'text-scale-mode-hook #'chirp-render--refit-window nil t)
       (add-hook 'window-configuration-change-hook #'chirp-render--schedule-refit nil t))
     (let ((space (or available chirp-render--layout-width))
@@ -1546,6 +1561,7 @@ Indent the card with PREFIX."
   (setq-local chirp-render--reply-parents nil
               chirp-render--last-tweet nil
               chirp-render--layout-width nil
+              chirp-render--layout-unit nil
               chirp-render--layout-scale 0
               chirp-render--metrics-cache nil
               chirp-render--refit-timer nil))

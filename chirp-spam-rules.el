@@ -456,20 +456,14 @@ Existing `@handle' rules continue to match locally."
 (declare-function chirp-backend-viewer-handle "chirp-backend" ())
 
 (defun chirp-spam-rules--viewer-handle ()
-  "Return the verified viewer handle when known in memory, without I/O."
-  (when (and (boundp 'chirp-backend--viewer-identity)
-             (symbol-value 'chirp-backend--viewer-identity)
-             (fboundp 'chirp-backend-viewer-handle))
+  "Return the verified viewer handle when known in memory."
+  (when (fboundp 'chirp-backend-viewer-handle)
     (chirp-backend-viewer-handle)))
 
 (defun chirp-spam-rules--self-post-p (tweet &optional viewer-handle)
   "Return non-nil when TWEET was authored by the signed-in VIEWER-HANDLE."
   (or (plist-get tweet :author-self-p)
-      (and (stringp viewer-handle)
-           (stringp (plist-get tweet :author-handle))
-           (string-equal-ignore-case
-            (string-remove-prefix "@" viewer-handle)
-            (string-remove-prefix "@" (plist-get tweet :author-handle))))))
+      (chirp-same-handle-p viewer-handle (plist-get tweet :author-handle))))
 
 (defun chirp-spam-rules--reply-exempt-p
     (tweet &optional focus-handle user-only-p viewer-handle)

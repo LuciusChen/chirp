@@ -36,7 +36,7 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
                  (const :tag "Firefox" firefox)
                  (const :tag "Zen" zen)
                  (const :tag "LibreWolf" librewolf))
-  :group 'chirp)
+  :group 'chirp-x)
 
 (defconst chirp-x-cookies--chromium-epoch-offset 11644473600000000
   "Microseconds between Windows FILETIME (1601) and Unix (1970) epochs.")
@@ -255,15 +255,6 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
         (when (and (> (length trimmed) 0)
                    (not (string-match-p "[^[:ascii:]]\\|[[:cntrl:];]" trimmed)))
           (decode-coding-string trimmed 'us-ascii))))))
-
-(defun chirp-x-cookies--decrypt-chromium-value (encrypted host-key password iterations)
-  "Decrypt Chromium ENCRYPTED blob for HOST-KEY with PASSWORD and ITERATIONS."
-  (when (and (stringp encrypted)
-             (> (length encrypted) 3)
-             (member (substring encrypted 0 3) '("v10" "v11")))
-    (chirp-x-cookies--decrypt-chromium-with-key
-     encrypted host-key
-     (chirp-x-cookies--pbkdf2-sha1 password "saltysalt" iterations 16))))
 
 (defun chirp-x-cookies--process-output (program &rest args)
   "Return trimmed stdout of PROGRAM with ARGS, or nil on failure."

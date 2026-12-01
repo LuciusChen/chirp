@@ -16,6 +16,7 @@
 (require 'chirp-backend)
 
 (require 'chirp-x)
+(require 'chirp-media)
 (require 'chirp-render)
 (require 'chirp-spam-rules)
 (require 'chirp-timeline)
@@ -419,16 +420,6 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                         (t "Unfollowed @%s.")) handle)))
      nil session)))
 
-(defun chirp-follow-user-at-point ()
-  "Follow the user at point."
-  (interactive)
-  (chirp-actions--set-follow t))
-
-(defun chirp-unfollow-user-at-point ()
-  "Unfollow the user at point or cancel a pending follow request."
-  (interactive)
-  (chirp-actions--set-follow nil))
-
 (defun chirp-toggle-follow-user-at-point ()
   "Toggle the follow relationship for the user at point."
   (interactive)
@@ -788,12 +779,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 
 (defun chirp-compose--mime-extension (mime-type)
   "Return a file extension for MIME-TYPE."
-  (pcase (downcase (or mime-type ""))
-    ("image/png" ".png")
-    ((or "image/jpeg" "image/jpg") ".jpg")
-    ("image/gif" ".gif")
-    ("image/webp" ".webp")
-    (_ nil)))
+  (let ((ext (chirp-mime-extension mime-type)))
+    (unless (equal ext ".svg") ext)))
 
 (defun chirp-compose--process-lines (program &rest args)
   "Return PROGRAM output lines for ARGS, or nil on failure."
@@ -1352,27 +1339,17 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
   "Return non-nil when ENTRY belongs to the signed-in account."
   (or (plist-get entry :self-p)
       (plist-get entry :author-self-p)
-      (when-let* ((target (or (plist-get entry :author-handle)
-                              (plist-get entry :handle)))
-                  (viewer (chirp-backend-viewer-handle)))
-        (string-equal-ignore-case viewer target))))
+      (chirp-same-handle-p (chirp-backend-viewer-handle)
+                           (or (plist-get entry :author-handle)
+                               (plist-get entry :handle)))))
 
 (defun chirp-actions--media-available-p ()
   "Return non-nil when media can be opened or downloaded at point."
-  (let ((entry (chirp-entry-at-point)))
-    (not (null (or (chirp-media-at-point)
-                   (plist-get entry :media)
-                   (chirp-tweet-article-images entry))))))
+  (not (null (chirp-media-target-at-point))))
 
 (defun chirp-actions--browse-url-available-p ()
   "Return non-nil when point has an external URL to browse."
-  (let ((media (chirp-media-at-point))
-        (entry (chirp-entry-at-point)))
-    (not (null (or (and media (chirp-media-playback-url media))
-                   (chirp--text-property-at-point 'chirp-author-profile-url)
-                   (chirp-entry-url-at-point)
-                   (plist-get entry :url)
-                   (plist-get entry :profile-url))))))
+  (not (null (chirp-browse-url-at-point))))
 
 (defun chirp-actions--copy-url-available-p ()
   "Return non-nil when point is on a tweet with a canonical URL."
