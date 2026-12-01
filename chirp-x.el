@@ -89,11 +89,21 @@ Each entry has the form `(OPERATION-NAME . QUERY-ID)', for example
   :group 'chirp-x)
 
 (defcustom chirp-x-feature-overrides nil
-  "GraphQL feature-flag overrides merged into every operation's feature set.
+  "GraphQL feature-flag overrides merged into operations that send features.
 
 Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
 `:json-false', for example `((\"some_new_flag\" . t))'."
   :type '(alist :key-type (string :tag "Feature flag")
+                :value-type (choice (const :tag "Enabled" t)
+                                    (const :tag "Disabled" :json-false)))
+  :group 'chirp-x)
+
+(defcustom chirp-x-field-toggle-overrides nil
+  "GraphQL field-toggle overrides merged into operations with field toggles.
+
+Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
+`:json-false'."
+  :type '(alist :key-type (string :tag "Field toggle")
                 :value-type (choice (const :tag "Enabled" t)
                                     (const :tag "Disabled" :json-false)))
   :group 'chirp-x)
@@ -159,28 +169,54 @@ Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
         :bearer-token (or (chirp-x--environment-value "CHIRP_X_BEARER_TOKEN")
                           chirp-x-bearer-token)))
 
+(defvar chirp-x--auth-file-cache nil
+  "Cached auth file signature and pair `(FILE MTIME SIZE . (AUTH . CT0))'.")
+
+(defvar chirp-x--auth-source-cache nil
+  "Cached positive `(AUTH . CT0)' pair returned by `auth-source'.")
+
+(defvar chirp-x--session-key-cache nil
+  "Cached `(AUTH-TOKEN . SHA256-HEX)' pair for `chirp-x-session-key'.")
+
+(defun chirp-x-clear-credential-cache ()
+  "Clear in-memory caches for `chirp-x-credentials' and `chirp-x-session-key'."
+  (setq chirp-x--auth-file-cache nil
+        chirp-x--auth-source-cache nil
+        chirp-x--session-key-cache nil))
+
 (defun chirp-x--read-auth-file ()
   "Return (AUTH-TOKEN . CT0) from `chirp-x-auth-file', or nil when unavailable."
-  (when (and (stringp chirp-x-auth-file)
-             (file-readable-p chirp-x-auth-file))
-    (condition-case nil
-        (let* ((payload
-                (with-temp-buffer
-                  (insert-file-contents-literally chirp-x-auth-file)
-                  (json-parse-string (buffer-string)
-                                     :object-type 'alist
-                                     :array-type 'list
-                                     :null-object nil
-                                     :false-object nil)))
-               (auth (and (listp payload)
-                          (equal (alist-get 'schema payload)
-                                 chirp-x--auth-schema-version)
-                          (alist-get 'auth_token payload)))
-               (ct0 (and (listp payload)
-                         (alist-get 'ct0 payload))))
-          (when (chirp-x--session-cookie-values-valid-p auth ct0)
-            (cons auth ct0)))
-      (error nil))))
+  (when-let* (((stringp chirp-x-auth-file))
+              (file (expand-file-name chirp-x-auth-file))
+              (attrs (file-attributes file)))
+    (let ((sig (list file
+                     (file-attribute-modification-time attrs)
+                     (file-attribute-size attrs))))
+      (if (and chirp-x--auth-file-cache
+               (equal (car chirp-x--auth-file-cache) sig))
+          (cdr chirp-x--auth-file-cache)
+        (let ((pair
+               (condition-case nil
+                   (when (file-readable-p file)
+                     (let* ((payload
+                             (with-temp-buffer
+                               (insert-file-contents-literally file)
+                               (json-parse-buffer
+                                :object-type 'alist
+                                :array-type 'list
+                                :null-object nil
+                                :false-object nil)))
+                            (auth (and (listp payload)
+                                       (equal (alist-get 'schema payload)
+                                              chirp-x--auth-schema-version)
+                                       (alist-get 'auth_token payload)))
+                            (ct0 (and (listp payload)
+                                      (alist-get 'ct0 payload))))
+                       (when (chirp-x--session-cookie-values-valid-p auth ct0)
+                         (cons auth ct0))))
+                 (error nil))))
+          (setq chirp-x--auth-file-cache (cons sig pair))
+          pair)))))
 
 (defun chirp-x-save-credentials (auth-token ct0)
   "Validate and atomically write AUTH-TOKEN and CT0 to `chirp-x-auth-file'."
@@ -208,6 +244,7 @@ Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
           (setq temporary nil))
       (when temporary
         (ignore-error file-error (delete-file temporary))))
+    (chirp-x-clear-credential-cache)
     (chirp-x-transaction-clear-cache)
     file))
 
@@ -217,6 +254,7 @@ Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
                    (expand-file-name chirp-x-auth-file))))
     (when (and file (file-exists-p file))
       (delete-file file)))
+  (chirp-x-clear-credential-cache)
   (chirp-x-transaction-clear-cache))
 
 (defun chirp-x-environment-cookies ()
@@ -225,19 +263,24 @@ Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
         (ct0 (chirp-x--environment-value "TWITTER_CT0")))
     (and auth ct0 (cons auth ct0))))
 
+(defun chirp-x--read-auth-source ()
+  "Return cached or freshly read `(AUTH-TOKEN . CT0)' from `auth-source'."
+  (or chirp-x--auth-source-cache
+      (let ((auth (auth-source-pick-first-password
+                   :host "x.com" :user "auth_token"))
+            (ct0 (auth-source-pick-first-password
+                  :host "x.com" :user "ct0")))
+        (when (and auth ct0 (chirp-x--session-cookie-values-valid-p auth ct0))
+          (setq chirp-x--auth-source-cache (cons auth ct0))))))
+
 (defun chirp-x-credentials ()
   "Return configured X credentials across GUI and terminal Emacs, or nil.
 
 Lookup order is environment variables (`TWITTER_AUTH_TOKEN' and `TWITTER_CT0'),
 `chirp-x-auth-file', and finally `auth-source' entries for `x.com'."
-  (let* ((pair
-          (or (chirp-x-environment-cookies)
-              (chirp-x--read-auth-file)
-              (let ((auth (auth-source-pick-first-password
-                           :host "x.com" :user "auth_token"))
-                    (ct0 (auth-source-pick-first-password
-                          :host "x.com" :user "ct0")))
-                (and auth ct0 (cons auth ct0))))))
+  (let* ((pair (or (chirp-x-environment-cookies)
+                   (chirp-x--read-auth-file)
+                   (chirp-x--read-auth-source))))
     (when (and pair (chirp-x--session-cookie-values-valid-p (car pair) (cdr pair)))
       (list :auth-token (car pair)
             :ct0 (cdr pair)
@@ -247,8 +290,14 @@ Lookup order is environment variables (`TWITTER_AUTH_TOKEN' and `TWITTER_CT0'),
 (defun chirp-x-session-key (&optional credentials)
   "Return a session key for CREDENTIALS or the active account.
 Return nil when signed out.  Rotating the CSRF token preserves the key."
-  (when-let* ((creds (or credentials (chirp-x-credentials))))
-    (secure-hash 'sha256 (plist-get creds :auth-token))))
+  (when-let* ((creds (or credentials (chirp-x-credentials)))
+              (token (plist-get creds :auth-token)))
+    (if (and chirp-x--session-key-cache
+             (equal (car chirp-x--session-key-cache) token))
+        (cdr chirp-x--session-key-cache)
+      (let ((digest (secure-hash 'sha256 token)))
+        (setq chirp-x--session-key-cache (cons token digest))
+        digest))))
 
 (defun chirp-x--operation-query-id (operation)
   "Return the effective GraphQL query ID for OPERATION."
@@ -265,34 +314,37 @@ Return nil when signed out.  Rotating the CSRF token preserves the key."
     ('post 'post)
     (method (error "X GraphQL method is invalid: %S" method))))
 
-(defun chirp-x--operation-features (operation)
-  "Return OPERATION's feature alist merged with `chirp-x-feature-overrides'."
-  (let ((features (plist-get operation :features)))
-    (unless (or (null features) (listp features))
-      (error "X GraphQL features are invalid: %S" features))
+(defun chirp-x--merge-alist-overrides (base overrides label)
+  "Validate BASE alist and merge OVERRIDES into it when BASE is non-nil.
+LABEL names the option in error messages."
+  (unless (or (null base) (listp base))
+    (error "X GraphQL %ss are invalid: %S" label base))
+  (when base
     (let ((merged
            (delq nil
                  (mapcar (lambda (entry)
-                           (unless (and (consp entry)
-                                        (stringp (car entry)))
-                             (error "X GraphQL feature is invalid: %S" entry))
+                           (unless (and (consp entry) (stringp (car entry)))
+                             (error "X GraphQL %s is invalid: %S" label entry))
                            (unless (null (cdr entry))
                              entry))
-                         features))))
-      (dolist (override chirp-x-feature-overrides)
+                         base))))
+      (dolist (override overrides)
         (unless (and (consp override) (stringp (car override)))
-          (error "X GraphQL feature override is invalid: %S" override))
+          (error "X GraphQL %s override is invalid: %S" label override))
         (setq merged (cl-remove (car override) merged :key #'car :test #'equal))
         (unless (null (cdr override))
           (setq merged (append merged (list override)))))
       merged)))
 
+(defun chirp-x--operation-features (operation)
+  "Return OPERATION's feature alist merged with `chirp-x-feature-overrides'."
+  (chirp-x--merge-alist-overrides
+   (plist-get operation :features) chirp-x-feature-overrides "feature"))
+
 (defun chirp-x--operation-field-toggles (operation)
-  "Return the optional field-toggle alist selected by OPERATION."
-  (let ((field-toggles (plist-get operation :field-toggles)))
-    (unless (or (null field-toggles) (listp field-toggles))
-      (error "X GraphQL field toggles are invalid: %S" field-toggles))
-    field-toggles))
+  "Return OPERATION's field-toggle alist merged with overrides."
+  (chirp-x--merge-alist-overrides
+   (plist-get operation :field-toggles) chirp-x-field-toggle-overrides "field toggle"))
 
 (defun chirp-x--json-encode (value)
   "Encode VALUE as compact JSON."

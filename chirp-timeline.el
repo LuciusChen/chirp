@@ -400,6 +400,10 @@ requests a specific pagination page."
 (defvar chirp-timeline--pin-request nil
   "Latest timeline picker token, or the symbol `saving' during an update.")
 
+(defun chirp-timeline-reset-session ()
+  "Clear per-session timeline picker state."
+  (setq chirp-timeline--pin-request nil))
+
 (defun chirp-timeline--choose (kinds adding)
   "Choose from ordered KINDS, prompting to add a timeline when ADDING."
   (let* ((names (mapcar (lambda (kind) (if (consp kind) (nth 2 kind)
@@ -443,19 +447,15 @@ requests a specific pagination page."
 
 (defun chirp-timeline--picker-callback (choose)
   "Defer CHOOSE to the next event loop if its window and session are still active."
-  (let* ((window (selected-window)) (origin (window-buffer window))
+  (let* ((window (selected-window))
+         (origin (window-buffer window))
          (session (chirp-x-session-key)))
     (lambda (&rest args)
-      (run-at-time
-       0 nil
-       (lambda ()
-         (if (and (eq window (selected-window)) (eq origin (window-buffer window))
-                  (equal session (chirp-x-session-key)) (not (active-minibuffer-window)))
-             (condition-case err
-                 (let ((inhibit-quit nil)) (apply choose args))
-               (quit nil)
-               (user-error (message "%s" (error-message-string err))))
-           (message "Run the command again in the original view.")))))))
+      (chirp-defer-in-view
+       (lambda () (apply choose args))
+       :window window :buffer origin :session session
+       :on-inactive (lambda ()
+                      (message "Run the command again in the original view."))))))
 
 (defun chirp-timeline-pick (adding)
   "Switch to a timeline, or choose a timeline to pin when ADDING."

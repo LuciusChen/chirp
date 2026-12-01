@@ -61,9 +61,8 @@
   (chirp-backend-clear-cache t)
   (chirp-notifications-reset)
   (chirp-actions-reset-session)
-  (clrhash chirp-quoted-tweet-cache)
-  (clrhash chirp-tweet-state-overrides)
-  (setq chirp-pending-tweet-states (make-hash-table :test #'equal)))
+  (chirp-timeline-reset-session)
+  (chirp-core-reset-session))
 
 (defun chirp--clipboard-cookies ()
   "Return `(AUTH-TOKEN . CT0)' parsed from clipboard cURL or Cookie text, or nil."

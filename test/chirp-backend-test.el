@@ -565,7 +565,7 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
           (cl-letf (((symbol-function 'chirp-render-prepare-tweets) #'ignore)
                     ((symbol-function 'chirp-media-prefetch-user) #'ignore)
                     ((symbol-function 'chirp-request-rerender)
-                     (lambda (buf) (with-current-buffer buf (funcall chirp--rerender-function))))
+                     (lambda (buf &rest _) (with-current-buffer buf (funcall chirp--rerender-function))))
                     ((symbol-function 'chirp-x-graphql-request)
                      (lambda (op vars ok &rest opts)
                        (pcase (plist-get op :name)
