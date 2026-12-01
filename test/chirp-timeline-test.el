@@ -1371,9 +1371,9 @@
             (chirp-timeline-open-search "emacs" view)
             (with-current-buffer view
               (should (equal chirp--view-title "Search: emacs"))
-              (chirp-toggle-home-following)
+              (chirp-cycle-subview)
               (should (equal chirp--view-title "Search (Latest): emacs"))
-              (chirp-toggle-home-following)
+              (chirp-cycle-subview)
               (should (equal chirp--view-title "Search: emacs")))
             (should (equal (nreverse products)
                            '(("emacs" . "Top")
@@ -1391,7 +1391,7 @@
                      (setq respond success))))
           (chirp-timeline-open-search "emacs" (current-buffer))
           (funcall respond '((:kind tweet :id "top")) '(("nextCursor" . "top-cursor")))
-          (chirp-toggle-home-following)
+          (chirp-cycle-subview)
           (chirp-load-more)
           (should (= (length requests) 2))
           (funcall respond '((:kind tweet :id "latest")) '(("nextCursor" . "latest-cursor")))
@@ -1436,5 +1436,27 @@
       (when-let* ((buf (find-buffer-visiting file))) (kill-buffer buf))
       (kill-buffer view)
       (delete-file file))))
+
+(ert-deftest chirp-timeline-refresh-prepares-existing-posts-with-new-media ()
+  "Refreshing For You and Following must prefetch media added to existing posts."
+  (dolist (kind '(home following))
+    (with-temp-buffer
+      (let ((view (current-buffer))
+            (initial (list (chirp-test-make-tweet :id "1" :text "Still same")
+                           (chirp-test-make-tweet :id "2" :text "Original text")))
+            (updated (list (chirp-test-make-tweet :id "1" :text "Still same")
+                           (chirp-test-make-tweet
+                            :id "2" :text "Original text"
+                            :media '((:type "photo" :url "https://pbs.twimg.com/media/new.jpg")))))
+            prepared)
+        (cl-letf (((symbol-function 'chirp-render-prepare-tweets)
+                   (lambda (tweets _buffer) (setq prepared tweets))))
+          (chirp-timeline--handle-feed-success
+           view "Feed" #'ignore initial :kind kind :limit 2 :background t)
+          (setq prepared nil)
+          (chirp-timeline--handle-feed-success
+           view "Feed" #'ignore updated :kind kind :limit 2
+           :refreshing t :previous-tweets initial :background t)
+          (should (equal (mapcar #'chirp-tweet-key prepared) '("2"))))))))
 
 ;;; chirp-timeline-test.el ends here

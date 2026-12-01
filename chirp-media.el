@@ -19,10 +19,18 @@
 (require 'warnings)
 (require 'chirp-core)
 
+(declare-function image-size "image.c" (spec &optional pixels frame))
+
 (defcustom chirp-cache-directory
   (locate-user-emacs-file "chirp/")
   "Directory used for cached Chirp media files."
   :type 'directory
+  :group 'chirp)
+
+(defcustom chirp-media-cache-max-bytes (* 256 1024 1024)
+  "Maximum total size in bytes kept under `chirp-cache-directory', or nil.
+When exceeded, Chirp lazily removes the oldest cached media files."
+  :type '(choice (const :tag "Unlimited" nil) natnum)
   :group 'chirp)
 
 (defcustom chirp-media-download-directory
@@ -187,6 +195,101 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 (defvar chirp-media--thumbnail-active 0
   "Number of active background thumbnail extraction jobs.")
 
+(defvar chirp-media--image-size-cache (make-hash-table :test #'equal)
+  "Map `(FILE MTIME SIZE)' to cached pixel dimensions `(WIDTH . HEIGHT)'.")
+
+(defvar chirp-media--avatar-cache (make-hash-table :test #'equal)
+  "Map `(FILE MTIME SIZE PX)' to cached circular avatar image descriptors.")
+
+(defvar chirp-media--thumbnail-cache (make-hash-table :test #'equal)
+  "Map thumbnail cache keys to rendered SVG image descriptors.")
+
+(defvar chirp-media--svg-ui-cache (make-hash-table :test #'equal)
+  "Shared bounded cache for small UI SVGs (badges, placeholders, icons).")
+
+(defvar chirp-media--pruned-cache-dir nil
+  "Last `(DIRECTORY . TIMESTAMP)' scheduled for idle disk-cache pruning.")
+
+(defun chirp-media-clear-memory-caches ()
+  "Clear Chirp's in-memory image, dimension, and SVG caches."
+  (chirp-cache-clear chirp-media--image-size-cache)
+  (chirp-cache-clear chirp-media--avatar-cache)
+  (chirp-cache-clear chirp-media--thumbnail-cache)
+  (chirp-cache-clear chirp-media--svg-ui-cache))
+
+(defun chirp-media-cached-svg (key builder)
+  "Return cached SVG/UI object for KEY, invoking BUILDER on cache miss."
+  (or (gethash key chirp-media--svg-ui-cache)
+      (when-let* ((value (funcall builder)))
+        (chirp-cache-put key value chirp-media--svg-ui-cache 128))))
+
+(defun chirp-media--file-signature (file)
+  "Return `(FILE MTIME SIZE)' for nonempty FILE, or nil."
+  (when-let* (((stringp file))
+              (attrs (file-attributes file))
+              (size (file-attribute-size attrs))
+              ((> size 0)))
+    (list file (file-attribute-modification-time attrs) size)))
+
+(defun chirp-media--file-dimensions (file)
+  "Return cached `(WIDTH . HEIGHT)' in pixels for image FILE, or nil."
+  (when-let* (((fboundp 'image-size))
+              (sig (chirp-media--file-signature file)))
+    (or (gethash sig chirp-media--image-size-cache)
+        (when-let* ((image (ignore-errors (create-image file)))
+                    (dims (ignore-errors (image-size image t))))
+          (chirp-cache-put sig dims chirp-media--image-size-cache 512)))))
+
+;;;###autoload
+(defun chirp-media-prune-cache (&optional max-bytes)
+  "Remove stale partial downloads and oldest files past MAX-BYTES.
+Return the number of removed cache files."
+  (interactive)
+  (let* ((limit (or max-bytes chirp-media-cache-max-bytes))
+         (now (float-time))
+         (total 0)
+         (removed 0)
+         entries)
+    (when (and (stringp chirp-cache-directory)
+               (file-directory-p chirp-cache-directory)
+               (not (file-symlink-p chirp-cache-directory)))
+      (dolist (sub '("avatars" "media" "video-thumbnails"))
+        (let ((dir (expand-file-name sub chirp-cache-directory)))
+          (when (and (file-directory-p dir) (not (file-symlink-p dir)))
+            (dolist (file (directory-files dir t "\\`[^.]"))
+              (when-let* ((attrs (file-attributes file))
+                          ((not (file-attribute-type attrs)))
+                          (size (or (file-attribute-size attrs) 0))
+                          (mtime (float-time (file-attribute-modification-time attrs))))
+                (if (string-match-p "\\.part-" (file-name-nondirectory file))
+                    (when (> (- now mtime) 3600)
+                      (when (ignore-error file-error (delete-file file) t)
+                        (cl-incf removed)))
+                  (cl-incf total size)
+                  (push (list mtime size file) entries)))))))
+      (when (and (integerp limit) (>= limit 0) (> total limit))
+        (setq entries (sort entries (lambda (a b) (< (car a) (car b)))))
+        (while (and entries (> total limit))
+          (pcase-let ((`(,_ ,size ,file) (pop entries)))
+            (when (ignore-error file-error (delete-file file) t)
+              (cl-incf removed)
+              (cl-decf total size))))))
+    (when (called-interactively-p 'interactive)
+      (message "Pruned %d cached media file%s." removed (if (= removed 1) "" "s")))
+    removed))
+
+(defun chirp-media--maybe-schedule-prune ()
+  "Schedule an idle disk-cache prune at most once per hour per cache directory."
+  (when (and (not noninteractive)
+             chirp-media-cache-max-bytes
+             (stringp chirp-cache-directory))
+    (let ((now (float-time)))
+      (when (or (not (equal (car-safe chirp-media--pruned-cache-dir)
+                            chirp-cache-directory))
+                (> (- now (or (cdr-safe chirp-media--pruned-cache-dir) 0)) 3600))
+        (setq chirp-media--pruned-cache-dir (cons chirp-cache-directory now))
+        (run-with-idle-timer 15 nil #'chirp-media-prune-cache)))))
+
 (defconst chirp-media--user-agent
   (concat "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
           "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -261,7 +364,8 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 (defun chirp-media--cache-subdir (kind)
   "Return the cache subdirectory for KIND."
   (let ((dir (expand-file-name kind chirp-cache-directory)))
-    (make-directory dir t)
+    (unless (file-directory-p dir)
+      (make-directory dir t))
     dir))
 
 (defun chirp-media--url-extension (url fallback)
@@ -284,32 +388,68 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 
 (defun chirp-media--nonempty-file-p (path)
   "Return non-nil when PATH exists and is non-empty."
-  (and (stringp path)
-       (file-exists-p path)
-       (> (or (file-attribute-size (file-attributes path)) 0) 0)))
+  (when-let* (((stringp path))
+              (attrs (file-attributes path))
+              (size (file-attribute-size attrs)))
+    (> size 0)))
+
+(defun chirp-media--image-type-from-header (file)
+  "Return the image type symbol detected from FILE's header bytes, or nil."
+  (when (and (stringp file) (file-readable-p file))
+    (or (and (fboundp 'image-type-from-file-header)
+             (ignore-errors (image-type-from-file-header file)))
+        (condition-case nil
+            (with-temp-buffer
+              (set-buffer-multibyte nil)
+              (insert-file-contents-literally file nil 0 512)
+              (let ((head (buffer-string)))
+                (cond
+                 ((string-prefix-p "\211PNG\r\n\032\n" head) 'png)
+                 ((string-prefix-p "\377\330\377" head) 'jpeg)
+                 ((or (string-prefix-p "GIF87a" head)
+                      (string-prefix-p "GIF89a" head))
+                  'gif)
+                 ((and (>= (length head) 12)
+                       (string-prefix-p "RIFF" head)
+                       (equal (substring head 8 12) "WEBP"))
+                  'webp)
+                 ((string-match-p
+                   "\\`[ \t\r\n]*\\(?:<\\?xml[^>]*\\?>[ \t\r\n]*\\)?\\(?:<!DOCTYPE[ \t\r\n]+svg[^>]*>[ \t\r\n]*\\)?<svg\\b"
+                   head)
+                  'svg))))
+          (error nil)))))
 
 (defun chirp-media--valid-downloaded-file-p (partial target)
   "Return non-nil when downloaded PARTIAL is valid for cache file TARGET."
   (and (chirp-media--nonempty-file-p partial)
        (let ((ext (downcase (or (file-name-extension target) ""))))
-         (if (and (member ext '("jpg" "jpeg" "png" "gif" "webp"))
-                  (fboundp 'image-type-from-file-header))
-             (not (null (ignore-errors (image-type-from-file-header partial))))
-           t))))
+         (cond
+          ((member ext '("jpg" "jpeg" "png" "gif" "webp"))
+           (memq (chirp-media--image-type-from-header partial)
+                 '(jpeg png gif webp)))
+          ((equal ext "svg")
+           (eq (chirp-media--image-type-from-header partial) 'svg))
+          (t t)))))
 
-(defun chirp-media--photo-original-url (url)
-  "Return the original-resolution photo URL for URL when possible."
-  (if (and (stringp url)
-           (string-match-p "\\`https://pbs\\.twimg\\.com/" url))
-      (if (string-match-p "[?&]name=" url)
-          (replace-regexp-in-string
-           "\\([?&]name=\\)[^&#]*"
-           "\\1orig"
-           url
-           t
-           nil)
-        (concat url (if (string-match-p "\\?" url) "&" "?") "name=orig"))
-    url))
+(defun chirp-media--pbs-sized-url (url size-name &optional media-only)
+  "Return URL with `pbs.twimg.com' `name=' set to SIZE-NAME when applicable.
+When MEDIA-ONLY is non-nil, only rewrite `/media/' photo URLs."
+  (let ((pattern (if media-only
+                     "\\`https://pbs\\.twimg\\.com/media/"
+                   "\\`https://pbs\\.twimg\\.com/")))
+    (if (and (stringp url) (string-match-p pattern url))
+        (if (string-match-p "[?&]name=" url)
+            (replace-regexp-in-string
+             "\\([?&]name=\\)[^&#]*"
+             (concat "\\1" size-name)
+             url t nil)
+          (concat url (if (string-match-p "\\?" url) "&" "?")
+                  "name=" size-name))
+      url)))
+
+(defun chirp-media--photo-thumbnail-url (url)
+  "Return a lightweight thumbnail URL for timeline photos when possible."
+  (chirp-media--pbs-sized-url url "small" t))
 
 (defun chirp-media--cache-file (url kind fallback-ext)
   "Return a cache file path for URL of KIND using FALLBACK-EXT when needed."
@@ -570,6 +710,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
   (when (and (chirp-media--prefetch-enabled-p)
              (stringp url)
              (string-match-p "\\`https?://" url))
+    (chirp-media--maybe-schedule-prune)
     (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
       (cond
        ((chirp-media--nonempty-file-p path)
@@ -691,11 +832,13 @@ When FALLBACK is non-nil, call it if remote extraction fails."
 
 (defun chirp-media-prefetch-media (media buffer)
   "Prefetch list-view MEDIA for BUFFER."
-  (when (and (stringp (plist-get media :url))
-             (not (string-empty-p (plist-get media :url))))
+  (when-let* ((url (plist-get media :url))
+              ((stringp url))
+              ((not (string-empty-p url))))
     (cond
      ((string= (plist-get media :type) "photo")
-      (chirp-media-prefetch-file (plist-get media :url) "media" "jpg"
+      (chirp-media-prefetch-file (chirp-media--photo-thumbnail-url url)
+                                 "media" "jpg"
                                  (chirp-media--prefetch-callback buffer)))
      ((chirp-media-video-like-p media)
       (chirp-media-prefetch-video-thumbnail media buffer)))))
@@ -742,7 +885,8 @@ When FALLBACK is non-nil, call it if remote extraction fails."
 (defun chirp-media--scaled-image (file max-width max-height)
   "Create a FILE image descriptor constrained by MAX-WIDTH and MAX-HEIGHT."
   (when (and file
-             (display-images-p))
+             (display-images-p)
+             (fboundp 'image-size))
     (condition-case nil
         (let ((image (create-image file nil nil :scale 1.0)))
           (when image
@@ -778,37 +922,35 @@ every thumbnail in a row shares the same height."
 
 (defun chirp-media--mime-type (file)
   "Return a MIME type for FILE, preferring file header inspection."
-  (pcase (and (stringp file)
-              (file-readable-p file)
-              (fboundp 'image-type-from-file-header)
-              (ignore-errors (image-type-from-file-header file)))
+  (pcase (chirp-media--image-type-from-header file)
     ('jpeg "image/jpeg")
     ('png "image/png")
     ('gif "image/gif")
     ('webp "image/webp")
     ('svg "image/svg+xml")
-    (_
-     (pcase (downcase (or (file-name-extension file) ""))
-       ((or "jpg" "jpeg") "image/jpeg")
-       ("gif" "image/gif")
-       ("webp" "image/webp")
-       ("svg" "image/svg+xml")
-       (_ "image/png")))))
+    (_ (or (chirp-extension-mime (file-name-extension file))
+           "image/png"))))
 
 (defun chirp-media--circular-avatar-image (file size)
   "Return FILE rendered as a circular avatar of SIZE pixels."
-  (when (and file
-             (display-images-p))
-    (condition-case nil
-        (let* ((svg (svg-create size size))
-               (radius (/ size 2.0))
-               (clip (svg-clip-path svg :id "avatar-clip")))
-          (svg-circle clip radius radius radius)
-          (svg-embed svg file (chirp-media--mime-type file) nil
-                     :x 0 :y 0 :width size :height size
-                     :preserveAspectRatio "xMidYMid slice" :clip-path "url(#avatar-clip)")
-          (svg-image svg :scale 1.0 :ascent 'center))
-      (error nil))))
+  (when (and file (display-images-p) (image-type-available-p 'svg))
+    (let* ((sig (chirp-media--file-signature file))
+           (key (and sig (cons size sig))))
+      (or (and key (gethash key chirp-media--avatar-cache))
+          (condition-case nil
+              (let* ((svg (svg-create size size))
+                     (radius (/ size 2.0))
+                     (clip (svg-clip-path svg :id "avatar-clip")))
+                (svg-circle clip radius radius radius)
+                (svg-embed svg file (chirp-media--mime-type file) nil
+                           :x 0 :y 0 :width size :height size
+                           :preserveAspectRatio "xMidYMid slice"
+                           :clip-path "url(#avatar-clip)")
+                (let ((desc (svg-image svg :scale 1.0 :ascent 'center)))
+                  (if key
+                      (chirp-cache-put key desc chirp-media--avatar-cache 256)
+                    desc)))
+            (error nil))))))
 
 (defun chirp-media--rounded-thumbnail-svg (file target-width target-height &optional article)
   "Embed FILE at TARGET-WIDTH by TARGET-HEIGHT with rounded corners.
@@ -863,95 +1005,127 @@ COVER-SIZE gives the exact dimensions of an article cover."
   (when (and (display-images-p) (image-type-available-p 'svg))
     (condition-case nil
         (let* ((video (chirp-media-video-like-p media))
-               (image (unless cover-size (ignore-errors (create-image file))))
-               (size (cond (cover-size)
-                           (image (pcase-let ((`(,w . ,h) (image-size image t)))
-                                    (chirp-media--thumbnail-dimensions w h chirp-media-thumbnail-size)))
-                           ;; SVG can still embed a video poster Emacs cannot size.
-                           (video (cons chirp-media-thumbnail-size chirp-media-thumbnail-size)))))
+               (meta-w (plist-get media :width))
+               (meta-h (plist-get media :height))
+               (size (cond
+                      (cover-size)
+                      ((and (integerp meta-w) (> meta-w 0)
+                            (integerp meta-h) (> meta-h 0))
+                       (chirp-media--thumbnail-dimensions
+                        meta-w meta-h chirp-media-thumbnail-size))
+                      ((when-let* ((dims (chirp-media--file-dimensions file)))
+                         (chirp-media--thumbnail-dimensions
+                          (car dims) (cdr dims) chirp-media-thumbnail-size)))
+                      ;; SVG can still embed a video poster Emacs cannot size.
+                      (video (cons chirp-media-thumbnail-size chirp-media-thumbnail-size)))))
           (when size
             (pcase-let* ((`(,w . ,h) size)
-                         (svg (chirp-media--rounded-thumbnail-svg file w h cover-size)))
-              (when video
-                (chirp-media--draw-play-button svg w h "rgba(0,0,0,0.5)" "rgba(255,255,255,0.85)")
-                (chirp-media--draw-video-duration svg w h (plist-get media :duration-ms)))
-              (svg-image svg :scale 1.0 :ascent 'center))))
+                         (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
+                         (duration (and video (plist-get media :duration-ms)))
+                         (sig (chirp-media--file-signature file))
+                         (key (and sig (list sig w h dark-p video duration (and cover-size t)))))
+              (or (and key (gethash key chirp-media--thumbnail-cache))
+                  (let* ((svg (chirp-media--rounded-thumbnail-svg file w h cover-size)))
+                    (when video
+                      (chirp-media--draw-play-button svg w h "rgba(0,0,0,0.5)" "rgba(255,255,255,0.85)")
+                      (chirp-media--draw-video-duration svg w h duration))
+                    (let ((desc (svg-image svg :scale 1.0 :ascent 'center :width w :height h)))
+                      (if key
+                          (chirp-cache-put key desc chirp-media--thumbnail-cache 128)
+                        desc)))))))
       (error nil))))
 
 (defun chirp-media-thumbnail-placeholder-image (media)
   "Return a stable thumbnail placeholder image for MEDIA, or nil."
-  (when (and (chirp-media-video-like-p media) (display-images-p))
-    (condition-case nil
-        (let* ((size chirp-media-thumbnail-size)
-               (svg (svg-create size size))
-               (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
-               (bg (if dark-p "#27303a" "#dfe6ec"))
-               (bg-accent (if dark-p "#313b46" "#e8eef3"))
-               (stroke (if dark-p "#4d5966" "#bcc7d1")))
-          (svg-rectangle svg 0 0 size size :rx 10 :ry 10
-                         :fill bg :stroke stroke :stroke-width 1)
-          (svg-rectangle svg 0 (* size 0.58) size (* size 0.42)
-                         :rx 10 :ry 10 :fill bg-accent)
-          (chirp-media--draw-play-button svg size size
-                                         "rgba(0,0,0,0.45)" "rgba(255,255,255,0.82)")
-          (chirp-media--draw-video-duration svg size size (plist-get media :duration-ms))
-          (when (equal (plist-get media :type) "animated_gif")
-            (svg-text svg
-                      "GIF"
-                      :x (* size 0.5)
-                      :y (- size 12)
-                      :text-anchor "middle"
-                      :font-size "12"
-                      :font-family "monospace"
-                      :font-weight "700"
-                      :fill (if dark-p "#d9e2ea" "#52606d")))
-          (svg-image svg :scale 1.0 :ascent 'center))
-      (error nil))))
+  (when (and (chirp-media-video-like-p media)
+             (display-images-p)
+             (image-type-available-p 'svg))
+    (let* ((size chirp-media-thumbnail-size)
+           (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
+           (type (plist-get media :type))
+           (duration (plist-get media :duration-ms)))
+      (chirp-media-cached-svg
+       (list 'video-placeholder size dark-p type duration)
+       (lambda ()
+         (condition-case nil
+             (let* ((svg (svg-create size size))
+                    (bg (if dark-p "#27303a" "#dfe6ec"))
+                    (bg-accent (if dark-p "#313b46" "#e8eef3"))
+                    (stroke (if dark-p "#4d5966" "#bcc7d1")))
+               (svg-rectangle svg 0 0 size size :rx 10 :ry 10
+                              :fill bg :stroke stroke :stroke-width 1)
+               (svg-rectangle svg 0 (* size 0.58) size (* size 0.42)
+                              :rx 10 :ry 10 :fill bg-accent)
+               (chirp-media--draw-play-button svg size size
+                                              "rgba(0,0,0,0.45)" "rgba(255,255,255,0.82)")
+               (chirp-media--draw-video-duration svg size size duration)
+               (when (equal type "animated_gif")
+                 (svg-text svg
+                           "GIF"
+                           :x (* size 0.5)
+                           :y (- size 12)
+                           :text-anchor "middle"
+                           :font-size "12"
+                           :font-family "monospace"
+                           :font-weight "700"
+                           :fill (if dark-p "#d9e2ea" "#52606d")))
+               (svg-image svg :scale 1.0 :ascent 'center :width size :height size))
+           (error nil)))))))
 
 (defun chirp-media-overflow-badge-image (count width height)
   "Return a `+COUNT' overflow card SVG of WIDTH by HEIGHT pixels, or nil."
   (when (and (> count 0)
-             (display-images-p))
-    (condition-case nil
-        (let* ((w (max 1 width))
-               (h (max 1 height))
-               (radius (min 6.0 (/ (min w h) 4.0)))
-               (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
-               (bg (if dark-p "#27303a" "#e9eef3"))
-               (stroke (if dark-p "rgba(255,255,255,0.16)" "rgba(0,0,0,0.14)"))
-               (fg (if dark-p "#e6edf3" "#24292f"))
-               (font-size (max 11 (min 16 (round (/ (min w h) 3.0)))))
-               (svg (svg-create w h)))
-          (svg-rectangle svg 0.5 0.5 (max 1 (1- w)) (max 1 (1- h))
-                         :rx radius :ry radius :fill bg :stroke stroke :stroke-width 1)
-          (svg-text svg
-                    (format "+%d" count)
-                    :x (/ w 2.0)
-                    :y (+ (/ h 2.0) (* font-size 0.35))
-                    :text-anchor "middle"
-                    :font-size (number-to-string font-size)
-                    :font-family "sans-serif"
-                    :font-weight "600"
-                    :fill fg)
-          (svg-image svg :scale 1.0 :ascent 'center))
-      (error nil))))
+             (display-images-p)
+             (image-type-available-p 'svg))
+    (let* ((w (max 1 width))
+           (h (max 1 height))
+           (dark-p (eq (frame-parameter nil 'background-mode) 'dark)))
+      (chirp-media-cached-svg
+       (list 'overflow-badge count w h dark-p)
+       (lambda ()
+         (condition-case nil
+             (let* ((radius (min 6.0 (/ (min w h) 4.0)))
+                    (bg (if dark-p "#27303a" "#e9eef3"))
+                    (stroke (if dark-p "rgba(255,255,255,0.16)" "rgba(0,0,0,0.14)"))
+                    (fg (if dark-p "#e6edf3" "#24292f"))
+                    (font-size (max 11 (min 16 (round (/ (min w h) 3.0)))))
+                    (svg (svg-create w h)))
+               (svg-rectangle svg 0.5 0.5 (max 1 (1- w)) (max 1 (1- h))
+                              :rx radius :ry radius :fill bg :stroke stroke :stroke-width 1)
+               (svg-text svg
+                         (format "+%d" count)
+                         :x (/ w 2.0)
+                         :y (+ (/ h 2.0) (* font-size 0.35))
+                         :text-anchor "middle"
+                         :font-size (number-to-string font-size)
+                         :font-family "sans-serif"
+                         :font-weight "600"
+                         :fill fg)
+               (svg-image svg :scale 1.0 :ascent 'center :width w :height h))
+           (error nil)))))))
 
-(defun chirp-media-avatar-image (url)
-  "Return a small avatar image descriptor for URL."
-  (when-let* ((file (if chirp-media-render-from-cache-only
-                        (chirp-media-cached-file url "avatars" "jpg")
-                      (chirp-media-local-file url "avatars" "jpg"))))
-    (or (chirp-media--circular-avatar-image file chirp-avatar-size)
-        (chirp-media--scaled-image file chirp-avatar-size chirp-avatar-size))))
+(defun chirp-media-avatar-image (url &optional size)
+  "Return a small avatar image descriptor for URL at optional pixel SIZE."
+  (let ((px (or size chirp-avatar-size)))
+    (when-let* ((file (if chirp-media-render-from-cache-only
+                          (chirp-media-cached-file url "avatars" "jpg")
+                        (chirp-media-local-file url "avatars" "jpg"))))
+      (or (chirp-media--circular-avatar-image file px)
+          (chirp-media--scaled-image file px px)))))
 
 (defun chirp-media-thumbnail-image (media &optional cover-size)
   "Return a thumbnail descriptor for MEDIA.
 For an article cover, COVER-SIZE gives its displayed width and height."
   (let* ((photo (equal (plist-get media :type) "photo"))
+         (url (plist-get media :url))
+         (thumb-url (and photo (if cover-size url (chirp-media--photo-thumbnail-url url))))
          (file (cond
-                (photo (funcall (if chirp-media-render-from-cache-only
-                                    #'chirp-media-cached-file #'chirp-media-local-file)
-                                (plist-get media :url) "media" "jpg"))
+                (photo
+                 (if chirp-media-render-from-cache-only
+                     (or (chirp-media-cached-file thumb-url "media" "jpg")
+                         (and (not (equal thumb-url url))
+                              (chirp-media-cached-file url "media" "jpg")))
+                   (chirp-media-local-file thumb-url "media" "jpg")))
                 ((chirp-media-video-like-p media)
                  (if chirp-media-render-from-cache-only (chirp-media--cached-video-preview-file media)
                    (chirp-media-video-thumbnail-file media))))))
@@ -985,7 +1159,7 @@ For an article cover, COVER-SIZE gives its displayed width and height."
   "Return the best download URL for MEDIA."
   (pcase (plist-get media :type)
     ("photo"
-     (chirp-media--photo-original-url (plist-get media :url)))
+     (chirp-media--pbs-sized-url (plist-get media :url) "orig"))
     ((or "video" "animated_gif")
      (let ((chirp-video-playback-max-bitrate nil))
        (chirp-media-playback-url media)))

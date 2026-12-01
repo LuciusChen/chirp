@@ -14,6 +14,8 @@
 (require 'chirp-core)
 (require 'chirp-media)
 
+(defvar image-types)
+
 (ert-deftest chirp-media-prefetch-video-thumbnail-tries-remote-extraction-without-preview ()
   "Video/GIF thumbnail prefetch should try remote extraction before full download."
   (let ((chirp-media-prefetch-video-fallback-download nil)
@@ -116,23 +118,41 @@ rerender and creates a CPU loop."
   "Run FN with a loopback HTTP base URL serving FILES alist."
   (let* ((clients nil)
          (server
-          (make-network-process
-           :name "chirp-test-http"
-           :server t
-           :host "127.0.0.1"
-           :service 0
-           :family 'ipv4
-           :coding 'binary
-           :noquery t
-           :log (lambda (_server client _message)
-                  (push client clients))
-           :filter (lambda (proc chunk)
-                     (chirp-test--http-server-filter files proc chunk))))
+          (condition-case err
+              (make-network-process
+               :name "chirp-test-http"
+               :server t
+               :host "127.0.0.1"
+               :service 0
+               :family 'ipv4
+               :coding 'binary
+               :noquery t
+               :log (lambda (_server client _message)
+                      (push client clients))
+               :filter (lambda (proc chunk)
+                         (chirp-test--http-server-filter files proc chunk)))
+            (file-error
+             (ert-skip (format "Loopback server unavailable: %s"
+                               (error-message-string err))))))
          (port (process-contact server :service))
+         (probe (condition-case err
+                    (make-network-process
+                     :name "chirp-test-http-probe"
+                     :host "127.0.0.1"
+                     :service port
+                     :family 'ipv4
+                     :noquery t)
+                  (file-error
+                   (when (process-live-p server)
+                     (ignore-errors (delete-process server)))
+                   (ert-skip (format "Loopback connection unavailable: %s"
+                                     (error-message-string err))))))
          (process-environment
           (append '("NO_PROXY=127.0.0.1,localhost"
                     "no_proxy=127.0.0.1,localhost")
                   process-environment)))
+    (when (process-live-p probe)
+      (ignore-errors (delete-process probe)))
     (unwind-protect
         (funcall fn (format "http://127.0.0.1:%d" port))
       (dolist (client clients)
@@ -144,107 +164,89 @@ rerender and creates a CPU loop."
 (ert-deftest chirp-media-prefetch-publishes-successful-files-around-a-failure ()
   "Subscribe twice to one download and finish the batch around a missing file."
   (skip-unless (executable-find "curl"))
-  (let* ((chirp-cache-directory (make-temp-file "chirp-prefetch-" t))
-         (process-environment (copy-sequence process-environment))
-         (chirp-media-prefetch-concurrency 1)
-         (chirp-media--single-transfer-command nil)
-         (chirp-media-prefetch-command (executable-find "curl"))
-         (chirp-media--prefetch-queue nil)
-         (chirp-media--prefetch-active 0)
-         (chirp-media--prefetch-pending (make-hash-table :test #'equal))
-         results)
-    (setenv "CURL_HOME" chirp-cache-directory)
-    (write-region "fail-early\n" nil (expand-file-name ".curlrc" chirp-cache-directory)
-                  nil 'silent)
-    (unwind-protect
-        (chirp-test--with-http-server
-         '(("first" . "first") ("last" . "last"))
-         (lambda (base-url)
-           (cl-letf (((symbol-function 'display-images-p) (lambda () t)))
-             (dolist (name '("first" "missing" "first" "last"))
-               (chirp-media-prefetch-file
-                (format "%s/%s" base-url name) "media" "bin"
-                (lambda (ok path)
-                  (push (if ok (with-temp-buffer
-                                 (insert-file-contents path) (buffer-string))
-                          'missing)
-                        results))))
-             (let ((deadline (+ (float-time) 5)))
-               (while (and (< (length results) 4) (< (float-time) deadline))
-                 (accept-process-output nil 0.02)))
-             (should (= (length results) 4))
-             (should (= (cl-count "first" results :test #'equal) 2))
-             (should (member "last" results))
-             (should (memq 'missing results))
-             (should-not (directory-files-recursively chirp-cache-directory "\\.part-")))))
-      (delete-directory chirp-cache-directory t))))
+  (chirp-test-with-temp-dir chirp-cache-directory "chirp-prefetch-"
+    (let ((process-environment (copy-sequence process-environment))
+          (chirp-media-prefetch-concurrency 1)
+          (chirp-media-prefetch-command (executable-find "curl"))
+          results)
+      (setenv "CURL_HOME" chirp-cache-directory)
+      (write-region "fail-early\n" nil (expand-file-name ".curlrc" chirp-cache-directory)
+                    nil 'silent)
+      (chirp-test--with-http-server
+       '(("first" . "first") ("last" . "last"))
+       (lambda (base-url)
+         (cl-letf (((symbol-function 'display-images-p) (lambda () t)))
+           (dolist (name '("first" "missing" "first" "last"))
+             (chirp-media-prefetch-file
+              (format "%s/%s" base-url name) "media" "bin"
+              (lambda (ok path)
+                (push (if ok (with-temp-buffer
+                               (insert-file-contents path) (buffer-string))
+                        'missing)
+                      results))))
+           (let ((deadline (+ (float-time) 5)))
+             (while (and (< (length results) 4) (< (float-time) deadline))
+               (accept-process-output nil 0.02)))
+           (should (= (length results) 4))
+           (should (= (cl-count "first" results :test #'equal) 2))
+           (should (member "last" results))
+           (should (memq 'missing results))
+           (should-not (directory-files-recursively chirp-cache-directory "\\.part-"))))))))
 
 (ert-deftest chirp-media-prefetch-retries-a-batch-that-cannot-start ()
   "Recover individual downloads and keep batching available for the next page."
   (skip-unless (executable-find "curl"))
-  (let* ((chirp-cache-directory (make-temp-file "chirp-retry-" t))
-         (chirp-media-prefetch-command (executable-find "curl"))
-         (chirp-media--single-transfer-command nil)
-         (chirp-media--prefetch-queue nil)
-         (chirp-media--prefetch-active 0)
-         (chirp-media--prefetch-pending (make-hash-table :test #'equal))
-         (start (symbol-function 'make-process))
-         (batches 0)
-         results)
-    (unwind-protect
-        (chirp-test--with-http-server
-         '(("0-0" . "preview") ("0-1" . "preview")
-           ("1-0" . "preview") ("1-1" . "preview"))
-         (lambda (base-url)
-           (cl-letf (((symbol-function 'display-images-p) (lambda () t))
-                     ((symbol-function 'make-process)
-                      (lambda (&rest args)
-                        (when (and (member "--parallel" (plist-get args :command))
-                                   (= (cl-incf batches) 1))
-                          (signal 'file-error '("Argument list too long")))
-                        (apply start args))))
-             (dotimes (page 2)
-               (dotimes (i 2)
-                 (chirp-media-prefetch-file
-                  (format "%s/%d-%d" base-url page i) "media" "bin"
-                  (lambda (ok _path) (push ok results))))
-               (let ((deadline (+ (float-time) 5)))
-                 (while (and (or chirp-media--prefetch-queue
-                                 (> chirp-media--prefetch-active 0))
-                             (< (float-time) deadline))
-                   (accept-process-output nil 0.02))))
-             (should (equal results '(t t t t)))
-             (should (= batches 2))
-             (should-not (directory-files-recursively chirp-cache-directory "\\.part-")))))
-      (delete-directory chirp-cache-directory t))))
+  (chirp-test-with-temp-dir chirp-cache-directory "chirp-retry-"
+    (let ((chirp-media-prefetch-command (executable-find "curl"))
+          (start (symbol-function 'make-process))
+          (batches 0)
+          results)
+      (chirp-test--with-http-server
+       '(("0-0" . "preview") ("0-1" . "preview")
+         ("1-0" . "preview") ("1-1" . "preview"))
+       (lambda (base-url)
+         (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+                   ((symbol-function 'make-process)
+                    (lambda (&rest args)
+                      (when (and (member "--parallel" (plist-get args :command))
+                                 (= (cl-incf batches) 1))
+                        (signal 'file-error '("Argument list too long")))
+                      (apply start args))))
+           (dotimes (page 2)
+             (dotimes (i 2)
+               (chirp-media-prefetch-file
+                (format "%s/%d-%d" base-url page i) "media" "bin"
+                (lambda (ok _path) (push ok results))))
+             (let ((deadline (+ (float-time) 5)))
+               (while (and (or chirp-media--prefetch-queue
+                               (> chirp-media--prefetch-active 0))
+                           (< (float-time) deadline))
+                 (accept-process-output nil 0.02))))
+           (should (equal results '(t t t t)))
+           (should (= batches 2))
+           (should-not (directory-files-recursively chirp-cache-directory "\\.part-"))))))))
 
 (ert-deftest chirp-media-prefetch-starts-next-batch-before-slow-transfer-finishes ()
   "A pending transfer must not hold all slots once its peers finish."
-  (let ((chirp-cache-directory (make-temp-file "chirp-batch-" t))
-        (chirp-media-prefetch-command "curl")
-        (chirp-media-prefetch-concurrency 2)
-        (chirp-media--single-transfer-command nil)
-        (chirp-media--prefetch-queue nil)
-        (chirp-media--prefetch-active 0)
-        (chirp-media--prefetch-pending (make-hash-table :test #'equal))
-        filters)
-    (unwind-protect
-        (cl-letf (((symbol-function 'display-images-p) (lambda () t))
-                  ((symbol-function 'make-process)
-                   (lambda (&rest args) (push (plist-get args :filter) filters))))
-          (dotimes (i 2)
-            (chirp-media-prefetch-file (format "https://example.org/%d" i) "media"))
-          (should-not (directory-files-recursively chirp-cache-directory "\\.part-"))
+  (chirp-test-with-temp-dir chirp-cache-directory "chirp-batch-"
+    (let ((chirp-media-prefetch-command "curl")
+          (chirp-media-prefetch-concurrency 2)
+          filters)
+      (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+                ((symbol-function 'make-process)
+                 (lambda (&rest args) (push (plist-get args :filter) filters))))
+        (dotimes (i 2)
+          (chirp-media-prefetch-file (format "https://example.org/%d" i) "media"))
+        (should-not (directory-files-recursively chirp-cache-directory "\\.part-"))
+        (sit-for 0.01)
+        (should (= (length filters) 1))
+        (let ((filter (car filters)))
+          (chirp-media-prefetch-file "https://example.org/next" "media")
           (sit-for 0.01)
           (should (= (length filters) 1))
-          (let ((filter (car filters)))
-            (chirp-media-prefetch-file "https://example.org/next" "media")
-            (sit-for 0.01)
-            (should (= (length filters) 1))
-            (funcall filter nil "0 2")
-            (funcall filter nil "2\r\n")
-            (should (= (length filters) 2))))
-      (delete-directory chirp-cache-directory t))))
+          (funcall filter nil "0 2")
+          (funcall filter nil "2\r\n")
+          (should (= (length filters) 2)))))))
 
 (ert-deftest chirp-media-prefetch-callback-errors-do-not-block-other-subscribers ()
   "A failed media callback should warn and allow later callbacks to run."
@@ -327,7 +329,8 @@ rerender and creates a CPU loop."
                (lambda (url &rest _) (push url files))))
       (chirp-media-prefetch-tweet tweet (current-buffer))
       (should (equal (nreverse files)
-                     (list "https://pbs.twimg.com/media/1" "https://example.org/cover.jpg" image)))
+                     (list "https://pbs.twimg.com/media/1?name=small"
+                           "https://example.org/cover.jpg" image)))
       (setq files nil)
       (cl-letf (((symbol-function 'chirp-media--prefetch-enabled-p) (lambda () t)))
         (chirp-media-prefetch-article-body tweet (current-buffer)))
@@ -424,9 +427,11 @@ rerender and creates a CPU loop."
   (let ((cover (make-temp-file "chirp-cover-" nil ".svg"
                                "<svg xmlns='http://www.w3.org/2000/svg' width='72' height='128'/>"))
         (chirp-media-render-from-cache-only t)
+        (image-types (cl-adjoin 'svg (bound-and-true-p image-types)))
         (photo '(:type "photo" :url "photo.jpg")))
     (unwind-protect
         (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+                  ((symbol-function 'image-type-available-p) (lambda (_) t))
                   ((symbol-function 'image-size) (lambda (&rest _) '(72 . 128)))
                   ((symbol-function 'chirp-media-cached-file) (lambda (&rest _) cover)))
           (dolist (case '((21501 "0:21") (23846 "0:23") (3723000 "1:02:03") (nil nil)))
@@ -459,9 +464,11 @@ rerender and creates a CPU loop."
       (delete-file cover))))
 
 (ert-deftest chirp-media-overflow-badge-requires-hidden-items ()
-  (cl-letf (((symbol-function 'display-images-p) (lambda () t)))
-    (should (chirp-media-overflow-badge-image 2 48 128))
-    (should-not (chirp-media-overflow-badge-image 0 48 128))))
+  (let ((image-types (cl-adjoin 'svg (bound-and-true-p image-types))))
+    (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+              ((symbol-function 'image-type-available-p) (lambda (_) t)))
+      (should (chirp-media-overflow-badge-image 2 48 128))
+      (should-not (chirp-media-overflow-badge-image 0 48 128)))))
 
 (ert-deftest chirp-normalize-media-item-preserves-preview-and-variants ()
   "Structured media payloads should keep preview URLs and variant lists."
@@ -632,13 +639,22 @@ rerender and creates a CPU loop."
     (should (equal browsed-url "https://example.com/anim.mp4"))))
 
 (ert-deftest chirp-media-download-url-prefers-original-photo-and-highest-video-variant ()
-  "Downloads should prefer original photos and the highest bitrate video URL."
+  "Downloads should prefer original photos and thumbnails should request small PBS images."
   (should
    (equal
     (chirp-media-download-url
      '(:type "photo"
        :url "https://pbs.twimg.com/media/abc123.jpg?name=small"))
     "https://pbs.twimg.com/media/abc123.jpg?name=orig"))
+  (should
+   (equal
+    (chirp-media--photo-thumbnail-url
+     "https://pbs.twimg.com/media/abc?format=png&name=large")
+    "https://pbs.twimg.com/media/abc?format=png&name=small"))
+  (should
+   (equal
+    (chirp-media--photo-thumbnail-url "https://example.org/photo.jpg")
+    "https://example.org/photo.jpg"))
   (should
    (equal
     (chirp-media-download-url
@@ -815,85 +831,66 @@ rerender and creates a CPU loop."
 
 (ert-deftest chirp-media-prefetch-rejects-non-http-urls-and-keeps-proto-flags ()
   "Non-HTTP(S) URLs must not enqueue or weaken curl protocol restrictions."
-  (let* ((dir (make-temp-file "chirp-proto-" t))
-         (chirp-cache-directory dir)
-         (chirp-media-prefetch-command "curl")
-         (chirp-media-prefetch-concurrency 2)
-         (chirp-media--single-transfer-command nil)
-         (chirp-media--prefetch-queue nil)
-         (chirp-media--prefetch-active 0)
-         (chirp-media--prefetch-pending (make-hash-table :test #'equal))
-         commands)
-    (unwind-protect
+  (chirp-test-with-temp-dir chirp-cache-directory "chirp-proto-"
+    (let ((chirp-media-prefetch-command "curl")
+          (chirp-media-prefetch-concurrency 2)
+          commands)
+      (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+                ((symbol-function 'make-process)
+                 (lambda (&rest args)
+                   (push (plist-get args :command) commands)
+                   'fake-proc)))
+        (should-not (chirp-media-prefetch-file "file:///etc/passwd" "media" "jpg"))
+        (should-not (chirp-media-prefetch-file "ftp://example.org/a.jpg" "media" "jpg"))
+        (should (chirp-media-prefetch-file "https://example.org/a.jpg" "media" "jpg"))
+        (should (chirp-media-prefetch-file "http://example.org/b.jpg" "media" "jpg"))
+        (chirp-media--start-next-prefetch)
+        (should (= (length commands) 1))
+        (let ((cmd (car commands)))
+          (should (equal (cadr (member "--proto" cmd)) "=http,https"))
+          (should (equal (cadr (member "--proto-redir" cmd)) "=http,https"))
+          (should (member "https://example.org/a.jpg" cmd))
+          (should (member "http://example.org/b.jpg" cmd))
+          (should-not (member "file:///etc/passwd" cmd))
+          (should-not (member "ftp://example.org/a.jpg" cmd)))))))
+
+(ert-deftest chirp-media-prefetch-handles-nil-command-and-old-curl-fallback ()
+  "Prefetching should handle nil command and curl lacking `--no-fail-early'."
+  (chirp-test-with-temp-dir chirp-cache-directory "chirp-pf-edge-"
+    (let (outcomes captured-sentinel)
+      ;; Nil command fails queued jobs cleanly without leaking slots.
+      (let ((chirp-media-prefetch-command nil)
+            (path (expand-file-name "a.jpg" chirp-cache-directory)))
+        (puthash path (list (lambda (ok _p) (push ok outcomes)))
+                 chirp-media--prefetch-pending)
+        (setq chirp-media--prefetch-queue (list (list "https://example.org/a.jpg" path nil)))
+        (chirp-media--start-next-prefetch)
+        (should (equal outcomes '(nil)))
+        (should (= chirp-media--prefetch-active 0)))
+      ;; Exit code 2 with zero completed transfers marks command single-transfer.
+      (let ((chirp-media-prefetch-command "/usr/bin/old-curl")
+            (chirp-media-prefetch-concurrency 2)
+            commands)
         (cl-letf (((symbol-function 'display-images-p) (lambda () t))
                   ((symbol-function 'make-process)
                    (lambda (&rest args)
                      (push (plist-get args :command) commands)
+                     (setq captured-sentinel (plist-get args :sentinel))
                      'fake-proc)))
-          (should-not (chirp-media-prefetch-file "file:///etc/passwd" "media" "jpg"))
-          (should-not (chirp-media-prefetch-file "ftp://example.org/a.jpg" "media" "jpg"))
-          (should (chirp-media-prefetch-file "https://example.org/a.jpg" "media" "jpg"))
-          (should (chirp-media-prefetch-file "http://example.org/b.jpg" "media" "jpg"))
+          (chirp-media-prefetch-file "https://example.org/1.jpg" "media" "jpg")
+          (chirp-media-prefetch-file "https://example.org/2.jpg" "media" "jpg")
           (chirp-media--start-next-prefetch)
-          (should (= (length commands) 1))
-          (let ((cmd (car commands)))
-            (should (equal (cadr (member "--proto" cmd)) "=http,https"))
-            (should (equal (cadr (member "--proto-redir" cmd)) "=http,https"))
-            (should (member "https://example.org/a.jpg" cmd))
-            (should (member "http://example.org/b.jpg" cmd))
-            (should-not (member "file:///etc/passwd" cmd))
-            (should-not (member "ftp://example.org/a.jpg" cmd))))
-      (delete-directory dir t))))
-
-(ert-deftest chirp-media-prefetch-handles-nil-command-and-old-curl-fallback ()
-  "Prefetching should handle nil command and curl lacking `--no-fail-early'."
-  (let* ((dir (make-temp-file "chirp-pf-edge-" t))
-         (chirp-cache-directory dir)
-         (chirp-media--prefetch-queue nil)
-         (chirp-media--prefetch-active 0)
-         (chirp-media--prefetch-pending (make-hash-table :test #'equal))
-         (chirp-media--single-transfer-command nil)
-         outcomes
-         captured-sentinel)
-    (unwind-protect
-        (progn
-          ;; Nil command fails queued jobs cleanly without leaking slots.
-          (let ((chirp-media-prefetch-command nil)
-                (path (expand-file-name "a.jpg" dir)))
-            (puthash path (list (lambda (ok _p) (push ok outcomes)))
-                     chirp-media--prefetch-pending)
-            (setq chirp-media--prefetch-queue (list (list "https://example.org/a.jpg" path nil)))
-            (chirp-media--start-next-prefetch)
-            (should (equal outcomes '(nil)))
-            (should (= chirp-media--prefetch-active 0)))
-          ;; Exit code 2 with zero completed transfers marks command single-transfer.
-          (let ((chirp-media-prefetch-command "/usr/bin/old-curl")
-                (chirp-media-prefetch-concurrency 2)
-                commands)
-            (cl-letf (((symbol-function 'display-images-p) (lambda () t))
-                      ((symbol-function 'make-process)
-                       (lambda (&rest args)
-                         (push (plist-get args :command) commands)
-                         (setq captured-sentinel (plist-get args :sentinel))
-                         'fake-proc)))
-              (chirp-media-prefetch-file "https://example.org/1.jpg" "media" "jpg")
-              (chirp-media-prefetch-file "https://example.org/2.jpg" "media" "jpg")
-              (chirp-media--start-next-prefetch)
-              (should (member "--proto" (car commands)))
-              (should (member "--no-fail-early" (car commands)))
-              (cl-letf (((symbol-function 'process-status) (lambda (_) 'exit))
-                        ((symbol-function 'process-exit-status) (lambda (_) 2)))
-                (funcall captured-sentinel 'fake-proc "exited"))
-              (should (equal chirp-media--single-transfer-command "/usr/bin/old-curl"))
-              (should-not (member "--parallel" (car commands))))))
-      (delete-directory dir t))))
+          (should (member "--proto" (car commands)))
+          (should (member "--no-fail-early" (car commands)))
+          (cl-letf (((symbol-function 'process-status) (lambda (_) 'exit))
+                    ((symbol-function 'process-exit-status) (lambda (_) 2)))
+            (funcall captured-sentinel 'fake-proc "exited"))
+          (should (equal chirp-media--single-transfer-command "/usr/bin/old-curl"))
+          (should-not (member "--parallel" (car commands))))))))
 
 (ert-deftest chirp-media-thumbnail-spawn-error-does-not-deadlock ()
   "Thumbnail extraction failures on spawn should clean up and advance the queue."
-  (let ((chirp-media--thumbnail-queue nil)
-        (chirp-media--thumbnail-active 0)
-        (chirp-media--thumbnail-pending (make-hash-table :test #'equal))
-        (chirp-media-thumbnail-concurrency 1)
+  (let ((chirp-media-thumbnail-concurrency 1)
         results)
     (cl-letf (((symbol-function 'make-process)
                (lambda (&rest _) (signal 'file-error '("No such file" "ffmpeg"))))
@@ -906,5 +903,59 @@ rerender and creates a CPU loop."
        (lambda (ok _p) (push ok results))))
     (should (equal results '(nil nil)))
     (should (= chirp-media--thumbnail-active 0))))
+
+(ert-deftest chirp-media-avatar-image-caches-per-size ()
+  "Avatar SVG descriptors should be cached independently for each requested size."
+  (chirp-test-with-temp-dir dir "chirp-avatar-cache-"
+    (let ((file (expand-file-name "avatar.png" dir))
+          (builds 0))
+      (with-temp-file file
+        (set-buffer-multibyte nil)
+        (insert (unibyte-string #x89 ?P ?N ?G 13 10 26 10 0 0 0 13)))
+      (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+                ((symbol-function 'image-type-available-p) (lambda (_) t))
+                ((symbol-function 'chirp-media-cached-file) (lambda (&rest _) file))
+                ((symbol-function 'svg-image)
+                 (lambda (svg &rest props)
+                   (cl-incf builds)
+                   (apply #'list 'image :type 'svg :width (dom-attr svg 'width)
+                          :height (dom-attr svg 'height) props))))
+        (let ((a1 (chirp-media-avatar-image "https://example.org/a.png"))
+              (a2 (chirp-media-avatar-image "https://example.org/a.png"))
+              (mini (chirp-media-avatar-image "https://example.org/a.png" 16)))
+          (should (eq a1 a2))
+          (should (= builds 2))
+          (should (= (plist-get (cdr mini) :width) 16))
+          (should (= (plist-get (cdr a1) :width) chirp-avatar-size)))))))
+
+(ert-deftest chirp-media-prune-cache-evicts-oldest-entries-to-budget ()
+  "Cache pruner should delete stale partials and oldest cached files, preserving active partials."
+  (chirp-test-with-temp-dir chirp-cache-directory "chirp-prune-"
+    (let* ((sub (expand-file-name "media" chirp-cache-directory))
+           (old (expand-file-name "old.jpg" sub))
+           (mid (expand-file-name "mid.jpg" sub))
+           (new (expand-file-name "new.jpg" sub))
+           (active-part (expand-file-name "live.jpg.part-123" sub))
+           (stale-part (expand-file-name "dead.jpg.part-999" sub))
+           (xml-err (expand-file-name "error.jpg" sub))
+           (now (float-time)))
+      (make-directory sub t)
+      (dolist (spec (list (list old 100 1000)
+                          (list mid 100 2000)
+                          (list new 100 3000)
+                          (list active-part 200 (- now 30))
+                          (list stale-part 100 (- now 7200))))
+        (write-region (make-string (nth 1 spec) ?x) nil (nth 0 spec) nil 'silent)
+        (set-file-times (nth 0 spec) (seconds-to-time (nth 2 spec))))
+      (should (= (chirp-media-prune-cache 150) 3))
+      (should-not (file-exists-p old))
+      (should-not (file-exists-p mid))
+      (should-not (file-exists-p stale-part))
+      (should (file-exists-p new))
+      (should (file-exists-p active-part))
+      ;; Non-SVG XML error responses must not validate as raster images.
+      (write-region "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>"
+                    nil xml-err nil 'silent)
+      (should-not (chirp-media--valid-downloaded-file-p xml-err xml-err)))))
 
 ;;; chirp-media-test.el ends here

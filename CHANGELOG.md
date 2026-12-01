@@ -8,26 +8,30 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 - Replace `twitter-cli` with a native Emacs X backend adapted from [`emacs-apps/chirp`](https://github.com/emacs-apps/chirp); sign in with `M-x chirp-login` via local browser import, clipboard cURL/Cookie, `auth-source`, or environment variables.
 - Rename `chirp-home` to `chirp`.
-- Replace tweet and notification divider lines with blank spacing; remove obsolete `chirp-tweet-separator` and `chirp-tweet-separator-indent` settings.
+- Remove `chirp-tweet-separator` and `chirp-tweet-separator-indent`; text divider lines are replaced by blank spacing in terminals and an optional graphical separator line (`chirp-show-entry-separators`).
 - Remove the external website scraper (`chirp-link-card-prefetch-enabled`, `chirp-link-card-prefetch-concurrency`, `chirp-link-card-fetch-timeout`); Chirp now displays the website card supplied by X when `chirp-link-card-max-per-tweet` is positive.
 
 ### Added
 
-- Native X signing (`X-Client-Transaction-Id`) across GraphQL, REST, and media upload endpoints, in-process GnuTLS Chromium cookie decryption, and `chirp-x-query-id-overrides` / `chirp-x-feature-overrides` for API rotations.
+- Native X signing (`X-Client-Transaction-Id`) across GraphQL, REST, and media upload endpoints, in-process GnuTLS Chromium cookie decryption, and `chirp-x-query-id-overrides` / `chirp-x-feature-overrides` / `chirp-x-field-toggle-overrides` for API rotations.
 - Dedicated per-account buffers for Home, Following, and pinned timelines (`x h` to switch, `x s` to pin topics/lists/communities, `x M` for owned/followed lists) with preserved reading position across switches.
 - Automatic pagination when scrolling near the end of timelines, bookmarks, searches, lists, profiles, threads, notifications, and follower lists (`chirp-auto-load-distance`, or `N` manually).
 - Search (`/` with history), Notifications (`i`, optional `chirp-notifications-mode` desktop alerts), and profile Replies/Highlights/Media/Likes/Followers/Following views, with `S-TAB` / `x TAB` (or `TAB` outside expandable posts) to cycle view tabs.
-- Open `x.com`, `twitter.com`, `fixupx.com`, and `fxtwitter.com` links via `M-x chirp-open-url` or `browse-url-handlers` in a separate window.
+- Open `x.com`, `twitter.com`, and common proxy links (`fixupx.com`, `fxtwitter.com`, `vxtwitter.com`, `fixvx.com`, `twittpr.com`) via `M-x chirp-open-url` or `browse-url-handlers` in a separate window.
 - Reorganized single-key actions (`l`, `R`, `B`, `c`, `r`, `Q`, `t`, `a`, `f`, `m`, `D`, `y`, `o`, `i`, `TAB` to expand/collapse **Show more**), context-aware `x` / `?` actions menu (`x +`, `x e`, `x S`, `x k` and `x d` with confirmation, `x @`, `x O`), mouse-click targets on actions/handles/hashtags/links/media, and inline or automatic translation (`t` and `chirp-auto-translate-except`).
 - Group related tweets under one heading at the end of a thread, including across pages.
 - Improved compose workflow: split-window draft preservation, weighted length with long-post routing, image-only posts, `@handle` completion, clipboard image paste (`C-c C-v` on macOS, Linux, and Windows), and `x v` to open the confirmed post.
 - Inline media & X Article improvements: gapless uniform-height thumbnail strips (`chirp-media-strip-max-width`, `+N` overflow badge, video durations, zoom-aware reslicing), clipboard photo copy (`c`/`w` on macOS, Linux, and Windows), folded long posts behind **Show more**, and formatted X Article rendering including Markdown code blocks and responsive tables.
 - Editable reply spam filters and personal content mutes (`x S` to add, `x F` to edit both scopes in plain text with local overrides to built-in defaults, anti-evasion normalization, `host:` / `&&` / `/regexp/` syntax, and expandable filtered replies).
 - Blue verification badges beside account names (`chirp-show-premium-badges`) and `chirp-link-face` accent color for themes that only underline links.
+- Tinted cards with left accent bars for quoted posts (with mini-avatars), link cards, X Articles, and compose targets, plus thread ancestor connectors, a `Replies` divider in threads, and optional entry separator lines in graphical frames (`chirp-show-entry-separators`).
+- Automatic media disk-cache pruning (`chirp-media-cache-max-bytes`, 256 MiB default; `M-x chirp-media-prune-cache` to prune manually).
 
 ### Fixed
 
-- Add consistent 0.25-line vertical spacing between adjacent text and graphical media blocks (inline images, link cards, X Article covers, avatar rows, and compose attachment previews) without inserting extra blank lines or breaking gapless image slices.
+- Add vertical spacing between text and graphical media (inline images, link cards, X Article covers, avatar rows, and compose previews) without introducing blank lines or seams between image slices.
+- Preserve active minor modes across redraws (such as `text-scale-mode` and `visual-line-mode`), avoid prompting for block confirmation inside HTTP callbacks, and redraw only the affected post on like, repost, bookmark, and translation updates.
+- Reduce timeline bandwidth and redraw overhead by loading smaller thumbnails in feeds (keeping originals for full-screen viewing and downloads), fetching single quoted posts directly, caching media and credential lookups, and debouncing window-resize refits.
 - Make `M-x chirp` work cleanly on fresh `use-package :vc` installs by placing libraries at the repository root and autoloading entry points.
 - Preserve reading positions during incremental pagination, Likes/Bookmarks removal, For You refreshes, and incremental redraws as media, translations, and quotes arrive.
 - Reuse HTTP connections for background image downloads via parallel `curl` with automatic fallback on older `curl` versions.

@@ -18,17 +18,34 @@
 (require 'chirp-backend)
 
 (defvar chirp-notifications-mode)
+(defvar chirp-notifications-interval)
 
 (declare-function notifications-notify "notifications" (&rest params))
+
+(defvar chirp-notifications--timer nil
+  "Timer used by `chirp-notifications-mode'.")
+
+(defun chirp-notifications--reschedule-timer ()
+  "Restart `chirp-notifications--timer' when `chirp-notifications-mode' is active."
+  (when (timerp chirp-notifications--timer)
+    (cancel-timer chirp-notifications--timer))
+  (setq chirp-notifications--timer
+        (when (bound-and-true-p chirp-notifications-mode)
+          (let ((interval (max 1 chirp-notifications-interval)))
+            (run-at-time interval interval #'chirp-notifications-check)))))
 
 (defcustom chirp-notifications-interval 300
   "Seconds between account activity checks."
   :type 'number
+  :initialize #'custom-initialize-default
+  :set (lambda (symbol value)
+         (set-default symbol value)
+         (chirp-notifications--reschedule-timer))
   :group 'chirp)
 
 (defcustom chirp-notifications-max-results 20
   "Maximum number of recent activities checked each time."
-  :type 'integer
+  :type 'natnum
   :group 'chirp)
 
 (defconst chirp-notifications--indent " "
@@ -36,9 +53,6 @@
 
 (defconst chirp-notifications--seen-limit 200
   "Maximum number of notification ids retained for deduplication.")
-
-(defvar chirp-notifications--timer nil
-  "Timer used by `chirp-notifications-mode'.")
 
 (defvar chirp-notifications--checking nil
   "Identity of the pending notification poll, or nil.")
@@ -185,10 +199,15 @@
         (chirp-open-paged-list
          buffer title (lambda () (chirp-notifications-open buffer tab))
          (lambda (ok fail cursor)
-           (chirp-backend-notifications ok fail chirp-notifications-max-results cursor tab))
+           (chirp-backend-notifications
+            ok fail (max 1 chirp-notifications-max-results) cursor tab))
          (lambda (item) (chirp-get item "id"))
          #'chirp-notifications--insert-row "No recent notifications."
-         #'chirp-notifications--prefetch kind)
+         #'chirp-notifications--prefetch kind
+         (lambda ()
+           (chirp-notifications-open
+            (unless chirp--menu-view (current-buffer))
+            (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All")))))
       (chirp-visit-view kind (lambda (view) (chirp-notifications-open view tab))))))
 
 (defun chirp-notifications-check ()
@@ -219,13 +238,9 @@
   :global t
   :group 'chirp
   (chirp-notifications-reset)
-  (when (timerp chirp-notifications--timer)
-    (cancel-timer chirp-notifications--timer))
-  (setq chirp-notifications--timer
-        (when chirp-notifications-mode
-          (chirp-notifications-check)
-          (let ((interval (max 1 chirp-notifications-interval)))
-            (run-at-time interval interval #'chirp-notifications-check)))))
+  (when chirp-notifications-mode
+    (chirp-notifications-check))
+  (chirp-notifications--reschedule-timer))
 
 (provide 'chirp-notifications)
 

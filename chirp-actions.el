@@ -108,6 +108,7 @@ cancelled, the attachment is removed, or the send completes."
   (setq-local header-line-format '(:eval (chirp-compose--header-line)))
   (add-hook 'kill-buffer-hook #'chirp-compose--cleanup-temp-attachments nil t)
   (setq-local require-final-newline nil)
+  (setq-local line-spacing 0)
   (setq-local mode-line-process
               '(:eval (chirp-compose--count-label)))
   (setq-local completion-ignore-case t)
@@ -259,22 +260,30 @@ ON-ERROR receives failures.  SESSION is the validated initiating account."
          (funcall fail "X account changed")))
      fail)))
 
-(defun chirp-actions--sync-metric (session id state-key count-key target confirmed)
+(defun chirp-actions--sync-metric
+    (session id state-key count-key target confirmed &optional origin-buffer)
   "Redraw the metric for ID in views belonging to SESSION.
-When CONFIRMED, commit TARGET to STATE-KEY and adjust COUNT-KEY."
+When CONFIRMED, commit TARGET to STATE-KEY and adjust COUNT-KEY.
+ORIGIN-BUFFER is included even if its `chirp-view-session' is nil."
   (when confirmed (chirp-set-tweet-state-override id state-key target session))
-  (dolist (buffer (buffer-list))
-    (with-current-buffer buffer
-      (when (and (derived-mode-p 'chirp-view-mode) (equal chirp-view-session session))
-        (chirp-update-tweet-by-id
-         buffer id
-         (lambda (tweet)
-           (when (and confirmed
-                      (not (eq target (chirp-boolean-value (plist-get tweet state-key)))))
-             (plist-put tweet state-key target)
-             (plist-put tweet count-key
-                        (chirp-adjust-count (plist-get tweet count-key) (if target 1 -1)))))
-         t)))))
+  (chirp-map-session-views
+   session
+   (lambda (buffer)
+     (let ((removes-row
+            (and confirmed (not target)
+                 (eq state-key
+                     (chirp-collection-state-key chirp--timeline-kind
+                                                 chirp--profile-view-mode)))))
+       (chirp-update-tweet-by-id
+        buffer id
+        (lambda (tweet)
+          (when (and confirmed
+                     (not (eq target (chirp-boolean-value (plist-get tweet state-key)))))
+            (plist-put tweet state-key target)
+            (plist-put tweet count-key
+                       (chirp-adjust-count (plist-get tweet count-key) (if target 1 -1)))))
+        (if removes-row 'full t))))
+   origin-buffer))
 
 (defun chirp-actions--set-state (id state-key command count-key state-value success-message)
   "Set tweet ID's STATE-KEY using COMMAND.
@@ -283,22 +292,24 @@ Preview the change in open views until X confirms or rejects it.
 COUNT-KEY is adjusted locally to reflect STATE-VALUE.  Display SUCCESS-MESSAGE
 when the request succeeds."
   (let* ((session (chirp-actions--write-session))
+         (origin (current-buffer))
          (view-session chirp-view-session)
+         (override-session (or session view-session))
          (key (list view-session id state-key))
-         (pending chirp-pending-tweet-states)
+         (generation chirp--session-generation)
          (args (list command id)))
-    (if (gethash key pending)
+    (if (gethash key chirp-pending-tweet-states)
         (message "%s already in progress…" (capitalize command))
       (cl-labels ((finish (reason)
-                    (remhash key pending)
-                    (when (eq pending chirp-pending-tweet-states)
-                      (chirp-actions--sync-metric view-session id state-key count-key
-                                                  state-value (null reason))
+                    (when (= generation chirp--session-generation)
+                      (remhash key chirp-pending-tweet-states)
+                      (chirp-actions--sync-metric override-session id state-key count-key
+                                                  state-value (null reason) origin)
                       (if reason
                           (chirp-actions--show-error (chirp-actions--format-error args reason))
                         (message "%s" success-message)))))
-        (puthash key (if state-value 'on 'off) pending)
-        (chirp-actions--sync-metric view-session id state-key count-key state-value nil)
+        (puthash key (if state-value 'on 'off) chirp-pending-tweet-states)
+        (chirp-actions--sync-metric override-session id state-key count-key state-value nil origin)
         (message "%s…" (capitalize command))
         (condition-case err
             (chirp-actions--perform args (lambda (_data _envelope) (finish nil)) #'finish session)
@@ -364,22 +375,27 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 
 (defun chirp-actions--sync-follow (session handle following pending)
   "Show the FOLLOWING and PENDING state for HANDLE in views of SESSION."
-  (dolist (buffer (buffer-list))
-    (with-current-buffer buffer
-      (when (and (derived-mode-p 'chirp-view-mode) (equal chirp-view-session session))
-        (let (changed)
-          (chirp-map-buffer-entries
-           buffer
-           (lambda (row)
-             (dolist (item (list row (plist-get row :quoted-tweet)))
-               (when (and item (string-equal-ignore-case
-                                handle (or (plist-get item :author-handle)
-                                           (plist-get item :handle) "")))
-                 (plist-put item (if (eq (plist-get item :kind) 'tweet)
-                                     :author-following-p :viewer-following-p) following)
-                 (plist-put item :follow-requested-p pending)
-                 (setq changed t)))))
-          (when changed (chirp-request-rerender buffer)))))))
+  (chirp-map-session-views
+   session
+   (lambda (buffer)
+     (let (visible-change)
+       (chirp-map-buffer-entries
+        buffer
+        (lambda (row)
+          (dolist (item (list row (plist-get row :quoted-tweet)))
+            (when (and item (string-equal-ignore-case
+                             handle (or (plist-get item :author-handle)
+                                        (plist-get item :handle) "")))
+              (let ((tweet-p (eq (plist-get item :kind) 'tweet)))
+                (plist-put item (if tweet-p :author-following-p :viewer-following-p)
+                           following)
+                (plist-put item :follow-requested-p pending)
+                (unless tweet-p (setq visible-change t)))))))
+       ;; Only profile / user-list buffers render follow buttons visually.
+       (when (or visible-change
+                 (and chirp--profile-handle
+                      (string-equal-ignore-case handle chirp--profile-handle)))
+         (chirp-request-rerender buffer))))))
 
 (defun chirp-actions--set-follow (follow)
   "Follow the account at point when FOLLOW is non-nil, otherwise unfollow it."
@@ -404,16 +420,6 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                         (t "Unfollowed @%s.")) handle)))
      nil session)))
 
-(defun chirp-follow-user-at-point ()
-  "Follow the user at point."
-  (interactive)
-  (chirp-actions--set-follow t))
-
-(defun chirp-unfollow-user-at-point ()
-  "Unfollow the user at point or cancel a pending follow request."
-  (interactive)
-  (chirp-actions--set-follow nil))
-
 (defun chirp-toggle-follow-user-at-point ()
   "Toggle the follow relationship for the user at point."
   (interactive)
@@ -427,7 +433,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 
 (defun chirp-actions-reset-session ()
   "Clear per-session action state and cached block overrides."
-  (clrhash chirp-actions--block-states)
+  (chirp-cache-clear chirp-actions--block-states)
   (setq chirp-actions--last-sent nil))
 
 (defun chirp-actions--block-state (key)
@@ -446,16 +452,19 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   (let* ((key (or (chirp-actions--block-key) (user-error "No author at point")))
          (handle (cdr key))
          (session (chirp-actions--write-session))
+         (generation chirp--session-generation)
          (buffer (current-buffer))
+         (window (selected-window))
          (previous (gethash key chirp-actions--block-states))
          (state (chirp-actions--block-state key)))
     (if (eq state 'pending)
         (message "Updating block for @%s…" handle)
       (cl-labels
           ((restore ()
-             (if previous
-                 (chirp-cache-put key previous chirp-actions--block-states)
-               (remhash key chirp-actions--block-states)))
+             (when (= generation chirp--session-generation)
+               (if previous
+                   (chirp-cache-put key previous chirp-actions--block-states)
+                 (remhash key chirp-actions--block-states))))
            (fail (reason)
              (restore)
              (chirp-actions--show-error reason))
@@ -466,8 +475,9 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                (chirp-actions--perform
                 (list (if unblock "unblock" "block") handle)
                 (lambda (_data _envelope)
-                  (chirp-cache-put key (if unblock 'unblocked 'blocked)
-                                   chirp-actions--block-states)
+                  (when (= generation chirp--session-generation)
+                    (chirp-cache-put key (if unblock 'unblocked 'blocked)
+                                     chirp-actions--block-states))
                   (chirp-timeline-reload-primary)
                   (when (and (eq buffer (window-buffer (selected-window)))
                              (not (chirp--persistent-timeline-buffer-p buffer)))
@@ -475,19 +485,36 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                   (message "%s @%s on X." (if unblock "Unblocked" "Blocked") handle))
                 #'fail session)
                t))
-           (confirm-and-submit (current &optional async)
+           (prompt-and-submit (current)
              (let ((unblock (eq current 'blocked))
                    submitted)
                (unwind-protect
                    (cond
                     ((not (equal session (chirp-x-session-key)))
                      (chirp-actions--show-error "X account changed"))
-                    ((and async (active-minibuffer-window))
-                     (message "Confirm %s @%s from the Chirp view."
-                              (if unblock "unblocking" "blocking") handle))
                     ((y-or-n-p (format "%s @%s on X? " (if unblock "Unblock" "Block") handle))
                      (setq submitted (submit unblock))))
-                 (unless submitted (restore))))))
+                 (unless submitted (restore)))))
+           (confirm-and-submit (current &optional async)
+             (if async
+                 (let ((unblock (eq current 'blocked)))
+                   (chirp-defer-in-view
+                    (lambda () (prompt-and-submit current))
+                    :window window :buffer buffer :session session
+                    :check (lambda () (equal key (chirp-actions--block-key)))
+                    :on-inactive
+                    (lambda ()
+                      (if (and (= generation chirp--session-generation)
+                               (equal session (chirp-x-session-key)))
+                          (progn
+                            (chirp-cache-put key current chirp-actions--block-states)
+                            (when (buffer-live-p buffer)
+                              (message "Confirm %s @%s from the Chirp view."
+                                       (if unblock "unblocking" "blocking") handle)))
+                        (restore)
+                        (unless (equal session (chirp-x-session-key))
+                          (chirp-actions--show-error "X account changed"))))))
+               (prompt-and-submit current))))
         (condition-case err
             (if state
                 (confirm-and-submit state)
@@ -529,16 +556,17 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
             (lambda (viewer _)
               (if (not (eq (chirp-actions--post-owner tweet (plist-get viewer :handle)) 'self))
                   (message "You can only delete your own posts")
-                (run-at-time
-                 0 nil (lambda ()
-                         (when (and (eq window (selected-window))
-                                    (eq buffer (window-buffer window))
-                                    (with-current-buffer buffer (equal id (chirp-entry-id-at-point)))
-                                    (not (active-minibuffer-window))
-                                    (equal session (chirp-x-session-key)))
-                           (condition-case nil
-                               (let ((inhibit-quit nil)) (confirm))
-                             (quit nil)))))))
+                (chirp-defer-in-view
+                 #'confirm
+                 :window window :buffer buffer :session session
+                 :check (lambda () (equal id (chirp-entry-id-at-point)))
+                 :on-inactive
+                 (lambda ()
+                   (cond
+                    ((not (equal session (chirp-x-session-key)))
+                     (chirp-actions--show-error "X account changed"))
+                    ((buffer-live-p buffer)
+                     (message "Confirm deleting post %s from the Chirp view." id)))))))
             #'chirp-actions--show-error))))))
 
 (defun chirp-compose--buffer-name ()
@@ -559,6 +587,22 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (chirp-browse-externally chirp-compose-target-url)
     (user-error "No target URL for this draft")))
 
+(defconst chirp-compose--header-shortcuts
+  (concat
+   " "
+   (mapconcat
+    (lambda (pair)
+      (concat (propertize (car pair) 'face 'help-key-binding)
+              " "
+              (propertize (cdr pair) 'face 'shadow)))
+    '(("C-c C-c" . "send")
+      ("C-c C-k" . "cancel")
+      ("C-c C-a" . "attach")
+      ("C-c C-v" . "paste")
+      ("M-TAB" . "mention"))
+    "  "))
+  "Pre-rendered shortcut hint shown in the compose buffer header line.")
+
 (defun chirp-compose--header-line ()
   "Return the header-line string for the current compose buffer."
   (cond
@@ -566,20 +610,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
     (propertize " Sending draft…" 'face 'mode-line-emphasis))
    (chirp-compose--notice
     (concat " " (propertize chirp-compose--notice 'face 'warning)))
-   (t
-    (concat
-     " "
-     (mapconcat
-      (lambda (pair)
-        (concat (propertize (car pair) 'face 'help-key-binding)
-                " "
-                (propertize (cdr pair) 'face 'shadow)))
-      '(("C-c C-c" . "send")
-        ("C-c C-k" . "cancel")
-        ("C-c C-a" . "attach")
-        ("C-c C-v" . "paste")
-        ("M-TAB" . "mention"))
-      "  ")))))
+   (t chirp-compose--header-shortcuts)))
 
 (defun chirp-compose--format-target-preview (text)
   "Normalize and bound target tweet TEXT for a compose context card."
@@ -617,12 +648,13 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 (defun chirp-compose--target-card-string ()
   "Return a styled read-only card for the reply or quote target, or nil."
   (when (memq chirp-compose-kind '(reply quote))
-    (let* ((bar (propertize "│ " 'face 'chirp-quoted-tweet-block-face))
+    (let* ((bar (chirp-render-card-rail 'chirp-quote-border
+                                        'chirp-quoted-tweet-block-face))
            (name chirp-compose--target-author-label)
            (handle (chirp-first-nonblank chirp-compose-target-handle))
            (heading
             (concat
-             name
+             (when name (propertize name 'face 'chirp-quoted-tweet-face))
              (when (and name handle) " ")
              (if handle
                  (propertize (concat "@" handle) 'face 'chirp-handle-face)
@@ -640,6 +672,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                             'keymap chirp-compose--target-link-map
                             'help-echo (format "Click to open %s" chirp-compose-target-url))
               heading))
+           (inner-nl (propertize "\n" 'line-height t))
            (body-lines
             (when chirp-compose--target-preview
               (mapcar (lambda (line)
@@ -647,11 +680,18 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                       (split-string chirp-compose--target-preview "\n"))))
            (card (concat (propertize (concat bar header-line) 'wrap-prefix bar)
                          (when body-lines
-                           (concat "\n" (string-join body-lines "\n")))
+                           (concat inner-nl (string-join body-lines inner-nl)))
                          "\n")))
       (add-face-text-property 0 (length card)
                               'chirp-quoted-tweet-block-face 'append card)
       card)))
+
+(defun chirp-compose--section-label (prefix target)
+  "Return a divider line with PREFIX and TARGET handle/label."
+  (let ((rule (propertize "──" 'face 'chirp-reply-rail)))
+    (concat rule " "
+            (propertize prefix 'face 'chirp-thread-reply-context-face)
+            target " " rule)))
 
 (defun chirp-compose--header-string ()
   "Return the read-only header shown above the compose body."
@@ -664,8 +704,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                                   'face 'chirp-meta-face))))
         (concat (or card "")
                 "\n"
-                (propertize "↳ Replying to " 'face 'chirp-thread-reply-context-face)
-                target
+                (chirp-compose--section-label "↳ Replying to " target)
                 "\n\n"))
     ""))
 
@@ -701,11 +740,20 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 
 (defun chirp-compose--footer-string ()
   "Return the read-only footer shown after the compose body."
-  (let ((sections
-         (delq nil
-               (list (chirp-compose--attachments-string)
-                     (when (eq chirp-compose-kind 'quote)
-                       (chirp-compose--target-card-string))))))
+  (let* ((quote-card
+          (when (eq chirp-compose-kind 'quote)
+            (let ((target (if chirp-compose-target-handle
+                              (propertize (concat "@" chirp-compose-target-handle)
+                                          'face 'chirp-handle-face)
+                            (propertize (or chirp-compose-target-id "post")
+                                        'face 'chirp-meta-face))))
+              (concat (chirp-compose--section-label "Quoting " target)
+                      "\n"
+                      (or (chirp-compose--target-card-string) "")))))
+         (sections
+          (delq nil
+                (list (chirp-compose--attachments-string)
+                      quote-card))))
     (if sections
         (concat "\n" (string-join sections "\n"))
       "")))
@@ -764,12 +812,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 
 (defun chirp-compose--mime-extension (mime-type)
   "Return a file extension for MIME-TYPE."
-  (pcase (downcase (or mime-type ""))
-    ("image/png" ".png")
-    ((or "image/jpeg" "image/jpg") ".jpg")
-    ("image/gif" ".gif")
-    ("image/webp" ".webp")
-    (_ nil)))
+  (let ((ext (chirp-mime-extension mime-type)))
+    (unless (equal ext ".svg") ext)))
 
 (defun chirp-compose--process-lines (program &rest args)
   "Return PROGRAM output lines for ARGS, or nil on failure."
@@ -1240,13 +1284,17 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
                    (chirp-set-tweet-state-override tweet-id :translation-auto-source source session)
                    (chirp-set-tweet-state-override tweet-id :translation translation session)
                    (chirp-set-tweet-state-override tweet-id :translation-language destination session)
-                   (when (chirp-update-tweet-by-id
-                          buffer tweet-id
-                          (lambda (tweet)
-                            (plist-put tweet :translation translation)
-                            (plist-put tweet :translation-language destination)
-                            (plist-put tweet :translation-auto-source source)))
-                     (chirp-request-rerender buffer nil tweet-id))
+                   (chirp-map-session-views
+                    session
+                    (lambda (view)
+                      (chirp-update-tweet-by-id
+                       view tweet-id
+                       (lambda (tweet)
+                         (plist-put tweet :translation translation)
+                         (plist-put tweet :translation-language destination)
+                         (plist-put tweet :translation-auto-source source))
+                       t))
+                    buffer)
                    (unless source-tweet (message "Translated to %s." destination)))
                (unless source-tweet (chirp-actions--show-error "No translated text returned by X")))))))
      (if source-tweet #'ignore #'chirp-actions--show-error))))
@@ -1311,6 +1359,7 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
   (chirp-actions--schedule-translation))
 
 (add-hook 'chirp-view-mode-hook #'chirp-actions--watch-translations)
+(add-hook 'chirp--after-render-hook #'chirp-actions--schedule-translation)
 
 (defun chirp-actions--tweet-entry-p (&optional listed)
   "Return non-nil when point is on a tweet entry.
@@ -1323,33 +1372,23 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
   "Return non-nil when ENTRY belongs to the signed-in account."
   (or (plist-get entry :self-p)
       (plist-get entry :author-self-p)
-      (when-let* ((target (or (plist-get entry :author-handle)
-                              (plist-get entry :handle)))
-                  (viewer (chirp-backend-viewer-handle)))
-        (string-equal-ignore-case viewer target))))
+      (chirp-same-handle-p (chirp-backend-viewer-handle)
+                           (or (plist-get entry :author-handle)
+                               (plist-get entry :handle)))))
 
 (defun chirp-actions--media-available-p ()
   "Return non-nil when media can be opened or downloaded at point."
-  (let ((entry (chirp-entry-at-point)))
-    (not (null (or (chirp-media-at-point)
-                   (plist-get entry :media)
-                   (chirp-tweet-article-images entry))))))
+  (chirp-media-target-at-point))
 
 (defun chirp-actions--browse-url-available-p ()
   "Return non-nil when point has an external URL to browse."
-  (let ((media (chirp-media-at-point))
-        (entry (chirp-entry-at-point)))
-    (not (null (or (and media (chirp-media-playback-url media))
-                   (chirp--text-property-at-point 'chirp-author-profile-url)
-                   (chirp-entry-url-at-point)
-                   (plist-get entry :url)
-                   (plist-get entry :profile-url))))))
+  (chirp-browse-url-at-point))
 
 (defun chirp-actions--copy-url-available-p ()
   "Return non-nil when point is on a tweet with a canonical URL."
   (let ((entry (chirp-entry-at-point)))
     (and (eq (plist-get entry :kind) 'tweet)
-         (not (null (car (chirp-tweet-candidate-urls entry)))))))
+         (car (chirp-tweet-candidate-urls entry)))))
 
 (transient-define-prefix chirp-dispatch ()
   "Show Chirp views, compose, and entry actions."

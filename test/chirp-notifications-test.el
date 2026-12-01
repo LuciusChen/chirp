@@ -103,8 +103,13 @@
               (should (< (chirp-entry-position-by-id "1") (chirp-entry-position-by-id "2")
                          (point) (chirp-entry-position-by-id "4")))
               (let ((context (buffer-string)))
+                (should (string-search "Replies" context))
                 (with-temp-buffer
-                  (chirp-render-insert-tweet-list (list root parent reply child) nil "3")
+                  (chirp-render-insert-tweet-list
+                   (list root parent reply) nil "3" nil
+                   (list (cons root 'ancestor) (cons parent 'ancestor) (cons reply 'focus)))
+                  (chirp-render-insert-replies-heading)
+                  (chirp-render-insert-tweet-list (list child) reply "3")
                   (should (equal-including-properties context (buffer-string)))))
               (search-forward "↳ replying to @me above")
               (backward-char)
@@ -397,5 +402,38 @@
           (chirp-load-more)
           (should (equal (nreverse requests)
                          '(("All" nil) ("Verified" nil) ("Mentions" nil) ("Mentions" "next")))))))))
+
+(ert-deftest chirp-notifications-mode-timer-lifecycle-and-interval-reschedule ()
+  "Enabling the mode schedules one timer, interval updates reschedule it, disabling stops it."
+  (let ((orig (default-value 'chirp-notifications-interval))
+        (orig-cust (get 'chirp-notifications-interval 'customized-value))
+        (orig-theme (get 'chirp-notifications-interval 'theme-value))
+        (orig-run-at-time (symbol-function 'run-at-time))
+        scheduled)
+    (unwind-protect
+        (cl-letf (((symbol-function 'chirp-notifications-check) #'ignore)
+                  ((symbol-function 'run-at-time)
+                   (lambda (delay repeat fn &rest _args)
+                     (push (list delay repeat fn) scheduled)
+                     (funcall orig-run-at-time 600 nil #'ignore))))
+          (set-default 'chirp-notifications-interval 60)
+          (chirp-notifications-mode 1)
+          (should (timerp chirp-notifications--timer))
+          (should (memq chirp-notifications--timer timer-list))
+          (should (equal (car scheduled) '(60 60 chirp-notifications-check)))
+          (let ((first-timer chirp-notifications--timer))
+            (customize-set-variable 'chirp-notifications-interval 120)
+            (should (= chirp-notifications-interval 120))
+            (should-not (eq chirp-notifications--timer first-timer))
+            (should-not (memq first-timer timer-list))
+            (should (memq chirp-notifications--timer timer-list))
+            (should (equal (car scheduled) '(120 120 chirp-notifications-check))))
+          (let ((second-timer chirp-notifications--timer))
+            (chirp-notifications-mode -1)
+            (should-not chirp-notifications--timer)
+            (should-not (memq second-timer timer-list))))
+      (set-default 'chirp-notifications-interval orig)
+      (put 'chirp-notifications-interval 'customized-value orig-cust)
+      (put 'chirp-notifications-interval 'theme-value orig-theme))))
 
 ;;; chirp-notifications-test.el ends here

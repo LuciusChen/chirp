@@ -96,14 +96,18 @@ Existing `@handle' rules continue to match locally."
                       "[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad]+"
                       ""
                       text))
-           (chars (mapcar (lambda (ch)
-                            (cond
-                             ((= ch #x3000) ?\s)
-                             ((<= #xff01 ch #xff5e) (- ch #xfee0))
-                             (t ch)))
-                          stripped)))
+           (folded
+            (if (string-match-p "[\u3000\uff01-\uff5e]" stripped)
+                (apply #'string
+                       (mapcar (lambda (ch)
+                                 (cond
+                                  ((= ch #x3000) ?\s)
+                                  ((<= #xff01 ch #xff5e) (- ch #xfee0))
+                                  (t ch)))
+                               stripped))
+              stripped)))
       (string-trim
-       (replace-regexp-in-string "[[:space:]]+" " " (apply #'string chars))))))
+       (replace-regexp-in-string "[[:space:]]+" " " folded)))))
 
 (defun chirp-spam-rules--parse (rule)
   "Parse RULE into a normalized matcher plist, or return nil if invalid."
@@ -173,6 +177,12 @@ Existing `@handle' rules continue to match locally."
   "Existing local author rules allowed when saving this editor.")
 (defvar-local chirp-spam-rules-reapply-function nil
   "Function to reapply saved rules to the posts loaded in this view.")
+
+(defun chirp-spam-rules--reset-render-state ()
+  "Clear `chirp-spam-rules-reapply-function' before a full view render."
+  (setq-local chirp-spam-rules-reapply-function nil))
+
+(add-hook 'chirp--before-render-hook #'chirp-spam-rules--reset-render-state)
 
 (defun chirp-spam-rules--default-alist ()
   "Pair editable reply labels with their configured Lisp rules."
@@ -377,15 +387,19 @@ Existing `@handle' rules continue to match locally."
     (append (plist-get tweet :urls)
             (and quoted (plist-get quoted :urls)))))
 
-(defun chirp-spam-rules--url-host-matches-p (url target-host)
-  "Return non-nil when URL belongs to TARGET-HOST or a subdomain."
+(defun chirp-spam-rules--url-host (url)
+  "Return the lowercased host of URL, or nil."
   (when (stringp url)
     (let* ((parsed (ignore-errors (url-generic-parse-url url)))
            (host (and parsed (url-host parsed))))
       (when (and (stringp host) (not (string-empty-p host)))
-        (let ((down (downcase host)))
-          (or (equal down target-host)
-              (string-suffix-p (concat "." target-host) down)))))))
+        (downcase host)))))
+
+(defun chirp-spam-rules--host-matches-p (host target-host)
+  "Return non-nil when lowercased HOST matches TARGET-HOST or a subdomain."
+  (and host
+       (or (equal host target-host)
+           (string-suffix-p (concat "." target-host) host))))
 
 (defun chirp-spam-rules--tweet-match-content (tweet)
   "Return normalized searchable text for TWEET, its author, and quoted tweet."
@@ -412,10 +426,11 @@ Existing `@handle' rules continue to match locally."
              (gethash (downcase (string-remove-prefix "@" handle))
                       (plist-get compiled :handles)))
         (when-let* ((hosts (plist-get compiled :hosts))
-                    (urls (chirp-spam-rules--tweet-urls tweet)))
+                    (urls (chirp-spam-rules--tweet-urls tweet))
+                    (parsed-hosts (delq nil (mapcar #'chirp-spam-rules--url-host urls))))
           (cl-loop for (target . label) in hosts
-                   when (cl-some (lambda (u) (chirp-spam-rules--url-host-matches-p u target))
-                                 urls)
+                   when (cl-some (lambda (h) (chirp-spam-rules--host-matches-p h target))
+                                 parsed-hosts)
                    return label))
         (let ((content (chirp-spam-rules--tweet-match-content tweet)))
           (when (and content (not (string-empty-p content)))
@@ -437,20 +452,14 @@ Existing `@handle' rules continue to match locally."
 (declare-function chirp-backend-viewer-handle "chirp-backend" ())
 
 (defun chirp-spam-rules--viewer-handle ()
-  "Return the verified viewer handle when known in memory, without I/O."
-  (when (and (boundp 'chirp-backend--viewer-identity)
-             (symbol-value 'chirp-backend--viewer-identity)
-             (fboundp 'chirp-backend-viewer-handle))
+  "Return the verified viewer handle when known in memory."
+  (when (fboundp 'chirp-backend-viewer-handle)
     (chirp-backend-viewer-handle)))
 
 (defun chirp-spam-rules--self-post-p (tweet &optional viewer-handle)
   "Return non-nil when TWEET was authored by the signed-in VIEWER-HANDLE."
   (or (plist-get tweet :author-self-p)
-      (and (stringp viewer-handle)
-           (stringp (plist-get tweet :author-handle))
-           (string-equal-ignore-case
-            (string-remove-prefix "@" viewer-handle)
-            (string-remove-prefix "@" (plist-get tweet :author-handle))))))
+      (chirp-same-handle-p viewer-handle (plist-get tweet :author-handle))))
 
 (defun chirp-spam-rules--reply-exempt-p
     (tweet &optional focus-handle user-only-p viewer-handle)

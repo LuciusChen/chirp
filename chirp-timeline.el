@@ -13,12 +13,17 @@
 (require 'chirp-core)
 (require 'chirp-backend)
 (require 'chirp-render)
-(require 'chirp-notifications)
 (require 'chirp-spam-rules)
 (require 'chirp-x)
 
 (defvar-local chirp-timeline--unfiltered nil
   "Loaded posts before local rules, including posts hidden on older pages.")
+
+(defun chirp-timeline--reset-render-state ()
+  "Clear `chirp-timeline--unfiltered' before a full view render."
+  (setq-local chirp-timeline--unfiltered nil))
+
+(add-hook 'chirp--before-render-hook #'chirp-timeline--reset-render-state)
 
 (defun chirp-timeline--set-kind (buffer kind)
   "Record timeline KIND in BUFFER."
@@ -127,12 +132,11 @@ KIND and LIMIT describe the timeline.  ANCHOR-ID restores point.  EXHAUSTED-P,
 DISPLAY-P, and NEXT-CURSOR control pagination and presentation.  APPEND-AFTER
 is the tail of TWEETS starting with the last previously rendered tweet.
 UNFILTERED includes loaded posts hidden by local rules."
-  (let* ((collection (chirp-collection-state-key kind))
-         (visible (chirp-remaining-posts tweets collection
-                                         (buffer-local-value 'chirp-view-session buffer))))
-    (when (and append-after (not (eq visible tweets)))
-      (setq append-after (memq (car append-after) visible)))
-    (setq unfiltered (if (eq unfiltered tweets) visible (chirp-remaining-posts unfiltered))
+  (pcase-let* ((collection (chirp-collection-state-key kind))
+               (`(,visible . ,valid-append)
+                (chirp-prune-append-tail tweets append-after collection buffer)))
+    (setq append-after valid-append
+          unfiltered (if (eq unfiltered tweets) visible (chirp-remaining-posts unfiltered))
           tweets visible))
   (if append-after
       (chirp-render-append-tweet-list buffer append-after)
@@ -149,7 +153,14 @@ UNFILTERED includes loaded posts hidden by local rules."
           chirp--timeline-limit limit
           chirp--timeline-next-cursor next-cursor
           chirp--timeline-load-more-function (and kind #'chirp-timeline--load-more)
-          chirp--timeline-exhausted-p exhausted-p)
+          chirp--timeline-exhausted-p exhausted-p
+          chirp--cycle-subview-function
+          (pcase kind
+            (`(search ,query . ,order)
+             (lambda ()
+               (chirp-timeline-open-search
+                query (unless chirp--menu-view (current-buffer))
+                (unless (equal order '("Latest")) "Latest"))))))
     (cl-flet ((redraw (visible)
                 (chirp-timeline--render
                  buffer title refresh visible :kind kind :limit limit
@@ -181,6 +192,17 @@ UNFILTERED includes loaded posts hidden by local rules."
   (if (chirp-timeline--filtered-kind-p kind)
       (chirp-thread-filter-user-tweets tweets)
     tweets))
+
+(defun chirp-timeline--changed-tweets (previous visible)
+  "Return tweets in VISIBLE that are new or differ from PREVIOUS."
+  (let ((by-key (make-hash-table :test #'equal :size (max 16 (length previous)))))
+    (dolist (tweet previous)
+      (when-let* ((key (chirp-tweet-key tweet)))
+        (puthash key tweet by-key)))
+    (cl-loop for tweet in visible
+             for key = (chirp-tweet-key tweet)
+             unless (and key (equal tweet (gethash key by-key)))
+             collect tweet)))
 
 (cl-defun chirp-timeline--handle-feed-success
     (buffer title refresh tweets
@@ -240,7 +262,7 @@ keeps the selected window."
                                (mapcar #'chirp-capture-window-state
                                        (get-buffer-window-list buffer nil t))))
                   (first-new (and home (plist-get (car fresh) :id))))
-              (setq to-prepare visible)
+              (setq to-prepare (chirp-timeline--changed-tweets previous-tweets visible))
               (chirp-timeline--render
                buffer title refresh visible :unfiltered all :kind kind :limit limit
                :anchor-id (if fresh first-new anchor-id)
@@ -376,7 +398,7 @@ requests a specific pagination page."
         (fetch cursor)))))
 
 (defun chirp-timeline-reload-primary ()
-  "Reload open Home and Following feeds after an account relationship changes."
+  "Reload open Home and Following feeds after a relationship update."
   (let ((session (chirp-x-session-key)))
     (dolist (buffer (buffer-list))
       (with-current-buffer buffer
@@ -399,6 +421,10 @@ requests a specific pagination page."
 
 (defvar chirp-timeline--pin-request nil
   "Latest timeline picker token, or the symbol `saving' during an update.")
+
+(defun chirp-timeline-reset-session ()
+  "Clear per-session timeline picker state."
+  (setq chirp-timeline--pin-request nil))
 
 (defun chirp-timeline--choose (kinds adding)
   "Choose from ordered KINDS, prompting to add a timeline when ADDING."
@@ -443,19 +469,15 @@ requests a specific pagination page."
 
 (defun chirp-timeline--picker-callback (choose)
   "Defer CHOOSE to the next event loop if its window and session are still active."
-  (let* ((window (selected-window)) (origin (window-buffer window))
+  (let* ((window (selected-window))
+         (origin (window-buffer window))
          (session (chirp-x-session-key)))
     (lambda (&rest args)
-      (run-at-time
-       0 nil
-       (lambda ()
-         (if (and (eq window (selected-window)) (eq origin (window-buffer window))
-                  (equal session (chirp-x-session-key)) (not (active-minibuffer-window)))
-             (condition-case err
-                 (let ((inhibit-quit nil)) (apply choose args))
-               (quit nil)
-               (user-error (message "%s" (error-message-string err))))
-           (message "Run the command again in the original view.")))))))
+      (chirp-defer-in-view
+       (lambda () (apply choose args))
+       :window window :buffer origin :session session
+       :on-inactive (lambda ()
+                      (message "Run the command again in the original view."))))))
 
 (defun chirp-timeline-pick (adding)
   "Switch to a timeline, or choose a timeline to pin when ADDING."
@@ -578,43 +600,6 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
          (list 'search trimmed "Latest")
        (list 'search trimmed))
      buffer)))
-
-(defun chirp-subview-tab-p ()
-  "Return non-nil when the current view supports cycling subview tabs."
-  (or (functionp chirp--profile-switch-mode-function)
-      (memq (car-safe chirp--timeline-kind) '(notifications search))))
-
-(defun chirp-cycle-subview ()
-  "Cycle tabs in Profile, Notifications, or Top/Latest Search views."
-  (interactive)
-  (cond
-   ((functionp chirp--profile-switch-mode-function)
-    (funcall chirp--profile-switch-mode-function :next))
-   (t
-    (pcase chirp--timeline-kind
-      (`(notifications ,tab)
-       (chirp-notifications-open (unless chirp--menu-view (current-buffer))
-                                 (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All"))))
-      (`(search ,query . ,order)
-       (chirp-timeline-open-search query (unless chirp--menu-view (current-buffer))
-                                   (unless (equal order '("Latest")) "Latest")))
-      (_
-       (user-error "Current view has no subview tabs"))))))
-
-(defun chirp-toggle-home-following ()
-  "Toggle between primary Chirp subviews.
-
-On home, list, community and topic feeds, choose a timeline.
-In search buffers, toggle between Top and Latest results.
-In profiles and Notifications, cycle through the available tabs."
-  (interactive)
-  (if (chirp-subview-tab-p)
-      (chirp-cycle-subview)
-    (pcase chirp--timeline-kind
-      ((or 'home 'following `(,(or 'list 'topic 'community) . ,_))
-       (chirp-timeline-pick nil))
-      (_
-       (user-error "Current view does not support TAB switching")))))
 
 (provide 'chirp-timeline)
 

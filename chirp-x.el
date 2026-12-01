@@ -89,11 +89,21 @@ Each entry has the form `(OPERATION-NAME . QUERY-ID)', for example
   :group 'chirp-x)
 
 (defcustom chirp-x-feature-overrides nil
-  "GraphQL feature-flag overrides merged into every operation's feature set.
+  "GraphQL feature-flag overrides merged into operations that send features.
 
 Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
 `:json-false', for example `((\"some_new_flag\" . t))'."
   :type '(alist :key-type (string :tag "Feature flag")
+                :value-type (choice (const :tag "Enabled" t)
+                                    (const :tag "Disabled" :json-false)))
+  :group 'chirp-x)
+
+(defcustom chirp-x-field-toggle-overrides nil
+  "GraphQL field-toggle overrides merged into operations with field toggles.
+
+Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
+`:json-false'."
+  :type '(alist :key-type (string :tag "Field toggle")
                 :value-type (choice (const :tag "Enabled" t)
                                     (const :tag "Disabled" :json-false)))
   :group 'chirp-x)
@@ -159,28 +169,52 @@ Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
         :bearer-token (or (chirp-x--environment-value "CHIRP_X_BEARER_TOKEN")
                           chirp-x-bearer-token)))
 
+(defvar chirp-x--auth-file-cache nil
+  "Cached auth file signature and pair `(FILE MTIME SIZE MODES . (AUTH . CT0))'.")
+
+(defvar chirp-x--auth-source-cache nil
+  "Cached positive `(AUTH . CT0)' pair returned by `auth-source'.")
+
+(defun chirp-x-clear-credential-cache ()
+  "Clear in-memory caches for `chirp-x-credentials'."
+  (setq chirp-x--auth-file-cache nil
+        chirp-x--auth-source-cache nil))
+
 (defun chirp-x--read-auth-file ()
   "Return (AUTH-TOKEN . CT0) from `chirp-x-auth-file', or nil when unavailable."
-  (when (and (stringp chirp-x-auth-file)
-             (file-readable-p chirp-x-auth-file))
-    (condition-case nil
-        (let* ((payload
-                (with-temp-buffer
-                  (insert-file-contents-literally chirp-x-auth-file)
-                  (json-parse-string (buffer-string)
-                                     :object-type 'alist
-                                     :array-type 'list
-                                     :null-object nil
-                                     :false-object nil)))
-               (auth (and (listp payload)
-                          (equal (alist-get 'schema payload)
-                                 chirp-x--auth-schema-version)
-                          (alist-get 'auth_token payload)))
-               (ct0 (and (listp payload)
-                         (alist-get 'ct0 payload))))
-          (when (chirp-x--session-cookie-values-valid-p auth ct0)
-            (cons auth ct0)))
-      (error nil))))
+  (when-let* (((stringp chirp-x-auth-file))
+              (file (expand-file-name chirp-x-auth-file))
+              (attrs (file-attributes file)))
+    (let ((sig (list file
+                     (file-attribute-modification-time attrs)
+                     (file-attribute-size attrs)
+                     (file-attribute-modes attrs))))
+      (if (and chirp-x--auth-file-cache
+               (equal (car chirp-x--auth-file-cache) sig))
+          (cdr chirp-x--auth-file-cache)
+        (let ((pair
+               (condition-case nil
+                   (when (file-readable-p file)
+                     (let* ((payload
+                             (with-temp-buffer
+                               (set-buffer-multibyte nil)
+                               (insert-file-contents-literally file)
+                               (json-parse-buffer
+                                :object-type 'alist
+                                :array-type 'list
+                                :null-object nil
+                                :false-object nil)))
+                            (auth (and (listp payload)
+                                       (equal (alist-get 'schema payload)
+                                              chirp-x--auth-schema-version)
+                                       (alist-get 'auth_token payload)))
+                            (ct0 (and (listp payload)
+                                      (alist-get 'ct0 payload))))
+                       (when (chirp-x--session-cookie-values-valid-p auth ct0)
+                         (cons auth ct0))))
+                 (error nil))))
+          (setq chirp-x--auth-file-cache (and pair (cons sig pair)))
+          pair)))))
 
 (defun chirp-x-save-credentials (auth-token ct0)
   "Validate and atomically write AUTH-TOKEN and CT0 to `chirp-x-auth-file'."
@@ -208,6 +242,7 @@ Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
           (setq temporary nil))
       (when temporary
         (ignore-error file-error (delete-file temporary))))
+    (chirp-x-clear-credential-cache)
     (chirp-x-transaction-clear-cache)
     file))
 
@@ -217,6 +252,7 @@ Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
                    (expand-file-name chirp-x-auth-file))))
     (when (and file (file-exists-p file))
       (delete-file file)))
+  (chirp-x-clear-credential-cache)
   (chirp-x-transaction-clear-cache))
 
 (defun chirp-x-environment-cookies ()
@@ -225,19 +261,24 @@ Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
         (ct0 (chirp-x--environment-value "TWITTER_CT0")))
     (and auth ct0 (cons auth ct0))))
 
+(defun chirp-x--read-auth-source ()
+  "Return cached or freshly read `(AUTH-TOKEN . CT0)' from `auth-source'."
+  (or chirp-x--auth-source-cache
+      (let ((auth (auth-source-pick-first-password
+                   :host "x.com" :user "auth_token"))
+            (ct0 (auth-source-pick-first-password
+                  :host "x.com" :user "ct0")))
+        (when (and auth ct0 (chirp-x--session-cookie-values-valid-p auth ct0))
+          (setq chirp-x--auth-source-cache (cons auth ct0))))))
+
 (defun chirp-x-credentials ()
   "Return configured X credentials across GUI and terminal Emacs, or nil.
 
 Lookup order is environment variables (`TWITTER_AUTH_TOKEN' and `TWITTER_CT0'),
 `chirp-x-auth-file', and finally `auth-source' entries for `x.com'."
-  (let* ((pair
-          (or (chirp-x-environment-cookies)
-              (chirp-x--read-auth-file)
-              (let ((auth (auth-source-pick-first-password
-                           :host "x.com" :user "auth_token"))
-                    (ct0 (auth-source-pick-first-password
-                          :host "x.com" :user "ct0")))
-                (and auth ct0 (cons auth ct0))))))
+  (let* ((pair (or (chirp-x-environment-cookies)
+                   (chirp-x--read-auth-file)
+                   (chirp-x--read-auth-source))))
     (when (and pair (chirp-x--session-cookie-values-valid-p (car pair) (cdr pair)))
       (list :auth-token (car pair)
             :ct0 (cdr pair)
@@ -247,8 +288,9 @@ Lookup order is environment variables (`TWITTER_AUTH_TOKEN' and `TWITTER_CT0'),
 (defun chirp-x-session-key (&optional credentials)
   "Return a session key for CREDENTIALS or the active account.
 Return nil when signed out.  Rotating the CSRF token preserves the key."
-  (when-let* ((creds (or credentials (chirp-x-credentials))))
-    (secure-hash 'sha256 (plist-get creds :auth-token))))
+  (when-let* ((creds (or credentials (chirp-x-credentials)))
+              (token (plist-get creds :auth-token)))
+    (secure-hash 'sha256 token)))
 
 (defun chirp-x--operation-query-id (operation)
   "Return the effective GraphQL query ID for OPERATION."
@@ -265,34 +307,37 @@ Return nil when signed out.  Rotating the CSRF token preserves the key."
     ('post 'post)
     (method (error "X GraphQL method is invalid: %S" method))))
 
-(defun chirp-x--operation-features (operation)
-  "Return OPERATION's feature alist merged with `chirp-x-feature-overrides'."
-  (let ((features (plist-get operation :features)))
-    (unless (or (null features) (listp features))
-      (error "X GraphQL features are invalid: %S" features))
+(defun chirp-x--merge-alist-overrides (base overrides label)
+  "Validate BASE alist and merge OVERRIDES into it when BASE is non-nil.
+LABEL names the option in error messages."
+  (unless (or (null base) (listp base))
+    (error "X GraphQL %ss are invalid: %S" label base))
+  (when base
     (let ((merged
            (delq nil
                  (mapcar (lambda (entry)
-                           (unless (and (consp entry)
-                                        (stringp (car entry)))
-                             (error "X GraphQL feature is invalid: %S" entry))
+                           (unless (and (consp entry) (stringp (car entry)))
+                             (error "X GraphQL %s is invalid: %S" label entry))
                            (unless (null (cdr entry))
                              entry))
-                         features))))
-      (dolist (override chirp-x-feature-overrides)
+                         base))))
+      (dolist (override overrides)
         (unless (and (consp override) (stringp (car override)))
-          (error "X GraphQL feature override is invalid: %S" override))
+          (error "X GraphQL %s override is invalid: %S" label override))
         (setq merged (cl-remove (car override) merged :key #'car :test #'equal))
         (unless (null (cdr override))
           (setq merged (append merged (list override)))))
       merged)))
 
+(defun chirp-x--operation-features (operation)
+  "Return OPERATION's feature alist merged with `chirp-x-feature-overrides'."
+  (chirp-x--merge-alist-overrides
+   (plist-get operation :features) chirp-x-feature-overrides "feature"))
+
 (defun chirp-x--operation-field-toggles (operation)
-  "Return the optional field-toggle alist selected by OPERATION."
-  (let ((field-toggles (plist-get operation :field-toggles)))
-    (unless (or (null field-toggles) (listp field-toggles))
-      (error "X GraphQL field toggles are invalid: %S" field-toggles))
-    field-toggles))
+  "Return OPERATION's field-toggle alist merged with overrides."
+  (chirp-x--merge-alist-overrides
+   (plist-get operation :field-toggles) chirp-x-field-toggle-overrides "field toggle"))
 
 (defun chirp-x--json-encode (value)
   "Encode VALUE as compact JSON."
@@ -413,40 +458,6 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
     (when transaction-id
       `(("X-Client-Transaction-Id" . ,transaction-id))))))
 
-(defun chirp-x--response-body (limit)
-  "Return the current HTTP response body when no larger than LIMIT bytes."
-  (let* ((header-end (and (boundp 'url-http-end-of-headers)
-                          url-http-end-of-headers))
-         (header-pos
-          (max (point-min)
-               (cond
-                ((markerp header-end) (marker-position header-end))
-                ((integerp header-end) header-end)
-                (t (point-min)))))
-         ;; url.el leaves `url-http-end-of-headers' on the LF terminating the
-         ;; blank header line rather than on the first response-body byte.
-         (start
-          (if (and (< header-pos (point-max))
-                   (eq (char-after header-pos) ?\n))
-              (1+ header-pos)
-            header-pos))
-         (end (point-max))
-         (bytes (- (position-bytes end) (position-bytes start))))
-    (when (> bytes limit)
-      (error "X response body exceeds %d bytes" limit))
-    (buffer-substring-no-properties start end)))
-
-(defun chirp-x--response-status (request-status)
-  "Return HTTP status from REQUEST-STATUS in the current retrieval buffer."
-  (or (and (boundp 'url-http-response-status)
-           (integerp url-http-response-status)
-           url-http-response-status)
-      (let ((error-data (plist-get request-status :error)))
-        (and (listp error-data)
-             (eq (nth 1 error-data) 'http)
-             (integerp (nth 2 error-data))
-             (nth 2 error-data)))))
-
 (defun chirp-x--graphql-errors (payload)
   "Return top-level or mutation-nested GraphQL errors from PAYLOAD."
   (or (chirp-get payload "errors")
@@ -539,21 +550,30 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
 When ALLOW-EMPTY is non-nil, accept an empty successful response as an empty
 object.  METHOD identifies writes whose transport outcome can be uncertain.
 Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
-  (let* ((http-status (chirp-x--response-status request-status))
-         (body (chirp-x--response-body
-                (if (eq method 'post)
-                    chirp-x--write-response-limit
-                  chirp-x--read-response-limit)))
-         (empty-p (string-empty-p (string-trim body)))
+  (let* ((http-status (chirp-http-response-status request-status))
+         (start (chirp-http-response-body-start
+                 (if (eq method 'post)
+                     chirp-x--write-response-limit
+                   chirp-x--read-response-limit)
+                 "X response body"))
+         (empty-p (save-excursion
+                    (goto-char start)
+                    (skip-chars-forward " \t\r\n")
+                    (eobp)))
          (payload
           (unless empty-p
-            (condition-case nil
-                (json-parse-string body
-                                   :object-type 'alist
-                                   :array-type 'list
-                                   :null-object nil
-                                   :false-object nil)
-              (error nil)))))
+            (save-excursion
+              (goto-char start)
+              (condition-case nil
+                  (let ((parsed
+                         (json-parse-buffer
+                          :object-type 'alist
+                          :array-type 'list
+                          :null-object nil
+                          :false-object nil)))
+                    (skip-chars-forward " \t\r\n")
+                    (when (eobp) parsed))
+                (error nil))))))
     (when (seq-some (lambda (item) (eq (chirp-get item "code") 226))
                     (chirp-x--graphql-errors payload))
       (chirp-x-transaction-clear-cache))
@@ -565,6 +585,7 @@ Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
           (and (memq http-status '(200 403))
                (seq-some (lambda (item) (memq (chirp-get item "code") '(32 89 353)))
                          (chirp-x--graphql-errors payload))))
+      (chirp-x-clear-credential-cache)
       (chirp-x-transaction-clear-cache)
       (list :error (concat (chirp-x--failure-message
                             (unless (eq http-status 200) http-status) payload request-status)
@@ -612,57 +633,34 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
                     (encode-coding-string data 'utf-8) data)))
     (unless creds
       (user-error "Sign in with M-x chirp-login or configure X session credentials"))
-    (let* ((url-request-method verb)
-           (url-user-agent (encode-coding-string chirp-x-user-agent 'us-ascii))
-           (url-privacy-level nil)
-           (url-mime-accept-string "*/*")
-           (url-mime-charset-string nil)
-           (url-mime-language-string nil)
-           (url-extensions-header nil)
-           (url-request-extra-headers (chirp-x--headers creds content-type transaction-id))
-           (url-request-data bytes)
-           (url-max-redirections 0)
-           (url-http-attempt-keepalives (and (eq method 'get) url-http-attempt-keepalives))
-           timer
-           finished
-           (buffer (url-retrieve
-                    url (lambda (status)
-                          (let ((response (current-buffer)))
-                            (unless finished
-                              (setq finished t)
-                              (when timer (cancel-timer timer))
-                              (let ((result
-                                     (unwind-protect
-                                         (condition-case err
-                                             (chirp-x--decode-response
-                                              status allow-empty (unless query-p method))
-                                           (error (list :error (chirp-redact-http-error
-                                                                (error-message-string err)))))
-                                       (when (buffer-live-p response)
-                                         (kill-buffer response)))))
-                                (if (eq (car result) :success)
-                                    (let ((chirp-response-session (chirp-x-session-key creds)))
-                                      (funcall callback (cadr result)))
-                                  (funcall (or errback #'chirp--message-error)
-                                           (chirp-redact-http-error (cadr result))))))))
-                    ;; INHIBIT-COOKIES skips url.el's cookie jar for both request and response.
-                    nil t t)))
-      (when (and (not finished) (buffer-live-p buffer))
-        (with-current-buffer buffer (setq-local url-max-redirections 0))
-        (setq timer
-              (run-at-time
-               65 nil
-               (lambda ()
-                 (unless finished
-                   (setq finished t)
-                   (when (buffer-live-p buffer)
-                     (when-let* ((process (get-buffer-process buffer))) (delete-process process))
-                     (kill-buffer buffer))
-                   (funcall (or errback #'chirp--message-error)
-                            (if (and (eq method 'post) (not query-p))
-                                (chirp-x-unknown-write-outcome "X request timed out")
-                              "X request timed out")))))))
-      buffer)))
+    (chirp-http-request
+     url
+     :method verb
+     :headers (chirp-x--headers creds content-type transaction-id)
+     :data bytes
+     :user-agent chirp-x-user-agent
+     :timeout 65
+     :keepalive (eq method 'get)
+     :on-response
+     (lambda (status)
+       (let ((result
+              (condition-case err
+                  (chirp-x--decode-response
+                   status allow-empty (unless query-p method))
+                (error (list :error (chirp-redact-http-error
+                                     (error-message-string err)))))))
+         (lambda ()
+           (if (eq (car result) :success)
+               (let ((chirp-response-session (chirp-x-session-key creds)))
+                 (funcall callback (cadr result)))
+             (funcall (or errback #'chirp--message-error)
+                      (chirp-redact-http-error (cadr result)))))))
+     :on-timeout
+     (lambda ()
+       (funcall (or errback #'chirp--message-error)
+                (if (and (eq method 'post) (not query-p))
+                    (chirp-x-unknown-write-outcome "X request timed out")
+                  "X request timed out"))))))
 
 (cl-defun chirp-x--signed-request
     (url method callback &key data content-type errback allow-empty query-p credentials required)

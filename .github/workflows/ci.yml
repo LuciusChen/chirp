@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        emacs_version: ['29.1', '30.1', 'snapshot']
+    continue-on-error: ${{ matrix.emacs_version == 'snapshot' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: purcell/setup-emacs@master
+        with:
+          version: ${{ matrix.emacs_version }}
+
+      - name: Install dependencies
+        if: matrix.emacs_version != 'snapshot'
+        run: |
+          emacs -Q -batch --eval "(progn \
+            (require 'package) \
+            (setq package-install-upgrade-built-in t) \
+            (package-initialize) \
+            (let ((need-transient (not (package-installed-p 'transient '(0 4 3)))) \
+                  (need-lint (string= \"${{ matrix.emacs_version }}\" \"30.1\"))) \
+              (when (or need-transient need-lint) \
+                (when need-lint \
+                  (add-to-list 'package-archives '(\"melpa\" . \"https://melpa.org/packages/\") t)) \
+                (package-refresh-contents) \
+                (when need-transient \
+                  (package-install (cadr (assq 'transient package-archive-contents)) t)) \
+                (when need-lint \
+                  (package-install 'package-lint t)))))"
+
+      - name: Byte-compile
+        run: make compile
+
+      - name: Checkdoc
+        run: make checkdoc
+
+      - name: Package-lint
+        if: matrix.emacs_version == '30.1'
+        run: make package-lint
+
+      - name: ERT test suite
+        run: make test
+
+      - name: Whitespace check
+        run: git diff --check "$(git hash-object -t tree /dev/null)"

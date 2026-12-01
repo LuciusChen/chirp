@@ -58,12 +58,13 @@
 
 (defun chirp--clear-session-state ()
   "Clear Chirp's in-memory caches and optimistic state."
+  (chirp-x-clear-credential-cache)
   (chirp-backend-clear-cache t)
+  (chirp-media-clear-memory-caches)
   (chirp-notifications-reset)
   (chirp-actions-reset-session)
-  (clrhash chirp-quoted-tweet-cache)
-  (clrhash chirp-tweet-state-overrides)
-  (setq chirp-pending-tweet-states (make-hash-table :test #'equal)))
+  (chirp-timeline-reset-session)
+  (chirp-core-reset-session))
 
 (defun chirp--clipboard-cookies ()
   "Return `(AUTH-TOKEN . CT0)' parsed from clipboard cURL or Cookie text, or nil."
@@ -304,9 +305,11 @@ for the source of the imported session."
   (setq chirp--login-attempt nil)
   (chirp-x-clear-credentials)
   (chirp--clear-session-state)
-  (if (chirp-x-credentials)
-      (message "Removed saved Chirp auth file (credentials still provided by environment or auth-source).")
-    (message "Signed out of Chirp.")))
+  (let ((remaining (chirp-x-credentials)))
+    (chirp-x-clear-credential-cache)
+    (if remaining
+        (message "Removed saved Chirp auth file (credentials still provided by environment or auth-source).")
+      (message "Signed out of Chirp."))))
 
 ;;;###autoload
 (defun chirp ()

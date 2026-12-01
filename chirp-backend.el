@@ -437,12 +437,16 @@ When zero or negative, the in-memory read cache is disabled."
 (defvar chirp-backend--read-session-generation 0
   "Monotonic counter incremented when the active read session changes.")
 
+(defvar chirp-backend--viewer-identity nil
+  "Cached `(SESSION-KEY . HANDLE)' pair from the most recent `whoami' response.")
+
 (defun chirp-backend-clear-cache (&optional session-change)
-  "Clear cached reads and detach pending reads, discarding them on SESSION-CHANGE."
+  "Clear the read cache and detach in-flight work, dropping it on SESSION-CHANGE."
   (interactive)
   (when session-change
-    (cl-incf chirp-backend--read-session-generation))
-  (clrhash chirp-backend--read-cache)
+    (cl-incf chirp-backend--read-session-generation)
+    (setq chirp-backend--viewer-identity nil))
+  (chirp-cache-clear chirp-backend--read-cache)
   (clrhash chirp-backend--pending-read-requests))
 
 (defun chirp-backend--normalize-handle (handle)
@@ -522,16 +526,17 @@ When zero or negative, the in-memory read cache is disabled."
 
 (defun chirp-backend--dispatch-read (requesters outcome &rest args)
   "Notify REQUESTERS of OUTCOME (`success' or `error') with ARGS."
-  (dolist (requester requesters)
-    (condition-case err
-        (if-let* ((callback (if (eq outcome 'success)
-                                (car requester)
-                              (cdr requester))))
-            (apply callback (copy-tree args))
-          (message "%s" (car args)))
-      (error
-       (display-warning 'chirp-backend
-                        (format "Read callback failed: %s" (error-message-string err)))))))
+  (let ((shared (cdr requesters)))
+    (dolist (requester requesters)
+      (condition-case err
+          (if-let* ((callback (if (eq outcome 'success)
+                                  (car requester)
+                                (cdr requester))))
+              (apply callback (if shared (copy-tree args) args))
+            (message "%s" (car args)))
+        (error
+         (display-warning 'chirp-backend
+                          (format "Read callback failed: %s" (error-message-string err))))))))
 
 (defun chirp-backend--cached-read (key fetcher callback &optional errback)
   "Fetch KEY via FETCHER and serve CALLBACK from the short-lived read cache.
@@ -547,7 +552,7 @@ FETCHER is called with success and error callbacks."
         (pending (gethash key chirp-backend--pending-read-requests))
         (waiters (list (cons callback errback))))
     (cond
-     ((null key) (funcall fetcher callback (or errback (lambda (reason) (message "%s" reason)))))
+     ((null key) (funcall fetcher callback (or errback #'chirp--message-error)))
      (entry (funcall callback (copy-tree (plist-get entry :value))
                      (copy-tree (plist-get entry :envelope))))
      (pending (nconc (plist-get pending :waiters) waiters))
@@ -573,21 +578,24 @@ FETCHER is called with success and error callbacks."
                (lambda (value envelope)
                  (when-let* ((taken (take-waiters)))
                    (when (and (car taken) (> chirp-backend-read-cache-ttl 0))
-                     (chirp-cache-put key
-                                      (list :value (copy-tree value)
-                                            :envelope (copy-tree envelope)
-                                            :expires-at (+ (float-time)
-                                                           chirp-backend-read-cache-ttl))
-                                      chirp-backend--read-cache))
+                     (let ((now (float-time)))
+                       (when (>= (hash-table-count chirp-backend--read-cache) 64)
+                         (chirp-cache-sweep
+                          chirp-backend--read-cache
+                          (lambda (_ entry)
+                            (not (chirp-backend--cache-entry-live-p entry now)))))
+                       (chirp-cache-put key
+                                        (list :value (copy-tree value)
+                                              :envelope (copy-tree envelope)
+                                              :expires-at (+ now chirp-backend-read-cache-ttl))
+                                        chirp-backend--read-cache)))
                    (chirp-backend--dispatch-read (cdr taken) 'success value envelope)))
                #'fail)
             (error (fail (error-message-string err))))))))))
 
 (defun chirp-backend--codepoint-in-ranges-p (codepoint ranges)
   "Return non-nil when CODEPOINT belongs to one of RANGES."
-  (cl-some (lambda (range)
-             (<= (car range) codepoint (cdr range)))
-           ranges))
+  (cl-some (lambda (range) (<= (car range) codepoint (cdr range))) ranges))
 
 (defun chirp-backend--emoji-base-p (codepoint)
   "Return non-nil when CODEPOINT can start an emoji sequence."
@@ -657,14 +665,20 @@ FETCHER is called with success and error callbacks."
   (let ((index start)
         (weight 0))
     (while (< index end)
-      (if-let* ((emoji-end
-                 (chirp-backend--emoji-sequence-end text index end)))
-          (setq weight (+ weight 2)
-                index emoji-end)
-        (setq weight
-              (+ weight
-                 (chirp-backend--tweet-character-weight (aref text index)))
-              index (1+ index))))
+      (let ((cp (aref text index)))
+        ;; Skip emoji matching for ASCII except keycap starters (#, *, 0-9).
+        (if (and (< cp 128)
+                 (not (or (= cp ?#) (= cp ?*) (<= ?0 cp ?9))))
+            (setq weight (1+ weight)
+                  index (1+ index))
+          (if-let* ((emoji-end
+                     (chirp-backend--emoji-sequence-end text index end)))
+              (setq weight (+ weight 2)
+                    index emoji-end)
+            (setq weight
+                  (+ weight
+                     (chirp-backend--tweet-character-weight cp))
+                  index (1+ index))))))
     weight))
 
 (defun chirp-backend--trim-tweet-url-end (text start end)
@@ -1029,7 +1043,7 @@ ERRBACK receives a single human-readable string."
     (nreverse tweets)))
 
 (defun chirp-backend--timeline-entries (instructions)
-  "Return entries from add, replace and module updates in INSTRUCTIONS."
+  "Return timeline entries from add, replace, and module data in INSTRUCTIONS."
   (cl-loop for instruction in instructions
            append (or (chirp-get instruction "entries")
                       (when-let* ((items (chirp-get instruction "moduleItems")))
@@ -1083,6 +1097,14 @@ When USERS is non-nil, collect profile entries instead of posts."
     (funcall callback (if rest (seq-take items limit) items)
              (and next `(("pagination" . (("nextCursor" . ,next))))))))
 
+(defun chirp-backend--with-local-cursor (cursor limit callback remote-fn)
+  "Serve local buffered CURSOR page up to LIMIT to CALLBACK, else run REMOTE-FN."
+  (if (consp cursor)
+      (chirp-backend--deliver-page (plist-get cursor :remaining)
+                                   (plist-get cursor :remote)
+                                   limit callback)
+    (funcall remote-fn)))
+
 (defun chirp-backend-refreshed-page (items cursor previous)
   "Return (POSTS . CONTINUATION) for refreshed ITEMS and CURSOR.
 Include the entire downloaded response in POSTS.  Keep unread items from
@@ -1104,31 +1126,32 @@ FOCUS-ID identifies the post that must appear first on this page.
 USERS selects profile entries."
   (let* ((cursor (cdr (assoc "cursor" variables)))
          (error-fn (or errback #'chirp--message-error)))
-    (if (consp cursor)
-        (chirp-backend--deliver-page (plist-get cursor :remaining) (plist-get cursor :remote)
-                                     limit callback)
-      (let ((operation (chirp-backend--operation operation-key)))
-        (chirp-x-graphql-request
-         operation variables
-         (lambda (payload)
-           (condition-case err
-               (pcase-let ((`(,tweets . ,next)
-                            (chirp-backend--timeline-page
-                             payload paths (or label (plist-get operation :name)) users)))
-                 (when focus-id
-                   (if-let* ((focus (seq-find (lambda (tweet)
-                                                (or (equal (plist-get tweet :id) focus-id)
-                                                    (equal (plist-get tweet :wrapper-id) focus-id)))
-                                              tweets)))
-                       (pcase-let ((`(,parents . ,others)
-                                    (chirp-thread-context focus (remq focus tweets))))
-                         ;; Keep the returned conversation context on the first page.
-                         (setq tweets (cons focus (append parents others))
-                               limit (max limit (1+ (length parents)))))
-                     (error "X did not return tweet %s in its thread" focus-id)))
-                 (chirp-backend--deliver-page tweets (unless (equal next cursor) next) limit callback))
-             (error (funcall error-fn (error-message-string err)))))
-         :errback error-fn)))))
+    (chirp-backend--with-local-cursor
+     cursor limit callback
+     (lambda ()
+       (let ((operation (chirp-backend--operation operation-key)))
+         (chirp-x-graphql-request
+          operation variables
+          (lambda (payload)
+            (condition-case err
+                (pcase-let ((`(,tweets . ,next)
+                             (chirp-backend--timeline-page
+                              payload paths (or label (plist-get operation :name)) users)))
+                  (when focus-id
+                    (if-let* ((focus (seq-find (lambda (tweet)
+                                                 (or (equal (plist-get tweet :id) focus-id)
+                                                     (equal (plist-get tweet :wrapper-id) focus-id)))
+                                               tweets)))
+                        (pcase-let ((`(,parents . ,others)
+                                     (chirp-thread-context focus (remq focus tweets))))
+                          ;; Keep the returned conversation context on the first page.
+                          (setq tweets (cons focus (append parents others))
+                                limit (max limit (1+ (length parents)))))
+                      (error "X did not return tweet %s in its thread" focus-id)))
+                  (chirp-backend--deliver-page
+                   tweets (chirp-next-page-cursor cursor next) limit callback))
+              (error (funcall error-fn (error-message-string err)))))
+          :errback error-fn))))))
 
 (defun chirp-backend-feed
     (callback &optional following errback max-results cursor tag)
@@ -1224,29 +1247,29 @@ pagination.  TAG selects a topic on Home."
 ERRBACK handles failures, MAX-RESULTS limits the page, and CURSOR continues it.
 TAB selects All (the default), Mentions, or Verified."
   (let ((limit (chirp-backend--timeline-limit max-results))
-        (error-fn (or errback (lambda (message) (message "%s" message)))))
-    (if (consp cursor)
-        (chirp-backend--deliver-page (plist-get cursor :remaining) (plist-get cursor :remote)
-                                     limit callback)
-      (chirp-x-graphql-request
-       (chirp-backend--operation 'notifications)
-       `(("timeline_type" . ,(or tab "All"))
-         ("count" . ,limit)
-         ,@(when cursor `(("cursor" . ,cursor))))
-       (lambda (payload)
-         (if-let* ((viewer (chirp-get-in payload '("data" "viewer_v2" "user_results" "result")))
-                   (timeline (chirp-get-in viewer '("notification_timeline" "timeline")))
-                   (instructions (assoc-string "instructions" timeline)))
-             (let* ((viewer-id (chirp-get viewer "rest_id"))
-                    (entries (chirp-backend--timeline-entries (cdr instructions)))
-                    (notifications (cl-mapcan (lambda (entry)
-                                                (chirp-backend--entry-notifications entry viewer-id))
-                                              entries))
-                    (next-cursor (chirp-backend--timeline-next-cursor entries)))
-               (chirp-backend--deliver-page
-                notifications (unless (equal next-cursor cursor) next-cursor) limit callback))
-           (funcall error-fn "X did not return a notification timeline")))
-       :errback error-fn))))
+        (error-fn (or errback #'chirp--message-error)))
+    (chirp-backend--with-local-cursor
+     cursor limit callback
+     (lambda ()
+       (chirp-x-graphql-request
+        (chirp-backend--operation 'notifications)
+        `(("timeline_type" . ,(or tab "All"))
+          ("count" . ,limit)
+          ,@(when cursor `(("cursor" . ,cursor))))
+        (lambda (payload)
+          (if-let* ((viewer (chirp-get-in payload '("data" "viewer_v2" "user_results" "result")))
+                    (timeline (chirp-get-in viewer '("notification_timeline" "timeline")))
+                    (instructions (assoc-string "instructions" timeline)))
+              (let* ((viewer-id (chirp-get viewer "rest_id"))
+                     (entries (chirp-backend--timeline-entries (cdr instructions)))
+                     (notifications (cl-mapcan (lambda (entry)
+                                                 (chirp-backend--entry-notifications entry viewer-id))
+                                               entries))
+                     (next-cursor (chirp-backend--timeline-next-cursor entries)))
+                (chirp-backend--deliver-page
+                 notifications (chirp-next-page-cursor cursor next-cursor) limit callback))
+            (funcall error-fn "X did not return a notification timeline")))
+        :errback error-fn)))))
 
 (defun chirp-backend--saved-page (state-key callback tweets envelope)
   "Mark TWEETS with STATE-KEY and pass them and ENVELOPE to CALLBACK."
@@ -1368,9 +1391,6 @@ ERRBACK receives request failures."
                         (format "X did not return a translation (%s)" state)
                       "X did not return a translation")))))
      :errback error-fn))))
-
-(defvar chirp-backend--viewer-identity nil
-  "Session and handle returned by X for its viewer.")
 
 (defun chirp-backend-viewer-handle ()
   "Return the current session's verified handle, when already known."
@@ -1646,15 +1666,9 @@ CURSOR continues a previously fetched thread."
      callback
      errback)))
 
-(defun chirp-backend-tweet (tweet-id callback &optional errback)
-  "Fetch TWEET-ID and call CALLBACK, or ERRBACK on failure."
-  (chirp-backend-thread
-   tweet-id
-   (lambda (tweets envelope) (funcall callback (car tweets) envelope))
-   errback))
-
-(defun chirp-backend-article (tweet-id callback &optional errback)
-  "Fetch article content for TWEET-ID and call CALLBACK, or ERRBACK on failure."
+(defun chirp-backend--fetch-tweet-result (tweet-id callback &optional errback)
+  "Fetch single post TWEET-ID via `TweetResultByRestId'.
+CALLBACK receives the normalized tweet and ERRBACK receives errors."
   (chirp-backend--cached-read
    (chirp-backend--article-cache-key tweet-id)
    (lambda (success error)
@@ -1668,12 +1682,44 @@ CURSOR continues a previously fetched thread."
         (let ((tweet (chirp-normalize-tweet
                       (chirp-get-in
                        payload '("data" "tweetResult" "result")))))
-          (if (chirp-tweet-article-body tweet)
+          (if (plist-get tweet :id)
               (funcall success tweet nil)
-            (funcall error "X did not return article content"))))
+            (funcall error "X did not return tweet details"))))
       :errback error))
    callback
    errback))
+
+(defun chirp-backend-tweet (tweet-id callback &optional errback)
+  "Fetch TWEET-ID and call CALLBACK, or ERRBACK on failure.
+Coalesces onto an active or cached thread fetch for TWEET-ID when present;
+otherwise uses the lightweight single-tweet operation."
+  (let* ((id (chirp-backend--tweet-id-from-target tweet-id))
+         (limit (chirp-backend--timeline-limit chirp-thread-max-results))
+         (thread-key (and id (list :thread id limit))))
+    (cond
+     ((not id)
+      (funcall (or errback #'chirp--message-error)
+               "Tweet target does not contain a numeric ID"))
+     ((and (equal (chirp-x-session-key) chirp-backend--read-session)
+           (or (chirp-backend--cached-result thread-key)
+               (gethash thread-key chirp-backend--pending-read-requests)))
+      (chirp-backend-thread
+       id
+       (lambda (tweets envelope) (funcall callback (car tweets) envelope))
+       errback))
+     (t
+      (chirp-backend--fetch-tweet-result id callback errback)))))
+
+(defun chirp-backend-article (tweet-id callback &optional errback)
+  "Fetch article content for TWEET-ID and call CALLBACK, or ERRBACK on failure."
+  (let ((error-fn (or errback #'chirp--message-error)))
+    (chirp-backend--fetch-tweet-result
+     tweet-id
+     (lambda (tweet envelope)
+       (if (chirp-tweet-article-body tweet)
+           (funcall callback tweet envelope)
+         (funcall error-fn "X did not return article content")))
+     error-fn)))
 
 (defun chirp-backend-user (handle callback &optional errback)
   "Fetch profile data for HANDLE and call CALLBACK, or ERRBACK on failure."
@@ -1718,23 +1764,23 @@ CURSOR continues a previously fetched thread."
 ERRBACK receives failures.  MAX-RESULTS and CURSOR select the page."
   (let ((limit (chirp-backend--timeline-limit (or max-results chirp-profile-post-limit)))
         (users (memq operation '(followers profile-following))))
-    (if (consp cursor)
-        (chirp-backend--deliver-page (plist-get cursor :remaining) (plist-get cursor :remote)
-                                     limit callback)
-      (chirp-backend--cached-read
-       (when (or users (and (null cursor) (not (eq operation 'likes))))
-         (list :user (chirp-backend--normalize-handle handle) operation limit cursor))
-       (lambda (success fail)
-         (chirp-backend-user
-          handle
-          (lambda (user _envelope)
-            (if-let* ((id (plist-get user :id)))
-                (chirp-backend--request-timeline
-                 operation (chirp-backend--profile-timeline-variables operation id limit cursor)
-                 chirp-backend--user-timeline-paths limit success :errback fail :users users)
-              (funcall fail "X profile did not include a user ID")))
-          fail))
-       callback errback))))
+    (chirp-backend--with-local-cursor
+     cursor limit callback
+     (lambda ()
+       (chirp-backend--cached-read
+        (when (or users (and (null cursor) (not (eq operation 'likes))))
+          (list :user (chirp-backend--normalize-handle handle) operation limit cursor))
+        (lambda (success fail)
+          (chirp-backend-user
+           handle
+           (lambda (user _envelope)
+             (if-let* ((id (plist-get user :id)))
+                 (chirp-backend--request-timeline
+                  operation (chirp-backend--profile-timeline-variables operation id limit cursor)
+                  chirp-backend--user-timeline-paths limit success :errback fail :users users)
+               (funcall fail "X profile did not include a user ID")))
+           fail))
+        callback errback)))))
 
 (defun chirp-backend-user-posts (handle callback &optional errback max-results cursor)
   "Fetch posts for HANDLE and call CALLBACK, reporting failures to ERRBACK.
@@ -1747,7 +1793,7 @@ MAX-RESULTS sets the page size, and CURSOR selects the next page."
   (chirp-backend--profile-timeline 'user-replies handle callback errback max-results cursor))
 
 (defun chirp-backend-user-highlights (handle callback &optional errback max-results cursor)
-  "Fetch highlights for HANDLE and call CALLBACK, reporting failures to ERRBACK.
+  "Fetch highlighted posts for HANDLE and call CALLBACK, or ERRBACK on error.
 MAX-RESULTS sets the page size, and CURSOR selects the next page."
   (chirp-backend--profile-timeline 'user-highlights handle callback errback max-results cursor))
 
