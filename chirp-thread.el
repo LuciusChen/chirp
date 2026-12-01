@@ -157,8 +157,6 @@ the focus in conversation order."
          (buffer (or buffer (chirp-buffer)))
          (refresh (lambda ()
                     (chirp-backend-invalidate-thread request-target)
-                    (when focus-id
-                      (chirp-backend-invalidate-article focus-id))
                     (chirp-thread-open request-target focus-id buffer)))
          (saved-ordered nil)
          (ancestors nil)
@@ -254,18 +252,23 @@ the focus in conversation order."
                         (or (chirp-tweet-article-body prefetched-article t)
                             (not (chirp-tweet-article-body focus))
                             (not ready)))
-               ;; Keep the thread response's author, metrics and viewer state.
-               (setq focus (copy-sequence focus))
-               (dolist (key '(:article-title :article-url :article-cover-url :article-preview
-                              :article-body :article-text))
-                 (when-let* ((value (plist-get prefetched-article key))
-                             ((or (not (eq prefetched-article tweet-or-url))
-                                  (memq key '(:article-body :article-text))
-                                  (not (plist-get focus key)))))
-                   (setq focus (plist-put focus key value))))
-               (setq focus (plist-put focus :article-plain-p
-                                      (not (chirp-tweet-article-body prefetched-article t))))
-               (setq saved-ordered (cons focus (cdr saved-ordered))))))
+               ;; Keep the thread response's author, metrics and viewer state,
+               ;; and keep `all-tweets' aligned so later repartitions preserve
+               ;; in-place metric/translation updates on the focus post.
+               (let ((original focus))
+                 (setq focus (copy-sequence focus))
+                 (dolist (key '(:article-title :article-url :article-cover-url :article-preview
+                                :article-body :article-text))
+                   (when-let* ((value (plist-get prefetched-article key))
+                               ((or (not (eq prefetched-article tweet-or-url))
+                                    (memq key '(:article-body :article-text))
+                                    (not (plist-get focus key)))))
+                     (setq focus (plist-put focus key value))))
+                 (setq focus (plist-put focus :article-plain-p
+                                        (not (chirp-tweet-article-body prefetched-article t))))
+                 (setq saved-ordered (cons focus (cdr saved-ordered)))
+                 (when (eq (car all-tweets) original)
+                   (setq all-tweets (cons focus (cdr all-tweets))))))))
          (handle-article-success (article-tweet _envelope)
            (when (chirp-request-current-p buffer token)
              (setq prefetched-article article-tweet)

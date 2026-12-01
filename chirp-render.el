@@ -1192,8 +1192,14 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
 
 (defun chirp-render-refresh-entries (changes)
   "Redraw entries affected by CHANGES, a list of post IDs and media paths."
-  (chirp-render--refit-entries
-   (lambda (fit) (seq-some (lambda (key) (member key changes)) (nth 4 fit)))))
+  (let ((lookup (when (> (length changes) 4)
+                  (let ((table (make-hash-table :test #'equal :size (length changes))))
+                    (dolist (item changes) (puthash item t table))
+                    table))))
+    (chirp-render--refit-entries
+     (if lookup
+         (lambda (fit) (seq-some (lambda (key) (gethash key lookup)) (nth 4 fit)))
+       (lambda (fit) (seq-some (lambda (key) (member key changes)) (nth 4 fit)))))))
 
 (defun chirp-render--refit-window ()
   "Refit entries when window width or buffer text scale changes."
@@ -1464,6 +1470,15 @@ Indent the card with PREFIX."
 
 (defvar-local chirp-render--last-tweet nil
   "Last tweet rendered in the current list.")
+
+(defun chirp-render--reset-render-state ()
+  "Reset per-render layout and reply-chain locals before a full redraw."
+  (setq-local chirp-render--reply-parents nil
+              chirp-render--last-tweet nil
+              chirp-render--layout-width nil
+              chirp-render--layout-scale 0))
+
+(add-hook 'chirp--before-render-hook #'chirp-render--reset-render-state)
 
 (defun chirp-render-insert-tweet-list (tweets &optional previous focus-id filtered)
   "Insert TWEETS, continuing the adjacent reply chain ending at PREVIOUS.

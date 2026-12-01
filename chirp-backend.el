@@ -437,11 +437,15 @@ When zero or negative, the in-memory read cache is disabled."
 (defvar chirp-backend--read-session-generation 0
   "Monotonic counter incremented when the active read session changes.")
 
+(defvar chirp-backend--viewer-identity nil
+  "Cached `(SESSION-KEY . HANDLE)' pair from the most recent `whoami' response.")
+
 (defun chirp-backend-clear-cache (&optional session-change)
   "Clear cached reads and detach pending reads, discarding them on SESSION-CHANGE."
   (interactive)
   (when session-change
-    (cl-incf chirp-backend--read-session-generation))
+    (cl-incf chirp-backend--read-session-generation)
+    (setq chirp-backend--viewer-identity nil))
   (clrhash chirp-backend--read-cache)
   (clrhash chirp-backend--pending-read-requests))
 
@@ -522,16 +526,17 @@ When zero or negative, the in-memory read cache is disabled."
 
 (defun chirp-backend--dispatch-read (requesters outcome &rest args)
   "Notify REQUESTERS of OUTCOME (`success' or `error') with ARGS."
-  (dolist (requester requesters)
-    (condition-case err
-        (if-let* ((callback (if (eq outcome 'success)
-                                (car requester)
-                              (cdr requester))))
-            (apply callback (copy-tree args))
-          (message "%s" (car args)))
-      (error
-       (display-warning 'chirp-backend
-                        (format "Read callback failed: %s" (error-message-string err)))))))
+  (let ((shared (cdr requesters)))
+    (dolist (requester requesters)
+      (condition-case err
+          (if-let* ((callback (if (eq outcome 'success)
+                                  (car requester)
+                                (cdr requester))))
+              (apply callback (if shared (copy-tree args) args))
+            (message "%s" (car args)))
+        (error
+         (display-warning 'chirp-backend
+                          (format "Read callback failed: %s" (error-message-string err))))))))
 
 (defun chirp-backend--cached-read (key fetcher callback &optional errback)
   "Fetch KEY via FETCHER and serve CALLBACK from the short-lived read cache.
@@ -573,12 +578,17 @@ FETCHER is called with success and error callbacks."
                (lambda (value envelope)
                  (when-let* ((taken (take-waiters)))
                    (when (and (car taken) (> chirp-backend-read-cache-ttl 0))
-                     (chirp-cache-put key
-                                      (list :value (copy-tree value)
-                                            :envelope (copy-tree envelope)
-                                            :expires-at (+ (float-time)
-                                                           chirp-backend-read-cache-ttl))
-                                      chirp-backend--read-cache))
+                     (let ((now (float-time)))
+                       (when (>= (hash-table-count chirp-backend--read-cache) 64)
+                         (chirp-cache-sweep
+                          chirp-backend--read-cache
+                          (lambda (_ entry)
+                            (not (chirp-backend--cache-entry-live-p entry now)))))
+                       (chirp-cache-put key
+                                        (list :value (copy-tree value)
+                                              :envelope (copy-tree envelope)
+                                              :expires-at (+ now chirp-backend-read-cache-ttl))
+                                        chirp-backend--read-cache)))
                    (chirp-backend--dispatch-read (cdr taken) 'success value envelope)))
                #'fail)
             (error (fail (error-message-string err))))))))))
@@ -1368,9 +1378,6 @@ ERRBACK receives request failures."
                         (format "X did not return a translation (%s)" state)
                       "X did not return a translation")))))
      :errback error-fn))))
-
-(defvar chirp-backend--viewer-identity nil
-  "Session and handle returned by X for its viewer.")
 
 (defun chirp-backend-viewer-handle ()
   "Return the current session's verified handle, when already known."

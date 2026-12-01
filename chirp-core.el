@@ -248,6 +248,15 @@ commands still work, and displays alt text when X provides it."
 (defvar chirp-deleted-posts (make-hash-table :test #'equal)
   "IDs of posts whose deletion X confirmed during this Emacs session.")
 
+(defvar chirp--session-generation 0
+  "Monotonic counter incremented whenever the active Chirp session resets.")
+
+(defvar chirp--before-render-hook nil
+  "Hook run inside `chirp-render-into-buffer' right before redrawing content.")
+
+(defvar chirp--after-render-hook nil
+  "Hook run inside `chirp-render-into-buffer' after redrawing content.")
+
 (defun chirp-post-deleted-p (tweet)
   "Return non-nil if X confirmed deletion of TWEET."
   (gethash (plist-get tweet :id) chirp-deleted-posts))
@@ -271,12 +280,98 @@ commands still work, and displays alt text when X provides it."
 (defconst chirp--quoted-tweet-fetch-failed (make-symbol "chirp-quoted-tweet-fetch-failed")
   "Sentinel value used when quoted tweet enrichment fails.")
 
-(defun chirp-cache-put (key value table)
-  "Store KEY and VALUE in TABLE, evicting an entry when at capacity."
-  (when (and (>= (hash-table-count table) 512) (not (gethash key table)))
-    (catch 'evicted
-      (maphash (lambda (old _) (remhash old table) (throw 'evicted t)) table)))
-  (puthash key value table))
+(defconst chirp--cache-missing (make-symbol "chirp-cache-missing")
+  "Sentinel distinguishing absent keys from stored nil values in caches.")
+
+(defvar chirp--cache-queues (make-hash-table :test #'eq :weakness 'key)
+  "Map bounded cache hash tables to their `(HEAD . TAIL)' FIFO eviction queues.")
+
+(defun chirp-cache-put (key value table &optional limit)
+  "Store KEY and VALUE in TABLE, evicting the oldest entry past LIMIT.
+LIMIT defaults to 512.  Supports storing nil values and external `clrhash'."
+  (let* ((cap (max 1 (or limit 512)))
+         (present (not (eq (gethash key table chirp--cache-missing)
+                           chirp--cache-missing)))
+         (queue (or (gethash table chirp--cache-queues)
+                    (puthash table (cons nil nil) chirp--cache-queues))))
+    (unless present
+      (while (>= (hash-table-count table) cap)
+        (let ((evicted nil))
+          (while (and (not evicted) (car queue))
+            (let ((old (pop (car queue))))
+              (unless (car queue) (setcdr queue nil))
+              (unless (eq (gethash old table chirp--cache-missing)
+                          chirp--cache-missing)
+                (remhash old table)
+                (setq evicted t))))
+          (unless evicted
+            ;; Fallback if entries were inserted without `chirp-cache-put'.
+            (catch 'done
+              (maphash (lambda (old _) (remhash old table) (throw 'done t))
+                       table)))))
+      (let ((cell (list key)))
+        (if (cdr queue)
+            (setcdr (cdr queue) cell)
+          (setcar queue cell))
+        (setcdr queue cell)))
+    (puthash key value table)))
+
+(defun chirp-cache-sweep (table predicate)
+  "Remove all entries from TABLE for which PREDICATE(KEY VALUE) is non-nil."
+  (let (stale)
+    (maphash (lambda (k v)
+               (when (funcall predicate k v)
+                 (push k stale)))
+             table)
+    (dolist (k stale)
+      (remhash k table))
+    (length stale)))
+
+(defun chirp-core-reset-session ()
+  "Clear core per-session caches and advance `chirp--session-generation'."
+  (cl-incf chirp--session-generation)
+  (clrhash chirp-quoted-tweet-cache)
+  (clrhash chirp-tweet-state-overrides)
+  (clrhash chirp-deleted-posts)
+  (clrhash chirp-pending-tweet-states))
+
+(defun chirp-map-session-views (session fn &optional extra-buffer)
+  "Call FN in every live `chirp-view-mode' buffer matching SESSION.
+With EXTRA-BUFFER, include it even when its `chirp-view-session' is nil."
+  (dolist (buffer (buffer-list))
+    (when (buffer-live-p buffer)
+      (with-current-buffer buffer
+        (when (and (derived-mode-p 'chirp-view-mode)
+                   (or (equal chirp-view-session session)
+                       (and extra-buffer (eq buffer extra-buffer)
+                            (null chirp-view-session))))
+          (funcall fn buffer))))))
+
+(cl-defun chirp-defer-in-view
+    (fn &key (window (selected-window)) (buffer (window-buffer window))
+        (session (chirp-x-session-key)) check on-inactive)
+  "Run FN on the next event loop if WINDOW, BUFFER, and SESSION stay active.
+Optional CHECK is an additional zero-arg predicate run in BUFFER.
+When the view is no longer active or a minibuffer is open, call ON-INACTIVE."
+  (run-at-time
+   0 nil
+   (lambda ()
+     (if (and (window-live-p window)
+              (buffer-live-p buffer)
+              (eq window (selected-window))
+              (eq buffer (window-buffer window))
+              (not (active-minibuffer-window))
+              (equal session (chirp-x-session-key))
+              (or (null check)
+                  (with-current-buffer buffer (funcall check))))
+         (condition-case err
+             (let ((inhibit-quit nil))
+               (set-buffer buffer)
+               (funcall fn))
+           (quit nil)
+           (user-error (message "%s" (error-message-string err))))
+       (when on-inactive
+         (funcall on-inactive))))))
 
 (defvar chirp-view-mode-map
   (let ((map (make-sparse-keymap)))
@@ -319,7 +414,10 @@ commands still work, and displays alt text when X provides it."
                       (cons (line-beginning-position)
                             (min (point-max) (1+ (line-end-position)))))))
       (if (overlayp chirp--current-entry-overlay)
-          (move-overlay chirp--current-entry-overlay (car bounds) (cdr bounds))
+          (unless (and (eq (overlay-buffer chirp--current-entry-overlay) (current-buffer))
+                       (= (overlay-start chirp--current-entry-overlay) (car bounds))
+                       (= (overlay-end chirp--current-entry-overlay) (cdr bounds)))
+            (move-overlay chirp--current-entry-overlay (car bounds) (cdr bounds)))
         (setq chirp--current-entry-overlay
               (make-overlay (car bounds) (cdr bounds)))
         (overlay-put chirp--current-entry-overlay 'face 'chirp-current-entry)
@@ -533,15 +631,38 @@ revisited later."
   "Return the current buffer's active text scale, or zero at normal size."
   (if text-scale-mode text-scale-mode-amount 0))
 
+(defun chirp--reset-view-state ()
+  "Reset per-view buffer-local slots before a full render in `chirp-view-mode'."
+  (when (timerp chirp--rerender-timer)
+    (cancel-timer chirp--rerender-timer))
+  (when (timerp chirp--scroll-timer)
+    (cancel-timer chirp--scroll-timer))
+  (when (overlayp chirp--current-entry-overlay)
+    (delete-overlay chirp--current-entry-overlay))
+  (setq-local chirp--rerender-timer nil
+              chirp--pending-redraw nil
+              chirp--scroll-timer nil
+              chirp--scroll-windows nil
+              chirp--current-entry-overlay nil
+              chirp--timeline-kind nil
+              chirp--timeline-limit nil
+              chirp--timeline-next-cursor nil
+              chirp--timeline-load-more-function nil
+              chirp--timeline-exhausted-p nil
+              chirp--rerender-function nil
+              chirp--entry-wrap-navigation t
+              chirp--profile-handle nil
+              chirp--profile-view-mode nil
+              chirp--profile-switch-mode-function nil
+              chirp--toggle-hidden-replies-function nil))
+
 (defun chirp-render-into-buffer (buffer title refresh render-fn)
   "Render BUFFER with TITLE using REFRESH and RENDER-FN."
   (with-current-buffer buffer
-    (when (timerp chirp--rerender-timer)
-      (cancel-timer chirp--rerender-timer))
-    (let ((scale (and (derived-mode-p 'chirp-view-mode) (chirp-buffer-text-scale))))
-      (chirp-view-mode)
-      (when (and scale (/= scale (chirp-buffer-text-scale)))
-        (text-scale-set scale)))
+    (if (derived-mode-p 'chirp-view-mode)
+        (chirp--reset-view-state)
+      (chirp-view-mode))
+    (run-hooks 'chirp--before-render-hook)
     (setq-local chirp--view-title title)
     (setq-local chirp--refresh-function refresh)
     (setq-local header-line-format nil)
@@ -550,7 +671,8 @@ revisited later."
       (erase-buffer)
       (funcall render-fn)
       (goto-char (point-min)))
-    (chirp--update-current-entry-overlay)))
+    (chirp--update-current-entry-overlay)
+    (run-hooks 'chirp--after-render-hook)))
 
 (defun chirp-open-paged-list (buffer title refresh fetch key insert-row empty &optional prefetch kind)
   "Open BUFFER with TITLE and REFRESH for a cursor-paginated list.
@@ -614,16 +736,21 @@ KIND identifies the view."
     (with-current-buffer buffer
       (let ((pending chirp--pending-redraw))
         (setq chirp--rerender-timer nil chirp--pending-redraw nil)
-        (when chirp--rerender-function
-          (if (eq pending t)
-              (let ((states (mapcar #'chirp-capture-window-state
-                                    (get-buffer-window-list buffer nil t))))
-                (funcall chirp--rerender-function)
-                (mapc #'chirp-restore-window-state states))
-            (chirp-render-refresh-entries pending)))))))
+        (cond
+         ((and (listp pending) pending
+               (text-property-not-all (point-min) (point-max) 'chirp-render--fit nil))
+          (chirp-render-refresh-entries pending))
+         (chirp--rerender-function
+          (let* ((states (mapcar #'chirp-capture-window-state
+                                 (get-buffer-window-list buffer nil t)))
+                 (anchor (unless states (chirp-capture-point-anchor))))
+            (funcall chirp--rerender-function)
+            (if anchor
+                (chirp-restore-point-anchor anchor)
+              (mapc #'chirp-restore-window-state states)))))))))
 
 (defun chirp-request-rerender (&optional buffer delay change)
-  "Schedule a cached redraw of BUFFER after DELAY seconds of idle time.
+  "Schedule a cached redraw of BUFFER after DELAY seconds.
 DELAY defaults to `chirp-rerender-idle-delay'.  Zero queues an immediate redraw.
 With CHANGE, redraw only entries showing that post ID or waiting for that file."
   (let ((target (or buffer (current-buffer)))
@@ -634,11 +761,24 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
             (setq chirp--pending-redraw t)
           (unless (eq chirp--pending-redraw t)
             (cl-pushnew change chirp--pending-redraw :test #'equal)))
-        (when (timerp chirp--rerender-timer)
-          (cancel-timer chirp--rerender-timer))
-        (setq chirp--rerender-timer
-              (funcall (if (zerop wait) #'run-at-time #'run-with-idle-timer)
-                       wait nil #'chirp--run-pending-redraw target))))))
+        (if (zerop wait)
+            (progn
+              (when (timerp chirp--rerender-timer)
+                (cancel-timer chirp--rerender-timer))
+              (setq chirp--rerender-timer
+                    (run-at-time 0 nil #'chirp--run-pending-redraw target)))
+          ;; When Emacs is already idle (e.g. while curl downloads finish),
+          ;; `run-with-idle-timer' fires immediately with no batching.  Use a
+          ;; short wall-clock batch window so bursts coalesce cleanly.
+          (unless (timerp chirp--rerender-timer)
+            (let* ((idle (current-idle-time))
+                   (idle-secs (and idle (float-time idle))))
+              (setq chirp--rerender-timer
+                    (if (and idle-secs (>= idle-secs wait))
+                        (run-at-time (min wait 0.1) nil
+                                     #'chirp--run-pending-redraw target)
+                      (run-with-idle-timer wait nil
+                                           #'chirp--run-pending-redraw target))))))))))
 
 (defun chirp--text-property-at-point (property)
   "Return PROPERTY at point or before it within the line or at buffer end."
@@ -1670,7 +1810,7 @@ STATE-KEY is the membership flag for the Likes or Bookmarks of SESSION."
 
 (defun chirp-remove-deleted-post (id)
   "Remove the post with confirmed deletion ID from loaded Chirp views."
-  (puthash id t chirp-deleted-posts)
+  (chirp-cache-put id t chirp-deleted-posts)
   (let ((key (cons (chirp-x-session-key) id)))
     (remhash key chirp-tweet-state-overrides)
     (remhash key chirp-quoted-tweet-cache))
@@ -1690,7 +1830,8 @@ STATE-KEY is the membership flag for the Likes or Bookmarks of SESSION."
 (defun chirp-update-tweet-by-id (buffer tweet-id fn &optional rerender)
   "Apply FN to every tweet matching TWEET-ID in BUFFER.
 
-When RERENDER is non-nil, request a lightweight rerender afterwards."
+When RERENDER is `full', schedule a full view redraw; any other non-nil value
+schedules an incremental redraw for TWEET-ID."
   (let (updated)
     (chirp-map-buffer-entries
      buffer
@@ -1701,7 +1842,9 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
            (funcall fn item))))
      'tweet)
     (when (and updated rerender)
-      (chirp-request-rerender buffer))
+      (if (eq rerender 'full)
+          (chirp-request-rerender buffer)
+        (chirp-request-rerender buffer nil tweet-id)))
     updated))
 
 (defun chirp-user-like-p (object)
