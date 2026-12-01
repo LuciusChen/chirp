@@ -55,7 +55,7 @@ Run these with `M-x`. Press `x` or `?` in a Chirp view for the actions menu.
 | `chirp-add-timeline` | Pin a topic, list, or community to your X account. |
 | `chirp-list` | Browse a list you own or follow without pinning it. |
 | `chirp-search` / `chirp-thread` | Search X, or open a thread by post ID or URL. |
-| `chirp-open-url` | Open a supported post, profile, list, or search URL. |
+| `chirp-open-url` | Open a supported X URL (post, profile, list, search, home, bookmarks, or notifications). |
 | `chirp-bookmarks` / `chirp-likes` | Open your bookmarks or likes. |
 | `chirp-me` / `chirp-profile` | Open your own profile or look up someone else. |
 | `chirp-profile-followers` / `chirp-profile-following-users` | See who follows an account or whom it follows. |
@@ -64,7 +64,7 @@ Run these with `M-x`. Press `x` or `?` in a Chirp view for the actions menu.
 
 ### Opening links from other buffers
 
-To open `x.com`, `twitter.com`, `fixupx.com`, and `fxtwitter.com` links from Telega, Org, or another `browse-url` caller, register Chirp as a handler:
+To open `x.com`, `twitter.com`, and proxy links (`fixupx.com`, `fxtwitter.com`, `vxtwitter.com`, `fixvx.com`, `twittpr.com`) from Telega, Org, or another `browse-url` caller, register Chirp as a handler:
 
 ```elisp
 (with-eval-after-load 'browse-url
@@ -105,6 +105,8 @@ Open timelines keep their position and loaded pages. Press `g` for fresh posts. 
 Threads group recommendations under **Related tweets**, after the conversation and its replies.
 
 ![A split-keyboard thread with inline photos and a translated reply, followed by related posts.](screenshots/thread.png)
+
+Profiles show **Posts**, **Replies**, **Highlights**, and **Media** tabs (plus **Likes** on your own profile); press `RET` or click the header’s follower counts or follow button to open those lists or toggle follow.
 
 Long posts open as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently.
 
@@ -176,6 +178,7 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 
 | Option | Default | Controls |
 | --- | --- | --- |
+| `chirp-hide-promoted-posts` | `t` | Hide promoted posts from timelines. |
 | `chirp-highlight-current-entry` | `t` | Highlight the current entry’s header. |
 | `chirp-show-entry-separators` | `t` | Draw a subtle hairline between posts in graphical frames. |
 | `chirp-link-face` | `(link font-lock-constant-face)` | Face for links and inline expansion controls. |
@@ -188,6 +191,8 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 | `chirp-media-download-directory` | `~/Downloads/` | Where to save downloaded files. |
 | `chirp-media-render-from-cache-only` / `chirp-media-prefetch-images` | `t` / `t` | Show cached images immediately and fetch missing previews in the background. Chirp groups downloads so curl can reuse connections. |
 | `chirp-backend-read-cache-ttl` | `15` | Seconds to cache thread, profile, and article reads. |
+
+Run `M-x customize-group RET chirp` to browse all options and faces (including page sizes, cache paths, and video settings), or use `M-x chirp-media-prune-cache` and `M-x chirp-backend-clear-cache` to clear cached data on demand.
 
 ## X API notes
 
