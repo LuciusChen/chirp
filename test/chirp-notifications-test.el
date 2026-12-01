@@ -314,7 +314,7 @@
           (call-interactively (key-binding (kbd "RET")))
           (should (equal opened "user1"))
           (setq opened nil)
-          (call-interactively (key-binding (kbd "A")))
+          (call-interactively (key-binding (kbd "a")))
           (should (equal opened "user1"))
           (setq width 100 shown nil)
           (erase-buffer)

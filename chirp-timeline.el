@@ -579,12 +579,13 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
        (list 'search trimmed))
      buffer)))
 
-(defun chirp-toggle-home-following ()
-  "Toggle between primary Chirp subviews.
+(defun chirp-subview-tab-p ()
+  "Return non-nil when the current view supports cycling subview tabs."
+  (or (functionp chirp--profile-switch-mode-function)
+      (memq (car-safe chirp--timeline-kind) '(notifications search))))
 
-On home, list, community and topic feeds, choose a timeline.
-In search buffers, toggle between Top and Latest results.
-In profiles and Notifications, cycle through the available tabs."
+(defun chirp-cycle-subview ()
+  "Cycle tabs in Profile, Notifications, or Top/Latest Search views."
   (interactive)
   (cond
    ((functionp chirp--profile-switch-mode-function)
@@ -594,13 +595,26 @@ In profiles and Notifications, cycle through the available tabs."
       (`(notifications ,tab)
        (chirp-notifications-open (unless chirp--menu-view (current-buffer))
                                  (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All"))))
-      ((or 'home 'following `(,(or 'list 'topic 'community) . ,_))
-       (chirp-timeline-pick nil))
       (`(search ,query . ,order)
        (chirp-timeline-open-search query (unless chirp--menu-view (current-buffer))
                                    (unless (equal order '("Latest")) "Latest")))
       (_
-       (user-error "Current view does not support TAB switching"))))))
+       (user-error "Current view has no subview tabs"))))))
+
+(defun chirp-toggle-home-following ()
+  "Toggle between primary Chirp subviews.
+
+On home, list, community and topic feeds, choose a timeline.
+In search buffers, toggle between Top and Latest results.
+In profiles and Notifications, cycle through the available tabs."
+  (interactive)
+  (if (chirp-subview-tab-p)
+      (chirp-cycle-subview)
+    (pcase chirp--timeline-kind
+      ((or 'home 'following `(,(or 'list 'topic 'community) . ,_))
+       (chirp-timeline-pick nil))
+      (_
+       (user-error "Current view does not support TAB switching")))))
 
 (provide 'chirp-timeline)
 

@@ -232,7 +232,7 @@ interactive action buttons use `chirp-tweet-action-face'."
                            chirp-author-profile-url
                            ,(format "https://x.com/%s" handle)
                            pointer hand
-                           help-echo "RET: open author profile  a: add to list  C-u a: remove  o: browser"))))
+                           help-echo "RET: open author profile  x +: list member  o: browser"))))
 
 (defun chirp-render--mark-profile-list-region (start end kind handle)
   "Mark the region from START to END as profile list KIND for HANDLE."
@@ -435,7 +435,7 @@ When ACTIVE is non-nil, emphasize the metric."
                    (match-beginning 1) (match-end 1)
                    (list (if mention 'chirp-mention 'chirp-hashtag) tag
                          'face 'chirp-handle-face 'pointer 'hand 'mouse-face 'highlight
-                         'help-echo (if mention "RET: open profile  a: add to list  C-u a: remove" "Search hashtag")))))))
+                         'help-echo (if mention "RET: open profile  x +: list member" "Search hashtag")))))))
           (chirp-render--mark-text-links start end)))
       (insert "\n"))))
 
@@ -1348,7 +1348,7 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
                         'chirp-mention tag
                         'mouse-face 'highlight
                         'pointer 'hand
-                        'help-echo "RET: open profile  a: add to list  C-u a: remove"))))
+                        'help-echo "RET: open profile  x +: list member"))))
 
 (cl-defun chirp-render--insert-tweet
     (tweet &key prefix show-reply-context article-mode reply-parent filtered-rule)

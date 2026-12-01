@@ -46,7 +46,7 @@ Chirp checks credentials in this order:
 
 ## Commands
 
-Run these with `M-x`. Press `x` in a Chirp view for the actions menu.
+Run these with `M-x`. Press `x` or `?` in a Chirp view for the actions menu.
 
 | Command | What it opens or does |
 | --- | --- |
@@ -81,30 +81,30 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | --- | --- |
 | `n` / `p` | Move to the next or previous entry. At the end, `n` loads the next page. |
 | `N` / `g` | Load an older page or retry it / refresh the current view. |
-| `RET` or `t` | Open the item at point. In a thread, activate a “replying to … above” line to jump to the parent post. |
-| `TAB` | Choose a timeline, toggle Top/Latest search results, or cycle profile or notification tabs. |
+| `RET` | Open the item at point. In a thread, activate a “replying to … above” line to jump to the parent post. |
+| `TAB` | Expand or collapse **Show more**, article previews, or filtered replies at point; otherwise cycle profile, notification, or Top/Latest search tabs. |
+| `S-TAB` or `x TAB` | Cycle profile, notification, or Top/Latest search tabs even when point is on a long post. |
 | `x h` / `x s` | Switch timelines / add a pinned timeline. |
-| `x M` | Browse a list you own or follow. |
+| `x M` / `x @` | Browse a list you own or follow / open a profile by handle. |
 | `/` / `i` | Search X with minibuffer history / open notifications. |
 | `q` | Leave the view. Timeline menu buffers keep their position and loaded pages for the current account. |
 | `c` / `r` / `Q` | Compose a post, reply, or quote. |
 | `l` / `R` / `B` | Toggle like, repost, or bookmark. Removing the current post from Likes or Bookmarks moves point to the next post, or the previous one at the end. |
-| `T` | Translate the post inline. |
+| `t` | Translate the post inline. |
+| `a` / `f` | Open the author’s profile / follow, unfollow, or cancel a follow request. |
 | `m` / `D` | Open the first media item / download the item at point or choose one from the post. |
-| `A` / `y` / `o` | Open the author’s profile / copy the post URL / open the item in your browser. |
-| `a` / `C-u a` | Add or remove the author or @mention at point from one of your lists. |
-| `e` or `x e` | Edit the name, description, or visibility of a list you own. |
-| `x +` | Follow, unfollow, or cancel a follow request. |
-| `k` or `x k` | Block or unblock the author. |
-| `x d` | Delete your own post after confirmation. |
-| `S` or `x S` / `x F` | Add a personal mute rule / edit reply filters and mutes. |
-| `x` | Show the actions menu. |
+| `y` / `o` | Copy the post URL / open the item in your browser. |
+| `x +` / `x C-u +` | Add or remove the author or @mention at point from one of your lists. |
+| `x e` | Edit the name, description, or visibility of a list you own. |
+| `x k` / `x d` | Block or unblock the author / delete your own post (both ask for confirmation). |
+| `x S` / `x F` | Add a personal mute rule / edit reply filters and mutes. |
+| `x` or `?` | Show the views and actions menu. |
 
 Open timelines keep their position and loaded pages. Press `g` for fresh posts. Paging starts within `chirp-auto-load-distance` characters of the end (`160` by default). Use `0` to wait for the bottom or `nil` for manual paging with `N`.
 
 Threads group recommendations under **Related tweets**, after the conversation and its replies.
 
-Long posts open as previews. Click **Show more** or press `RET` on it to read the full text and its translation inline. Quoted posts expand independently.
+Long posts open as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently.
 
 Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point. Handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable. To change the color of links in post text, customize `chirp-link-face`.
 
@@ -135,7 +135,7 @@ The first poll after enabling the mode or switching accounts records existing ac
 
 ## Translation
 
-Press `T` for a manual translation. To translate visible posts into Chinese while keeping Chinese and English in the original, use:
+Press `t` for a manual translation. To translate visible posts into Chinese while keeping Chinese and English in the original, use:
 
 ```elisp
 (setopt chirp-translation-language "zh"
@@ -148,7 +148,7 @@ A base language code covers its regional variants, so `"en"` also covers `"en-GB
 
 Built-in rules hide spam replies in threads. They exempt the focus post, the thread author’s own replies, related posts, your posts, and accounts you follow. Use **Show N filtered replies** to see what matched. Personal mutes also apply to Home, Following, Search, and List views. Likes and Bookmarks show the full list.
 
-Press `S` on a post to add a mute. Selected text or a link domain prefills the prompt. Press `x F` to edit **Reply filters** and **Content mutes** together, then `C-x C-s` to apply them to open views.
+Press `x S` on a post to add a mute. Selected text or a link domain prefills the prompt. Press `x F` to edit **Reply filters** and **Content mutes** together, then `C-x C-s` to apply them to open views.
 
 | Rule | Matches |
 | --- | --- |
