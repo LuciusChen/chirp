@@ -173,10 +173,12 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 | Option | Default | Controls |
 | --- | --- | --- |
 | `chirp-highlight-current-entry` | `t` | Highlight the current entry’s header. |
+| `chirp-show-entry-separators` | `t` | Draw a subtle hairline between posts in graphical frames. |
 | `chirp-link-face` | `(link font-lock-constant-face)` | Face for links and inline expansion controls. |
 | `chirp-show-premium-badges` | `t` | Show a blue verification badge beside the account name (`✪` in text mode). |
 | `chirp-show-avatars` / `chirp-show-tweet-media` | `t` / `t` | Show avatars and media thumbnails independently. |
 | `chirp-media-strip-max-width` | `540` | Maximum width of a thumbnail row in pixels. |
+| `chirp-media-cache-max-bytes` | `268435456` | Maximum media disk cache size (256 MiB) before oldest files are pruned (`nil` disables pruning). |
 | `chirp-link-card-max-per-tweet` | `1` | Set to `0` to show only inline links for websites. |
 | `chirp-video-player-command` / `chirp-video-player-window-size` | `mpv` if found / `nil` | Choose the player (`nil` opens the browser) and initial mpv size, e.g. `'(1280 . 720)`. |
 | `chirp-media-download-directory` | `~/Downloads/` | Where to save downloaded files. |
@@ -185,7 +187,7 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 
 ## X API notes
 
-If adding a bookmark returns HTTP 404, open the post on X to bookmark it; reading bookmarks still works in Chirp. If X rotates a GraphQL query ID or requires a new feature flag, override them with `chirp-x-query-id-overrides` and `chirp-x-feature-overrides`.
+If adding a bookmark returns HTTP 404, open the post on X to bookmark it; reading bookmarks still works in Chirp. If X rotates a GraphQL query ID, feature flag, or field toggle, override them with `chirp-x-query-id-overrides`, `chirp-x-feature-overrides`, and `chirp-x-field-toggle-overrides`.
 
 ## Acknowledgments
 

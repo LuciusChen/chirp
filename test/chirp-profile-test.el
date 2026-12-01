@@ -127,4 +127,52 @@
           (should (= 1 (how-many "@b" (point-min) (point-max))))
           (should chirp--timeline-exhausted-p))))))
 
+(ert-deftest chirp-profile-open-reuses-cached-viewer-handle-and-hides-likes-for-others ()
+  "Cached viewer handle should skip `whoami' and omit Likes on non-self profiles."
+  (dolist (spec '(("alice" t) ("bob" nil)))
+    (with-temp-buffer
+      (let ((whoami-calls 0)
+            (target (car spec))
+            (expect-likes (cadr spec)))
+        (cl-letf (((symbol-function 'chirp-backend-viewer-handle) (lambda () "alice"))
+                  ((symbol-function 'chirp-backend-whoami)
+                   (lambda (&rest _) (cl-incf whoami-calls)))
+                  ((symbol-function 'chirp-backend-user)
+                   (lambda (handle ok _fail)
+                     (funcall ok (chirp-test-make-user :handle handle :name handle) nil)))
+                  ((symbol-function 'chirp-backend-user-posts)
+                   (lambda (_h ok _fail _limit &optional _cursor)
+                     (funcall ok (list (chirp-test-make-tweet :id "1")) nil)))
+                  ((symbol-function 'chirp-display-buffer) #'ignore)
+                  ((symbol-function 'chirp-media-prefetch-user) #'ignore)
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+          (chirp-profile-open target (current-buffer))
+          (should (= whoami-calls 0))
+          (should (eq (not (null (text-property-any (point-min) (point-max)
+                                                    'chirp-profile-view-mode 'likes)))
+                      expect-likes)))))))
+
+(ert-deftest chirp-profile-load-more-guards-stale-cursor-and-reports-retry-on-error ()
+  "Repeated cursors stop paging and failures surface a retryable status."
+  (with-temp-buffer
+    (let ((chirp-profile-post-limit 5) ok-cb err-cb)
+      (cl-letf (((symbol-function 'chirp-x-session-key) #'ignore)
+                ((symbol-function 'chirp-backend-user-posts)
+                 (lambda (_h ok fail _limit _cursor)
+                   (setq ok-cb ok err-cb fail)))
+                ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+        (chirp-profile--render (current-buffer) "@alice" #'ignore
+                               (chirp-test-make-user :handle "alice")
+                               (list (chirp-test-make-tweet :id "1" :text "first"))
+                               'posts '(posts) :timeline-ready t :next-cursor "same")
+        (chirp-load-more)
+        (funcall err-cb "rate limited")
+        (should (string-match-p "N retry" chirp--status-text))
+        (should (equal chirp--timeline-next-cursor "same"))
+        (chirp-load-more)
+        (funcall ok-cb (list (chirp-test-make-tweet :id "1" :text "first"))
+                 '((nextCursor . "same")))
+        (should-not chirp--timeline-next-cursor)
+        (should chirp--timeline-exhausted-p)))))
+
 ;;; chirp-profile-test.el ends here
