@@ -747,15 +747,23 @@
                  (lambda (prefix _) (if prefix 120 200)))
                 ((symbol-function 'browse-url) (lambda (url &rest _) (push url opened))))
         (let ((inhibit-read-only t)) (chirp-render-insert-tweet tweet))
-        (dolist (slice (chirp-test--slice-displays))
-          (goto-char (car slice))
-          (let ((quoted (equal (get-text-property (point) 'chirp-link-url) page)))
-            (should (bolp))
-            (should (equal (get-text-property (point) 'line-prefix) (and quoted "│ ")))
-            (should (equal (nth 3 (cadr slice)) (if quoted 120 1.0)))
-            (should (eq (get-text-property (line-end-position) 'line-height) t))
-            (should (eq (get-text-property (point) 'pointer) 'hand))
-            (call-interactively (key-binding (kbd "RET")))))
+        (let ((slices (chirp-test--slice-displays)))
+          (cl-loop for slice in slices
+                   for index from 0
+                   for final-p = (or (= index 2) (= index 5))
+                   do (goto-char (car slice))
+                   do (let ((quoted (equal (get-text-property (point) 'chirp-link-url) page)))
+                        (should (bolp))
+                        (should (equal (get-text-property (point) 'line-prefix) (and quoted "│ ")))
+                        (should (equal (nth 3 (cadr slice)) (if quoted 120 1.0)))
+                        (if final-p
+                            (progn
+                              (should-not (get-text-property (line-end-position) 'line-height))
+                              (should (equal (get-text-property (line-end-position) 'line-spacing)
+                                             chirp-render-media-line-spacing)))
+                          (should (eq (get-text-property (line-end-position) 'line-height) t)))
+                        (should (eq (get-text-property (point) 'pointer) 'hand))
+                        (call-interactively (key-binding (kbd "RET"))))))
         (should (equal (nreverse opened) (list github github github page page page)))))))
 
 (ert-deftest chirp-render-metric-string-uses-action-specific-active-faces ()
@@ -1733,5 +1741,102 @@
       (should (search-forward "↳ replying to @dingyi above" nil t))
       (should (search-forward "↳ replying to @DingYi above" nil t))
       (should (equal (get-text-property (1- (point)) 'chirp-reply-parent-id) "100")))))
+
+(ert-deftest chirp-render-pads-text-around-graphical-media ()
+  "Graphical media blocks should add 0.25 line spacing against adjacent text."
+  (let* ((fake-image '(image :type png :file "/tmp/fake.png"))
+         (photo '((:type "photo" :url "https://example.com/photo.jpg")))
+         (tweet `(:kind tweet :id "pad-1" :author-name "Phil" :author-handle "phil"
+                  :text "Read https://example.com/post"
+                  :media ,photo
+                  :quoted-tweet (:kind tweet :id "pad-2" :author-name "Bob" :author-handle "bob"
+                                 :text "Quoted caption" :media ,photo)))
+         (card-tweet '(:kind tweet :id "pad-3" :author-name "Alice" :author-handle "alice"
+                       :text "Link intro"
+                       :link-card (:url "https://example.com/story"
+                                   :title "Story headline"
+                                   :image-url "https://example.com/card.jpg")))
+         (article-tweet '(:kind tweet :id "pad-4" :author-name "Cara" :author-handle "cara"
+                          :text "Article intro"
+                          :article-title "Deep Dive"
+                          :article-preview "Summary line"
+                          :article-cover-url "https://example.com/cover.jpg")))
+    (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+              ((symbol-function 'chirp-media-avatar-image) (lambda (&rest _) nil))
+              ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _) fake-image))
+              ((symbol-function 'chirp-media-thumbnail-placeholder-image) (lambda (&rest _) nil))
+              ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(20 . 75)))
+              ((symbol-function 'chirp-render--media-grid-max-width) (lambda (&rest _) 300))
+              ((symbol-function 'image-size) (lambda (&rest _) '(80 . 40))))
+      ;; Main tweet + quoted tweet media strips pad the preceding text newline,
+      ;; and social context lines pad above a graphical author avatar.
+      (with-temp-buffer
+        (chirp-view-mode)
+        (let ((inhibit-read-only t)
+              (chirp-show-avatars t))
+          (chirp-render-insert-tweet
+           (append '(:retweeted-by "reposter") tweet)))
+        (goto-char (point-min))
+        (should (search-forward "retweeted by @reposter" nil t))
+        (should (equal (get-text-property (point) 'line-spacing)
+                       chirp-render-media-line-spacing))
+        (should (search-forward "Read https://example.com/post" nil t))
+        (should (equal (get-text-property (point) 'line-spacing)
+                       chirp-render-media-line-spacing))
+        (should (search-forward "Quoted caption" nil t))
+        (should (equal (get-text-property (point) 'line-spacing)
+                       chirp-render-media-line-spacing)))
+      ;; Link card and X Article covers pad both above and below without blank lines.
+      (dolist (pair (list (cons card-tweet "Story headline")
+                          (cons article-tweet "Deep Dive")))
+        (with-temp-buffer
+          (chirp-view-mode)
+          (let ((inhibit-read-only t))
+            (chirp-render-insert-tweet (car pair)))
+          (let ((slices (chirp-test--slice-displays)))
+            (should (= (length slices) 2))
+            ;; Preceding text newline has spacing before the first slice.
+            (should (equal (get-text-property (1- (caar slices)) 'line-spacing)
+                           chirp-render-media-line-spacing))
+            ;; Interior slice keeps gapless line-height t.
+            (goto-char (caar slices))
+            (should (eq (get-text-property (line-end-position) 'line-height) t))
+            ;; Last slice carries spacing and leads directly into the card title.
+            (goto-char (caadr slices))
+            (should (equal (get-text-property (line-end-position) 'line-spacing)
+                           chirp-render-media-line-spacing))
+            (forward-line 1)
+            (should (looking-at-p (regexp-quote (cdr pair)))))))
+      ;; An existing blank line before media is left untouched.
+      (with-temp-buffer
+        (chirp-view-mode)
+        (let ((inhibit-read-only t))
+          (insert "Paragraph\n\n")
+          (chirp-render-insert-media-strip photo))
+        (goto-char (point-min))
+        (forward-line 1)
+        (should-not (get-text-property (point) 'line-spacing)))
+      ;; Non-like notification avatar strip pads above and below.
+      (with-temp-buffer
+        (chirp-view-mode)
+        (let ((inhibit-read-only t)
+              (chirp-show-avatars t))
+          (insert "Reposted  1m\n")
+          (chirp-render-insert-avatar-strip '((:handle "alice" :avatar-url "u")) ""))
+        (goto-char (point-min))
+        (should (equal (get-text-property (line-end-position) 'line-spacing)
+                       chirp-render-media-line-spacing))
+        (forward-line 1)
+        (should (equal (get-text-property (line-end-position) 'line-spacing)
+                       chirp-render-media-line-spacing))))
+    ;; Terminal text placeholders do not add graphical line-spacing.
+    (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) nil)))
+      (with-temp-buffer
+        (chirp-view-mode)
+        (let ((inhibit-read-only t))
+          (insert "Terminal caption\n")
+          (chirp-render-insert-media-strip photo))
+        (goto-char (point-min))
+        (should-not (get-text-property (line-end-position) 'line-spacing))))))
 
 ;;; chirp-render-test.el ends here

@@ -27,6 +27,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
+- Add consistent 0.25-line vertical spacing between adjacent text and graphical media blocks (inline images, link cards, X Article covers, avatar rows, and compose attachment previews) without inserting extra blank lines or breaking gapless image slices.
 - Make `M-x chirp` work cleanly on fresh `use-package :vc` installs by placing libraries at the repository root and autoloading entry points.
 - Preserve reading positions during incremental pagination, Likes/Bookmarks removal, For You refreshes, and incremental redraws as media, translations, and quotes arrive.
 - Reuse HTTP connections for background image downloads via parallel `curl` with automatic fallback on older `curl` versions.
