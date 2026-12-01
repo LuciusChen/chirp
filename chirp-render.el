@@ -610,7 +610,7 @@ When ACTIVE is non-nil, emphasize the metric."
   (insert (propertize text 'face face) "\n"))
 
 (defun chirp-render--translation-text (tweet)
-  "Return the cached translation for TWEET if it adds readable text."
+  "Return the cached translation for TWEET when non-empty and distinct."
   (let ((source (plist-get tweet :translation-auto-source))
         (language (plist-get tweet :translation-language)))
     (when-let* ((translation (chirp-first-nonblank (plist-get tweet :translation)))
@@ -1155,7 +1155,7 @@ Return non-nil when a graphical mini avatar was displayed."
         (when conversation (puthash (cons conversation name) tweet parents))))))
 
 (defun chirp-render--insert-avatar (url size)
-  "Insert the cached avatar for URL or reserve SIZE pixels until it loads."
+  "Insert the cached avatar for URL or reserve SIZE pixels while loading."
   (if-let* ((image (chirp-media-avatar-image url)))
       (insert-image image " ")
     (insert (propertize " " 'display `(space :width (,size))))))
@@ -1431,19 +1431,19 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
           (mapc #'chirp-restore-window-state states)
           (chirp--update-current-entry-overlay))))))
 
-(defun chirp-render-refresh-entries (changes)
-  "Redraw entries affected by CHANGES, a list of post IDs and media paths."
-  (let ((lookup (when (> (length changes) 4)
-                  (let ((table (make-hash-table :test #'equal :size (length changes))))
-                    (dolist (item changes) (puthash item t table))
+(defun chirp-render-refresh-entries (keys)
+  "Redraw entries matching KEYS, a list of post IDs and media paths."
+  (let ((lookup (when (> (length keys) 4)
+                  (let ((table (make-hash-table :test #'equal :size (length keys))))
+                    (dolist (item keys) (puthash item t table))
                     table))))
     (chirp-render--refit-entries
      (if lookup
          (lambda (fit) (seq-some (lambda (key) (gethash key lookup)) (nth 4 fit)))
-       (lambda (fit) (seq-some (lambda (key) (member key changes)) (nth 4 fit)))))))
+       (lambda (fit) (seq-some (lambda (key) (member key keys)) (nth 4 fit)))))))
 
 (defun chirp-render--refit-window ()
-  "Refit entries when window width, frame unit, or buffer text scale changes."
+  "Refit entries when window width, frame unit, or text scale differ."
   (setq chirp-render--refit-timer nil)
   (let* ((windows (get-buffer-window-list (current-buffer) nil 'visible))
          (spec (chirp-render--narrowest-window-spec windows))

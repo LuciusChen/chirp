@@ -428,6 +428,7 @@ rerender and creates a CPU loop."
         (photo '(:type "photo" :url "photo.jpg")))
     (unwind-protect
         (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+                  ((symbol-function 'image-type-available-p) (lambda (_) t))
                   ((symbol-function 'image-size) (lambda (&rest _) '(72 . 128)))
                   ((symbol-function 'chirp-media-cached-file) (lambda (&rest _) cover)))
           (dolist (case '((21501 "0:21") (23846 "0:23") (3723000 "1:02:03") (nil nil)))
@@ -460,7 +461,8 @@ rerender and creates a CPU loop."
       (delete-file cover))))
 
 (ert-deftest chirp-media-overflow-badge-requires-hidden-items ()
-  (cl-letf (((symbol-function 'display-images-p) (lambda () t)))
+  (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+            ((symbol-function 'image-type-available-p) (lambda (_) t)))
     (should (chirp-media-overflow-badge-image 2 48 128))
     (should-not (chirp-media-overflow-badge-image 0 48 128))))
 

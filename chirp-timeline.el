@@ -392,7 +392,7 @@ requests a specific pagination page."
         (fetch cursor)))))
 
 (defun chirp-timeline-reload-primary ()
-  "Reload open Home and Following feeds after an account relationship changes."
+  "Reload open Home and Following feeds after a relationship update."
   (let ((session (chirp-x-session-key)))
     (dolist (buffer (buffer-list))
       (with-current-buffer buffer

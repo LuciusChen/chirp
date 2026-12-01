@@ -40,7 +40,7 @@
 (declare-function chirp-notifications "chirp" ())
 (declare-function chirp-media-playback-url "chirp-media" (media))
 (declare-function chirp-search "chirp" (query))
-(declare-function chirp-render-refresh-entries "chirp-render" (changes))
+(declare-function chirp-render-refresh-entries "chirp-render" (keys))
 (declare-function chirp-media-at-point "chirp-media" ())
 (declare-function chirp-media-open "chirp-media" (media-list index &optional title buffer))
 (declare-function chirp-media-open-at-point "chirp-media" ())
@@ -956,7 +956,7 @@ KIND identifies the view.  Optional CYCLE-SUBVIEW cycles subview tabs."
       (load-page))))
 
 (defun chirp--run-pending-redraw (buffer)
-  "Apply queued changes to BUFFER after scrolling settles."
+  "Apply queued redraw work to BUFFER once idle."
   (when (buffer-live-p buffer)
     (with-current-buffer buffer
       (let ((pending chirp--pending-redraw))
@@ -1069,7 +1069,7 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
         (1- end)))))
 
 (defun chirp--current-entry-start ()
-  "Return the top-level entry start that contains point, or nil."
+  "Return the top-level entry start containing point, or nil."
   (let ((search-end (min (point-max) (1+ (point)))))
     (when (> search-end (point-min))
       (chirp--entry-position-backward search-end))))
@@ -1510,7 +1510,7 @@ view, cycle that view's subview tab instead."
     (browse-url url)))
 
 (defun chirp-object-p (value)
-  "Return non-nil when VALUE looks like an alist-style JSON object."
+  "Return non-nil when VALUE is an alist-style JSON object."
   (and (listp value)
        (or (null value)
            (let ((head (car value)))
@@ -1953,7 +1953,7 @@ When MAX-COUNT is non-nil, return at most that many images."
       full)))
 
 (defun chirp-adjust-count (value delta)
-  "Return VALUE adjusted by DELTA when it looks numeric."
+  "Return VALUE adjusted by DELTA when numeric."
   (let ((number
          (cond
           ((numberp value) value)
