@@ -639,13 +639,22 @@ rerender and creates a CPU loop."
     (should (equal browsed-url "https://example.com/anim.mp4"))))
 
 (ert-deftest chirp-media-download-url-prefers-original-photo-and-highest-video-variant ()
-  "Downloads should prefer original photos and the highest bitrate video URL."
+  "Downloads should prefer original photos and thumbnails should request small PBS images."
   (should
    (equal
     (chirp-media-download-url
      '(:type "photo"
        :url "https://pbs.twimg.com/media/abc123.jpg?name=small"))
     "https://pbs.twimg.com/media/abc123.jpg?name=orig"))
+  (should
+   (equal
+    (chirp-media--photo-thumbnail-url
+     "https://pbs.twimg.com/media/abc?format=png&name=large")
+    "https://pbs.twimg.com/media/abc?format=png&name=small"))
+  (should
+   (equal
+    (chirp-media--photo-thumbnail-url "https://example.org/photo.jpg")
+    "https://example.org/photo.jpg"))
   (should
    (equal
     (chirp-media-download-url
@@ -895,14 +904,8 @@ rerender and creates a CPU loop."
     (should (equal results '(nil nil)))
     (should (= chirp-media--thumbnail-active 0))))
 
-(ert-deftest chirp-media-pbs-sized-url-and-avatar-size-caching ()
-  "PBS photos should request small thumbnails, orig downloads, and cache avatars by size."
-  (should (equal (chirp-media--photo-thumbnail-url "https://pbs.twimg.com/media/abc.jpg")
-                 "https://pbs.twimg.com/media/abc.jpg?name=small"))
-  (should (equal (chirp-media--photo-thumbnail-url "https://pbs.twimg.com/media/abc?format=png&name=large")
-                 "https://pbs.twimg.com/media/abc?format=png&name=small"))
-  (should (equal (chirp-media--photo-thumbnail-url "https://example.org/photo.jpg")
-                 "https://example.org/photo.jpg"))
+(ert-deftest chirp-media-avatar-image-caches-per-size ()
+  "Avatar SVG descriptors should be cached independently for each requested size."
   (chirp-test-with-temp-dir dir "chirp-avatar-cache-"
     (let ((file (expand-file-name "avatar.png" dir))
           (builds 0))

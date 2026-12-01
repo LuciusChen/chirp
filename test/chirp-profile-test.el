@@ -50,22 +50,33 @@
           (should (equal chirp--timeline-next-cursor "next")))))))
 
 (ert-deftest chirp-profile-load-more-appends-to-the-active-tab ()
+  "Profile paging should append, report retryable errors, and stop on stale cursors."
   (dolist (tab '((posts chirp-backend-user-posts) (replies chirp-backend-user-replies)))
     (with-temp-buffer
-      (let ((chirp-profile-post-limit 5) request callback)
+      (let ((chirp-profile-post-limit 5) request callback errback)
         (cl-letf (((symbol-function 'chirp-x-session-key) #'ignore)
                   ((symbol-function (cadr tab))
-                   (lambda (handle ok _fail limit cursor)
-                     (setq request (list handle limit cursor) callback ok)))
+                   (lambda (handle ok fail limit cursor)
+                     (setq request (list handle limit cursor)
+                           callback ok
+                           errback fail)))
                   ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (chirp-profile--render (current-buffer) "@alice" #'ignore '(:kind user :handle "alice")
                                  '((:kind tweet :id "1" :text "first")) (car tab) '(posts replies)
                                  :timeline-ready t :next-cursor "older")
           (call-interactively (key-binding (kbd "N")))
           (should (equal request '("alice" 5 "older")))
+          (funcall errback "rate limited")
+          (should (string-match-p "N retry" chirp--status-text))
+          (should (equal chirp--timeline-next-cursor "older"))
+          (call-interactively (key-binding (kbd "N")))
           (funcall callback '((:kind tweet :id "2" :text "second")) '((nextCursor . "next")))
           (should (< (chirp-entry-position-by-id "1") (chirp-entry-position-by-id "2")))
-          (should (equal chirp--timeline-next-cursor "next")))))))
+          (should (equal chirp--timeline-next-cursor "next"))
+          (chirp-load-more)
+          (funcall callback '((:kind tweet :id "2" :text "second")) '((nextCursor . "next")))
+          (should-not chirp--timeline-next-cursor)
+          (should chirp--timeline-exhausted-p))))))
 
 (ert-deftest chirp-profile-mode-strip-ret-switches-profile-view ()
   "RET on a profile mode label should call the profile switch function."
@@ -139,7 +150,7 @@
                    (lambda (&rest _) (cl-incf whoami-calls)))
                   ((symbol-function 'chirp-backend-user)
                    (lambda (handle ok _fail)
-                     (funcall ok (chirp-test-make-user :handle handle :name handle) nil)))
+                     (funcall ok (list :kind 'user :handle handle :name handle) nil)))
                   ((symbol-function 'chirp-backend-user-posts)
                    (lambda (_h ok _fail _limit &optional _cursor)
                      (funcall ok (list (chirp-test-make-tweet :id "1")) nil)))
@@ -151,28 +162,5 @@
           (should (eq (not (null (text-property-any (point-min) (point-max)
                                                     'chirp-profile-view-mode 'likes)))
                       expect-likes)))))))
-
-(ert-deftest chirp-profile-load-more-guards-stale-cursor-and-reports-retry-on-error ()
-  "Repeated cursors stop paging and failures surface a retryable status."
-  (with-temp-buffer
-    (let ((chirp-profile-post-limit 5) ok-cb err-cb)
-      (cl-letf (((symbol-function 'chirp-x-session-key) #'ignore)
-                ((symbol-function 'chirp-backend-user-posts)
-                 (lambda (_h ok fail _limit _cursor)
-                   (setq ok-cb ok err-cb fail)))
-                ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
-        (chirp-profile--render (current-buffer) "@alice" #'ignore
-                               (chirp-test-make-user :handle "alice")
-                               (list (chirp-test-make-tweet :id "1" :text "first"))
-                               'posts '(posts) :timeline-ready t :next-cursor "same")
-        (chirp-load-more)
-        (funcall err-cb "rate limited")
-        (should (string-match-p "N retry" chirp--status-text))
-        (should (equal chirp--timeline-next-cursor "same"))
-        (chirp-load-more)
-        (funcall ok-cb (list (chirp-test-make-tweet :id "1" :text "first"))
-                 '((nextCursor . "same")))
-        (should-not chirp--timeline-next-cursor)
-        (should chirp--timeline-exhausted-p)))))
 
 ;;; chirp-profile-test.el ends here

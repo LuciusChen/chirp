@@ -1469,7 +1469,9 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
     (should (string-match-p "\\`[A-Za-z0-9+/]+\\'" id-a))
     (should (equal id-a id-b))
     (should-not (equal id-a id-c))
-    (should-error (chirp-x-transaction-bootstrap "<html><body>no meta</body></html>"))))
+    (should-error (chirp-x-transaction-bootstrap "<html><body>no meta</body></html>"))
+    (should-error (chirp-x-transaction--script-url
+                   '("https://evil.example.com/ondemand.s.abcd1234a.js")))))
 
 (ert-deftest chirp-x-transaction-prepare-caches-by-cookies-and-isolates-cdn-request ()
   "Bootstrap fetches should send cookies only to x.com and reuse fresh cache entries."
@@ -1505,49 +1507,63 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
       (should (= (length requests) 4)))))
 
 (ert-deftest chirp-x-credentials-unifies-env-auth-file-and-auth-source ()
-  "Credentials should follow env > auth-file > auth-source identically in GUI and TUI."
-  (let* ((dir (make-temp-file "chirp-auth-" t))
-         (chirp-x-auth-file (expand-file-name "auth.json" dir))
-         (env nil)
-         (auth-source-map nil))
-    (unwind-protect
-        (progn
-          (should (equal (chirp-x-parse-cookie-input
-                          "Cookie: guest_id=1; auth_token=tok1; ct0=cs1; twid=u%3D1")
-                         '("tok1" . "cs1")))
-          (should (equal (chirp-x-parse-cookie-input
-                          (concat "curl 'https://x.com/i/api/graphql/id/HomeTimeline' \\\n"
-                                  "  -H 'cookie: guest_id=1; auth_token=curl-tok; ct0=curl-ct0' \\\n"
-                                  "  -H 'x-csrf-token: curl-ct0'"))
-                         '("curl-tok" . "curl-ct0")))
-          (should (equal (chirp-x-parse-cookie-input
-                          (concat "curl ^\"https://x.com/i/api/graphql/id/HomeTimeline^\" ^\r\n"
-                                  "  -H ^\"cookie: auth_token=win-tok; ct0=win-ct0^\""))
-                         '("win-tok" . "win-ct0")))
-          (should-not (chirp-x-parse-cookie-input "plain-token-only"))
-          (dolist (graphic '(nil t))
-            (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) graphic))
-                      ((symbol-function 'getenv) (lambda (name) (cdr (assoc name env))))
-                      ((symbol-function 'auth-source-pick-first-password)
-                       (lambda (&rest spec)
-                         (cdr (assoc (plist-get spec :user) auth-source-map)))))
-              (setq env nil auth-source-map nil)
-              (chirp-x-clear-credentials)
-              (should-not (chirp-x-credentials))
-              (setq auth-source-map '(("auth_token" . "as-tok") ("ct0" . "as-ct0")))
-              (should (equal (plist-get (chirp-x-credentials) :auth-token) "as-tok"))
-              (chirp-x-save-credentials "file-tok" "file-ct0")
-              (unless (eq system-type 'windows-nt)
-                (should (= (logand (file-modes chirp-x-auth-file) #o777) #o600)))
-              (should (equal (plist-get (chirp-x-credentials) :auth-token) "file-tok"))
-              (setq env '(("TWITTER_AUTH_TOKEN" . "env-tok") ("TWITTER_CT0" . "env-ct0")))
-              (should (equal (plist-get (chirp-x-credentials) :auth-token) "env-tok"))
-              (setq env nil)
-              (chirp-x-clear-credentials)
-              (should-not (file-exists-p chirp-x-auth-file))
-              (should (equal (plist-get (chirp-x-credentials) :auth-token) "as-tok")))))
-      (when (file-directory-p dir)
-        (delete-directory dir t)))))
+  "Credentials should follow env > auth-file > auth-source and memoize lookups."
+  (chirp-test-with-temp-dir dir "chirp-auth-"
+    (let ((chirp-x-auth-file (expand-file-name "auth.json" dir))
+          (env nil)
+          (auth-source-map nil))
+      (should (equal (chirp-x-parse-cookie-input
+                      "Cookie: guest_id=1; auth_token=tok1; ct0=cs1; twid=u%3D1")
+                     '("tok1" . "cs1")))
+      (should (equal (chirp-x-parse-cookie-input
+                      (concat "curl 'https://x.com/i/api/graphql/id/HomeTimeline' \\\n"
+                              "  -H 'cookie: guest_id=1; auth_token=curl-tok; ct0=curl-ct0' \\\n"
+                              "  -H 'x-csrf-token: curl-ct0'"))
+                     '("curl-tok" . "curl-ct0")))
+      (should (equal (chirp-x-parse-cookie-input
+                      (concat "curl ^\"https://x.com/i/api/graphql/id/HomeTimeline^\" ^\r\n"
+                              "  -H ^\"cookie: auth_token=win-tok; ct0=win-ct0^\""))
+                     '("win-tok" . "win-ct0")))
+      (should-not (chirp-x-parse-cookie-input "plain-token-only"))
+      (dolist (graphic '(nil t))
+        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&optional _) graphic))
+                  ((symbol-function 'getenv) (lambda (name) (cdr (assoc name env))))
+                  ((symbol-function 'auth-source-pick-first-password)
+                   (lambda (&rest spec)
+                     (cdr (assoc (plist-get spec :user) auth-source-map)))))
+          (setq env nil auth-source-map nil)
+          (chirp-x-clear-credentials)
+          (should-not (chirp-x-credentials))
+          (setq auth-source-map '(("auth_token" . "as-tok") ("ct0" . "as-ct0")))
+          (should (equal (plist-get (chirp-x-credentials) :auth-token) "as-tok"))
+          (chirp-x-save-credentials "file-tok" "file-ct0")
+          (unless (eq system-type 'windows-nt)
+            (should (= (logand (file-modes chirp-x-auth-file) #o777) #o600)))
+          (should (equal (plist-get (chirp-x-credentials) :auth-token) "file-tok"))
+          (setq env '(("TWITTER_AUTH_TOKEN" . "env-tok") ("TWITTER_CT0" . "env-ct0")))
+          (should (equal (plist-get (chirp-x-credentials) :auth-token) "env-tok"))
+          (setq env nil)
+          (chirp-x-clear-credentials)
+          (should-not (file-exists-p chirp-x-auth-file))
+          (should (equal (plist-get (chirp-x-credentials) :auth-token) "as-tok"))))
+      ;; Repeated auth-file and session-key reads should hit caches until rewritten.
+      (let ((reads 0) (hashes 0)
+            (orig-read (symbol-function 'insert-file-contents-literally))
+            (orig-hash (symbol-function 'secure-hash)))
+        (chirp-x-save-credentials "tok-1" "ct0-1")
+        (cl-letf (((symbol-function 'insert-file-contents-literally)
+                   (lambda (&rest args) (cl-incf reads) (apply orig-read args)))
+                  ((symbol-function 'secure-hash)
+                   (lambda (&rest args) (cl-incf hashes) (apply orig-hash args))))
+          (let ((k1 (chirp-x-session-key))
+                (k2 (chirp-x-session-key)))
+            (should (equal k1 k2))
+            (should (= reads 1))
+            (should (= hashes 1)))
+          (chirp-x-save-credentials "tok-2" "ct0-2")
+          (should (chirp-x-session-key))
+          (should (= reads 2))
+          (should (= hashes 2)))))))
 
 (ert-deftest chirp-x-cookies-pbkdf2-and-chromium-decryption-round-trip ()
   "PBKDF2-SHA1 and Chromium cookie decryption should handle legacy and v24+ blobs."
@@ -1951,14 +1967,36 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
       (chirp-x-transaction-clear-cache)
       (funcall pending-cb)
       (should second-got)
-      (should-not chirp-x-transaction--cache))))
+      (should-not chirp-x-transaction--cache)))
+  ;; Non-200 responses and hanging fetches must fail closed.
+  (let ((buf (chirp-test-make-http-buffer 403 "Forbidden"))
+        timed-out)
+    (with-current-buffer buf
+      (should-error (chirp-x-transaction--extract-body "bootstrap" nil)))
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (_url _cb &rest _) (generate-new-buffer " *chirp-tx-hang*")))
+              ((symbol-function 'run-at-time)
+               (lambda (_secs _rep fn &rest args) (apply fn args) nil)))
+      (chirp-x-transaction--fetch
+       "bootstrap" "https://x.com/home" nil "UA" "text/html"
+       #'ignore (lambda (msg) (setq timed-out msg))))
+    (should (string-match-p "timed out" timed-out))))
 
 (ert-deftest chirp-x-feature-overrides-preserve-json-false ()
-  "Feature overrides should merge `t' and `:json-false' into GraphQL features."
-  (let ((chirp-x-feature-overrides '(("existing" . :json-false) ("added" . t))))
+  "Feature and field-toggle overrides should preserve false values and skip nil maps."
+  (let ((chirp-x-feature-overrides '(("existing" . :json-false) ("added" . t) ("drop_me" . nil)))
+        (chirp-x-field-toggle-overrides '(("withArticleRichContentState" . :json-false)
+                                          ("remove_toggle" . nil))))
+    (should-not (chirp-x--operation-features '(:name "FavoriteTweet" :features nil)))
     (should (equal (chirp-x--operation-features
-                    '(:features (("existing" . t) ("kept" . t) ("omitted" . nil))))
-                   '(("kept" . t) ("existing" . :json-false) ("added" . t))))))
+                    '(:features (("existing" . t) ("kept" . t) ("drop_me" . t) ("omitted" . nil))))
+                   '(("kept" . t) ("existing" . :json-false) ("added" . t))))
+    (should-not (chirp-x--operation-field-toggles '(:name "HomeTimeline" :field-toggles nil)))
+    (should (equal (chirp-x--operation-field-toggles
+                    '(:name "TweetDetail"
+                      :field-toggles (("withArticleRichContentState" . t)
+                                      ("remove_toggle" . t))))
+                   '(("withArticleRichContentState" . :json-false))))))
 
 (ert-deftest chirp-x-upload-media-polls-processing-info ()
   "Media upload should poll async processing_info and settle cleanly."
@@ -2147,46 +2185,6 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
         (when (timerp tm)
           (ignore-errors (cancel-timer tm)))))))
 
-(ert-deftest chirp-x-credential-and-session-key-caching ()
-  "Auth file, auth-source, and SHA-256 session key lookups should be memoized."
-  (chirp-test-with-temp-dir dir "chirp-cred-cache-"
-    (let* ((chirp-x-auth-file (expand-file-name "auth.json" dir))
-           (reads 0)
-           (hashes 0)
-           (orig-hash (symbol-function 'secure-hash)))
-      (chirp-x-save-credentials "tok-1" "ct0-1")
-      (cl-letf (((symbol-function 'insert-file-contents-literally)
-                 (let ((orig (symbol-function 'insert-file-contents-literally)))
-                   (lambda (&rest args) (cl-incf reads) (apply orig args))))
-                ((symbol-function 'secure-hash)
-                 (lambda (&rest args) (cl-incf hashes) (apply orig-hash args))))
-        (let ((k1 (chirp-x-session-key))
-              (k2 (chirp-x-session-key)))
-          (should (equal k1 k2))
-          (should (= reads 1))
-          (should (= hashes 1)))
-        (chirp-x-save-credentials "tok-2" "ct0-2")
-        (should-not (equal (chirp-x-session-key) nil))
-        (should (= reads 2))
-        (should (= hashes 2))))))
-
-(ert-deftest chirp-x-overrides-respect-nil-features-and-merge-field-toggles ()
-  "Feature overrides must not inject into nil-feature mutations; field toggles merge."
-  (let ((chirp-x-feature-overrides '(("added_flag" . t) ("drop_me" . nil)))
-        (chirp-x-field-toggle-overrides '(("withArticleRichContentState" . :json-false)
-                                          ("remove_toggle" . nil))))
-    (should-not (chirp-x--operation-features '(:name "FavoriteTweet" :features nil)))
-    (should (equal (chirp-x--operation-features
-                    '(:name "HomeTimeline"
-                      :features (("keep" . t) ("drop_me" . t))))
-                   '(("keep" . t) ("added_flag" . t))))
-    (should-not (chirp-x--operation-field-toggles '(:name "HomeTimeline" :field-toggles nil)))
-    (should (equal (chirp-x--operation-field-toggles
-                    '(:name "TweetDetail"
-                      :field-toggles (("withArticleRichContentState" . t)
-                                      ("remove_toggle" . t))))
-                   '(("withArticleRichContentState" . :json-false))))))
-
 (ert-deftest chirp-x-security-guards-and-timeouts ()
   "REST URL, header, body-limit, and GET vs POST timeout guards must hold."
   (dolist (bad '("/abs" "../escape" "a/../b" "path?q=1" "path#frag" "a\\b" "a\r\nb"))
@@ -2212,23 +2210,6 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                         :credentials creds :errback (lambda (m) (setq post-err m))))
     (should (equal get-err "X request timed out"))
     (should (string-match-p "unknown" post-err))))
-
-(ert-deftest chirp-x-transaction-timeout-non200-and-cdn-allowlist ()
-  "Transaction bootstrap must reject non-200, timeouts, and untrusted script origins."
-  (let ((buf (chirp-test-make-http-buffer 403 "Forbidden")))
-    (with-current-buffer buf
-      (should-error (chirp-x-transaction--extract-body "bootstrap" nil))))
-  (should-error (chirp-x-transaction--script-url
-                 '("https://evil.example.com/ondemand.s.abcd1234a.js")))
-  (let (timed-out)
-    (cl-letf (((symbol-function 'url-retrieve)
-               (lambda (_url _cb &rest _) (generate-new-buffer " *chirp-tx-hang*")))
-              ((symbol-function 'run-at-time)
-               (lambda (_secs _rep fn &rest args) (apply fn args) nil)))
-      (chirp-x-transaction--fetch
-       "bootstrap" "https://x.com/home" nil "UA" "text/html"
-       #'ignore (lambda (msg) (setq timed-out msg))))
-    (should (string-match-p "timed out" timed-out))))
 
 (ert-deftest chirp-end-to-end-timeline-render-and-incremental-like ()
   "Raw GraphQL JSON should flow through backend, timeline, render, and incremental like."
