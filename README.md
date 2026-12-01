@@ -192,7 +192,7 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 | `chirp-media-render-from-cache-only` / `chirp-media-prefetch-images` | `t` / `t` | Show cached images immediately and fetch missing previews in the background. Chirp groups downloads so curl can reuse connections. |
 | `chirp-backend-read-cache-ttl` | `15` | Seconds to cache thread, profile, and article reads. |
 
-Run `M-x customize-group RET chirp` to browse all options and faces (including page sizes, cache paths, and video settings), or use `M-x chirp-media-prune-cache` and `M-x chirp-backend-clear-cache` to clear cached data on demand.
+Run `M-x customize-group RET chirp` to browse all options and faces (including page sizes, cache paths, and video settings). You can also run `M-x chirp-media-prune-cache` to prune stale partial downloads and old media files past the cache limit, or `M-x chirp-backend-clear-cache` to clear the in-memory read cache.
 
 ## X API notes
 
