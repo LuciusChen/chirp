@@ -96,14 +96,18 @@ Existing `@handle' rules continue to match locally."
                       "[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad]+"
                       ""
                       text))
-           (chars (mapcar (lambda (ch)
-                            (cond
-                             ((= ch #x3000) ?\s)
-                             ((<= #xff01 ch #xff5e) (- ch #xfee0))
-                             (t ch)))
-                          stripped)))
+           (folded
+            (if (string-match-p "[\u3000\uff01-\uff5e]" stripped)
+                (apply #'string
+                       (mapcar (lambda (ch)
+                                 (cond
+                                  ((= ch #x3000) ?\s)
+                                  ((<= #xff01 ch #xff5e) (- ch #xfee0))
+                                  (t ch)))
+                               stripped))
+              stripped)))
       (string-trim
-       (replace-regexp-in-string "[[:space:]]+" " " (apply #'string chars))))))
+       (replace-regexp-in-string "[[:space:]]+" " " folded)))))
 
 (defun chirp-spam-rules--parse (rule)
   "Parse RULE into a normalized matcher plist, or return nil if invalid."
@@ -383,15 +387,23 @@ Existing `@handle' rules continue to match locally."
     (append (plist-get tweet :urls)
             (and quoted (plist-get quoted :urls)))))
 
-(defun chirp-spam-rules--url-host-matches-p (url target-host)
-  "Return non-nil when URL belongs to TARGET-HOST or a subdomain."
+(defun chirp-spam-rules--url-host (url)
+  "Return the lowercased host of URL, or nil."
   (when (stringp url)
     (let* ((parsed (ignore-errors (url-generic-parse-url url)))
            (host (and parsed (url-host parsed))))
       (when (and (stringp host) (not (string-empty-p host)))
-        (let ((down (downcase host)))
-          (or (equal down target-host)
-              (string-suffix-p (concat "." target-host) down)))))))
+        (downcase host)))))
+
+(defun chirp-spam-rules--host-matches-p (host target-host)
+  "Return non-nil when lowercased HOST matches TARGET-HOST or a subdomain."
+  (and host
+       (or (equal host target-host)
+           (string-suffix-p (concat "." target-host) host))))
+
+(defun chirp-spam-rules--url-host-matches-p (url target-host)
+  "Return non-nil when URL belongs to TARGET-HOST or a subdomain."
+  (chirp-spam-rules--host-matches-p (chirp-spam-rules--url-host url) target-host))
 
 (defun chirp-spam-rules--tweet-match-content (tweet)
   "Return normalized searchable text for TWEET, its author, and quoted tweet."
@@ -418,10 +430,11 @@ Existing `@handle' rules continue to match locally."
              (gethash (downcase (string-remove-prefix "@" handle))
                       (plist-get compiled :handles)))
         (when-let* ((hosts (plist-get compiled :hosts))
-                    (urls (chirp-spam-rules--tweet-urls tweet)))
+                    (urls (chirp-spam-rules--tweet-urls tweet))
+                    (parsed-hosts (delq nil (mapcar #'chirp-spam-rules--url-host urls))))
           (cl-loop for (target . label) in hosts
-                   when (cl-some (lambda (u) (chirp-spam-rules--url-host-matches-p u target))
-                                 urls)
+                   when (cl-some (lambda (h) (chirp-spam-rules--host-matches-p h target))
+                                 parsed-hosts)
                    return label))
         (let ((content (chirp-spam-rules--tweet-match-content tweet)))
           (when (and content (not (string-empty-p content)))

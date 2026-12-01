@@ -465,8 +465,8 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
     (when transaction-id
       `(("X-Client-Transaction-Id" . ,transaction-id))))))
 
-(defun chirp-x--response-body (limit)
-  "Return the current HTTP response body when no larger than LIMIT bytes."
+(defun chirp-x--response-body-start (limit)
+  "Return the start position of the HTTP body when no larger than LIMIT bytes."
   (let* ((header-end (and (boundp 'url-http-end-of-headers)
                           url-http-end-of-headers))
          (header-pos
@@ -482,11 +482,14 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
                    (eq (char-after header-pos) ?\n))
               (1+ header-pos)
             header-pos))
-         (end (point-max))
-         (bytes (- (position-bytes end) (position-bytes start))))
+         (bytes (- (position-bytes (point-max)) (position-bytes start))))
     (when (> bytes limit)
       (error "X response body exceeds %d bytes" limit))
-    (buffer-substring-no-properties start end)))
+    start))
+
+(defun chirp-x--response-body (limit)
+  "Return the current HTTP response body when no larger than LIMIT bytes."
+  (buffer-substring-no-properties (chirp-x--response-body-start limit) (point-max)))
 
 (defun chirp-x--response-status (request-status)
   "Return HTTP status from REQUEST-STATUS in the current retrieval buffer."
@@ -592,20 +595,25 @@ When ALLOW-EMPTY is non-nil, accept an empty successful response as an empty
 object.  METHOD identifies writes whose transport outcome can be uncertain.
 Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
   (let* ((http-status (chirp-x--response-status request-status))
-         (body (chirp-x--response-body
-                (if (eq method 'post)
-                    chirp-x--write-response-limit
-                  chirp-x--read-response-limit)))
-         (empty-p (string-empty-p (string-trim body)))
+         (start (chirp-x--response-body-start
+                 (if (eq method 'post)
+                     chirp-x--write-response-limit
+                   chirp-x--read-response-limit)))
+         (empty-p (save-excursion
+                    (goto-char start)
+                    (skip-chars-forward " \t\r\n")
+                    (eobp)))
          (payload
           (unless empty-p
-            (condition-case nil
-                (json-parse-string body
-                                   :object-type 'alist
-                                   :array-type 'list
-                                   :null-object nil
-                                   :false-object nil)
-              (error nil)))))
+            (save-excursion
+              (goto-char start)
+              (condition-case nil
+                  (json-parse-buffer
+                   :object-type 'alist
+                   :array-type 'list
+                   :null-object nil
+                   :false-object nil)
+                (error nil))))))
     (when (seq-some (lambda (item) (eq (chirp-get item "code") 226))
                     (chirp-x--graphql-errors payload))
       (chirp-x-transaction-clear-cache))

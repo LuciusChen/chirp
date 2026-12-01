@@ -1285,11 +1285,18 @@ view, cycle that view's subview tab instead."
                   (or (stringp (car head))
                       (symbolp (car head))))))))
 
+(defun chirp--alist-cell (key object)
+  "Look up KEY in alist OBJECT with a symbol fast path before `assoc-string'."
+  (or (and (stringp key)
+           (when-let* ((sym (intern-soft key)))
+             (assq sym object)))
+      (assoc-string key object t)))
+
 (defun chirp-get (object &rest keys)
   "Return the first matching value in OBJECT for KEYS."
   (when (chirp-object-p object)
     (cl-loop for key in keys
-             for cell = (assoc-string key object t)
+             for cell = (chirp--alist-cell key object)
              when cell
              return (cdr cell))))
 
@@ -1301,7 +1308,7 @@ view, cycle that view's subview tab instead."
         (setq value
               (cond
                ((chirp-object-p value)
-                (let ((cell (assoc-string key value t)))
+                (let ((cell (chirp--alist-cell key value)))
                   (if cell
                       (cdr cell)
                     (throw 'missing nil))))
