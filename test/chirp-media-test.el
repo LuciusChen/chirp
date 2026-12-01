@@ -425,6 +425,7 @@ rerender and creates a CPU loop."
   (let ((cover (make-temp-file "chirp-cover-" nil ".svg"
                                "<svg xmlns='http://www.w3.org/2000/svg' width='72' height='128'/>"))
         (chirp-media-render-from-cache-only t)
+        (image-types (cl-adjoin 'svg image-types))
         (photo '(:type "photo" :url "photo.jpg")))
     (unwind-protect
         (cl-letf (((symbol-function 'display-images-p) (lambda () t))
@@ -461,10 +462,11 @@ rerender and creates a CPU loop."
       (delete-file cover))))
 
 (ert-deftest chirp-media-overflow-badge-requires-hidden-items ()
-  (cl-letf (((symbol-function 'display-images-p) (lambda () t))
-            ((symbol-function 'image-type-available-p) (lambda (_) t)))
-    (should (chirp-media-overflow-badge-image 2 48 128))
-    (should-not (chirp-media-overflow-badge-image 0 48 128))))
+  (let ((image-types (cl-adjoin 'svg image-types)))
+    (cl-letf (((symbol-function 'display-images-p) (lambda () t))
+              ((symbol-function 'image-type-available-p) (lambda (_) t)))
+      (should (chirp-media-overflow-badge-image 2 48 128))
+      (should-not (chirp-media-overflow-badge-image 0 48 128)))))
 
 (ert-deftest chirp-normalize-media-item-preserves-preview-and-variants ()
   "Structured media payloads should keep preview URLs and variant lists."
