@@ -4,7 +4,7 @@
 
 Chirp is an Emacs client for X/Twitter. Read timelines side by side, follow a thread, or write a post from an Emacs buffer. Chirp talks directly to X’s web API and works in both graphical and terminal Emacs.
 
-![For You and Following open side by side in Emacs, with inline photos, a quoted post, and a Japanese post translated into Chinese.](screenshots/timeline.png)
+![For You and Following side by side, showing a quoted video and a Japanese keyboard post translated into Chinese.](screenshots/timeline.png)
 
 ## Quick start
 
@@ -104,6 +104,8 @@ Open timelines keep their position and loaded pages. Press `g` for fresh posts. 
 
 Threads group recommendations under **Related tweets**, after the conversation and its replies.
 
+![A split-keyboard thread with inline photos and a translated reply, followed by related posts.](screenshots/thread.png)
+
 Long posts open as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently.
 
 Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point, while handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable. To change the color of links in post text, customize `chirp-link-face`.
@@ -111,6 +113,8 @@ Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary po
 ### Composing
 
 Drafts open below your timeline. Sending or cancelling restores the previous window layout. An image-only post can have an empty body. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
+
+![A quote draft below the original street photo, with the quoted post, editing shortcuts, and character count visible.](screenshots/compose.png)
 
 | Key | Action |
 | --- | --- |
