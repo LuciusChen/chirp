@@ -1885,7 +1885,25 @@
       (chirp-cache-put (format "tmp-%d" i) i table 512)
       (chirp-cache-sweep table (lambda (_k _v) t)))
     (should (= (hash-table-count table) 0))
-    (should-not (gethash table chirp--cache-queues))))
+    (should-not (gethash table chirp--cache-queues))
+    ;; Queue compaction triggered during insert on a non-empty table must retain
+    ;; the newly inserted key in FIFO order.
+    (chirp-cache-put "anchor" 'a table 3)
+    (dotimes (i 15)
+      (let ((k (format "churn-%d" i)))
+        (chirp-cache-put k i table 3)
+        (remhash k table)))
+    ;; This insert crosses qlen = 17 > 16 and triggers compaction.
+    (should (= (aref (gethash table chirp--cache-queues) 2) 16))
+    (should (eq (chirp-cache-put "trigger" 'tr table 3) 'tr))
+    (should (= (aref (gethash table chirp--cache-queues) 2) 2))
+    (chirp-cache-put "newer" 'nw table 3)
+    (chirp-cache-put "extra1" 'e1 table 3)
+    (should (eq (gethash "anchor" table :missing) :missing))
+    (chirp-cache-put "extra2" 'e2 table 3)
+    (should (eq (gethash "trigger" table :missing) :missing))
+    (should (eq (gethash "newer" table) 'nw))
+    (should (eq (gethash "extra2" table) 'e2))))
 
 (ert-deftest chirp-render-into-buffer-preserves-minor-modes-and-skips-mode-reentry ()
   "Re-rendering a Chirp view must preserve minor modes without re-running mode hooks."
