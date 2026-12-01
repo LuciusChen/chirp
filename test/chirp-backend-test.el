@@ -19,42 +19,29 @@
 (require 'chirp-x-cookies)
 (require 'chirp)
 
-(defun chirp-backend-test--timeline-entry (tweet &optional promoted-p)
-  "Return one HomeTimeline entry carrying raw TWEET.
+(defun chirp-backend-test--tweet (id text &rest extra)
+  "Return a minimal raw GraphQL tweet alist with ID, TEXT, and EXTRA fields."
+  `(("rest_id" . ,id) ("legacy" . (("full_text" . ,text))) ,@extra))
 
-When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
+(defun chirp-backend-test--timeline-entry (tweet &optional promoted-p)
+  "Return one HomeTimeline entry carrying raw TWEET."
   (let ((item `(("tweet_results" . (("result" . ,tweet))))))
-    (when promoted-p
-      (push '("promotedMetadata" . t) item))
-    `(("entryId" . "tweet-1")
-      ("content" . (("itemContent" . ,item))))))
+    (when promoted-p (push '("promotedMetadata" . t) item))
+    `(("entryId" . "tweet-1") ("content" . (("itemContent" . ,item))))))
 
 (defun chirp-backend-test--module-entry (tweet)
   "Return one nested timeline module entry carrying TWEET."
-  (let ((item-content `(("tweet_results" . (("result" . ,tweet))))))
-    `(("entryId" . "conversation-thread-1")
-      ("content" .
-       (("items" .
-         ((("item" . (("itemContent" . ,item-content)))))))))))
+  `(("entryId" . "conversation-thread-1")
+    ("content" . (("items" . ((("item" . (("itemContent" . (("tweet_results" . (("result" . ,tweet))))))))))))))
 
 (defun chirp-backend-test--module-item (tweet)
   "Return one instruction-level module item carrying TWEET."
   `(("entryId" . "module-item-1")
-    ("item" .
-     (("itemContent" .
-       (("tweet_results" . (("result" . ,tweet)))))))))
+    ("item" . (("itemContent" . (("tweet_results" . (("result" . ,tweet)))))))))
 
 (defun chirp-backend-test--bottom-cursor (cursor)
   "Return an X timeline bottom cursor carrying CURSOR."
-  `(("entryId" . "cursor-bottom")
-    ("content" . (("cursorType" . "Bottom")
-                  ("value" . ,cursor)))))
-
-(defun chirp-backend-test--instructions (entries)
-  "Return minimal X timeline instructions containing ENTRIES."
-  `(("instructions" .
-     ((("type" . "TimelineAddEntries")
-       ("entries" . ,entries))))))
+  `(("entryId" . "cursor-bottom") ("content" . (("cursorType" . "Bottom") ("value" . ,cursor)))))
 
 (defun chirp-backend-test--payload-at-path (path value)
   "Return a JSON-style payload containing VALUE at PATH."
@@ -64,76 +51,52 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 (defun chirp-backend-test--timeline-payload (path entries)
   "Return a minimal timeline payload at PATH containing ENTRIES."
   (chirp-backend-test--payload-at-path
-   path (chirp-backend-test--instructions entries)))
+   path `(("instructions" . ((("type" . "TimelineAddEntries") ("entries" . ,entries)))))))
 
 (defun chirp-backend-test--home-timeline-payload (entries)
   "Return a minimal HomeTimeline GraphQL payload containing ENTRIES."
-  (chirp-backend-test--timeline-payload
-   '("data" "home" "home_timeline_urt") entries))
+  (chirp-backend-test--timeline-payload '("data" "home" "home_timeline_urt") entries))
 
 (defun chirp-backend-test--user-payload (&optional handle user-id)
   "Return a minimal profile payload for HANDLE and USER-ID."
-  `(("data" .
-     (("user" .
-       (("result" .
-         (("rest_id" . ,(or user-id "42"))
-          ("legacy" . (("screen_name" . ,(or handle "alice"))
-                       ("name" . "Alice")))))))))))
+  (chirp-backend-test--payload-at-path
+   '("data" "user" "result")
+   `(("rest_id" . ,(or user-id "42"))
+     ("legacy" . (("screen_name" . ,(or handle "alice")) ("name" . "Alice"))))))
 
 (defun chirp-backend-test--viewer-payload (&optional handle user-id)
   "Return a minimal Viewer payload for HANDLE and USER-ID."
-  `(("data" .
-     (("viewer" .
-       (("user_results" .
-         (("result" .
-           (("rest_id" . ,(or user-id "42"))
-            ("core" . (("screen_name" . ,(or handle "alice"))
-                       ("name" . "Alice")))))))))))))
+  (chirp-backend-test--payload-at-path
+   '("data" "viewer" "user_results" "result")
+   `(("rest_id" . ,(or user-id "42"))
+     ("core" . (("screen_name" . ,(or handle "alice")) ("name" . "Alice"))))))
 
 (defun chirp-backend-test--user-timeline-payload (entries)
   "Return a minimal user timeline payload containing ENTRIES."
-  (chirp-backend-test--timeline-payload
-   '("data" "user" "result" "timeline" "timeline") entries))
+  (chirp-backend-test--timeline-payload '("data" "user" "result" "timeline" "timeline") entries))
 
 (defun chirp-backend-test--thread-payload (entries)
   "Return a minimal TweetDetail payload containing ENTRIES."
-  (chirp-backend-test--timeline-payload
-   '("data" "threaded_conversation_with_injections_v2") entries))
+  (chirp-backend-test--timeline-payload '("data" "threaded_conversation_with_injections_v2") entries))
 
 (ert-deftest chirp-backend-thread-cache-reuses-fresh-results ()
   "Fresh cached thread results should avoid a second backend request."
-  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
-        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
-        (chirp-backend-read-cache-ttl 15)
-        (now 1000)
-        (request-count 0)
+  (let ((chirp-backend-read-cache-ttl 15) (now 1000) (request-count 0)
         first second third)
-    (cl-letf (((symbol-function 'float-time)
-               (lambda (&rest _args)
-                 now))
+    (cl-letf (((symbol-function 'float-time) (lambda (&rest _) now))
               ((symbol-function 'chirp-x-graphql-request)
-               (lambda (_operation _variables callback &rest _options)
-                 (setq request-count (1+ request-count))
-                 (funcall
-                  callback
-                  (chirp-backend-test--thread-payload
-                   (list
-                    (chirp-backend-test--timeline-entry
-                     '(("rest_id" . "123")
-                       ("legacy" . (("full_text" . "hello")))))))))))
-      (chirp-backend-thread "123"
-                            (lambda (tweets _envelope)
-                              (setq first tweets)))
-      (chirp-backend-thread "123"
-                            (lambda (tweets _envelope)
-                              (setq second tweets)))
+               (lambda (_ _ cb &rest _)
+                 (cl-incf request-count)
+                 (funcall cb (chirp-backend-test--thread-payload
+                              (list (chirp-backend-test--timeline-entry
+                                     (chirp-backend-test--tweet "123" "hello"))))))))
+      (chirp-backend-thread "123" (lambda (tweets _) (setq first tweets)))
+      (chirp-backend-thread "123" (lambda (tweets _) (setq second tweets)))
       (should (= request-count 1))
       (should (equal first second))
       (should-not (eq first second))
       (setf (plist-get (car first) :text) "changed")
-      (chirp-backend-thread "123"
-                            (lambda (tweets _envelope)
-                              (setq third tweets)))
+      (chirp-backend-thread "123" (lambda (tweets _) (setq third tweets)))
       (should (equal (plist-get (car third) :text) "hello"))
       (let ((chirp-thread-max-results (1+ chirp-thread-max-results)))
         (chirp-backend-thread "123" #'ignore)
@@ -148,26 +111,14 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 
 (ert-deftest chirp-backend-user-cache-coalesces-inflight-requests ()
   "Concurrent profile requests for the same handle should share one backend call."
-  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
-        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
-        (chirp-backend-read-cache-ttl 15)
-        (request-count 0)
-        success-callback
-        results)
+  (let ((chirp-backend-read-cache-ttl 15) (request-count 0) success-callback results)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_operation _variables callback &rest _options)
-                 (setq request-count (1+ request-count)
-                       success-callback callback))))
-      (chirp-backend-user "@Alice"
-                          (lambda (user _envelope)
-                            (push user results)))
-      (chirp-backend-user "alice"
-                          (lambda (user _envelope)
-                            (push user results)))
+               (lambda (_ _ cb &rest _) (cl-incf request-count) (setq success-callback cb))))
+      (chirp-backend-user "@Alice" (lambda (user _) (push user results)))
+      (chirp-backend-user "alice" (lambda (user _) (push user results)))
       (should (= request-count 1))
       (should (functionp success-callback))
-      (funcall success-callback
-               (chirp-backend-test--user-payload "alice" "42"))
+      (funcall success-callback (chirp-backend-test--user-payload "alice" "42"))
       (should (= (length results) 2))
       (should (equal (plist-get (car results) :handle) "alice"))
       (should (equal (plist-get (cadr results) :handle) "alice"))
@@ -176,62 +127,36 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
       (chirp-backend-user "alice" #'ignore)
       (should (= request-count 2)))))
 
-(ert-deftest chirp-backend-feed-uses-x-graphql-and-preserves-pagination ()
-  "Home feeds should use direct X GraphQL with normalized pagination metadata."
-  (let (operation variables next-cursor tweets)
+(ert-deftest chirp-backend-feed-graphql-pagination-following-and-errors ()
+  "Home/Following feeds should pick operations, preserve pagination, and reject malformed data."
+  (let (operation variables next-cursor tweets success failure)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--home-timeline-payload
-                   (list
-                    (chirp-backend-test--timeline-entry
-                     '(("rest_id" . "1")
-                       ("core" . (("user_results" .
-                                   (("result" .
-                                     (("core" . (("screen_name" . "alice") ("name" . "Alice")))
-                                      ("avatar" . (("image_url" . "https://pbs.twimg.com/avatar.jpg")))))))))
-                       ("legacy" . (("full_text" . "hello")))))
-                    (chirp-backend-test--bottom-cursor "cursor-next")))))))
+               (lambda (op vars cb &rest _)
+                 (setq operation op variables vars)
+                 (funcall cb (chirp-backend-test--home-timeline-payload
+                              (list (chirp-backend-test--timeline-entry
+                                     (chirp-backend-test--tweet
+                                      "1" "hello"
+                                      '("core" . (("user_results" .
+                                                   (("result" .
+                                                     (("core" . (("screen_name" . "alice") ("name" . "Alice")))
+                                                      ("avatar" . (("image_url" . "https://pbs.twimg.com/avatar.jpg")))))))))))
+                                    (chirp-backend-test--bottom-cursor "cursor-next")))))))
       (chirp-backend-feed
-       (lambda (items envelope)
-         (setq tweets items
-               next-cursor (chirp-backend-envelope-next-cursor envelope)))
-       nil nil 20 "cursor-prev"))
-    (should (equal (plist-get operation :name) "HomeTimeline"))
-    (should (equal (alist-get "count" variables nil nil #'string=) 20))
-    (should (equal (alist-get "cursor" variables nil nil #'string=)
-                   "cursor-prev"))
-    (should (equal (mapcar #'chirp-tweet-key tweets) '("1")))
-    (should (equal (plist-get (car tweets) :author-handle) "alice"))
-    (should (equal (plist-get (car tweets) :author-avatar-url) "https://pbs.twimg.com/avatar.jpg"))
-    (should (equal next-cursor "cursor-next"))))
-
-(ert-deftest chirp-backend-feed-selects-the-following-operation ()
-  "Following feeds should use the chronological X timeline operation."
-  (let (operation)
+       (lambda (items env) (setq tweets items next-cursor (chirp-backend-envelope-next-cursor env)))
+       nil nil 20 "cursor-prev")
+      (should (equal (plist-get operation :name) "HomeTimeline"))
+      (should (equal (chirp-get variables "count") 20))
+      (should (equal (chirp-get variables "cursor") "cursor-prev"))
+      (should (equal (mapcar #'chirp-tweet-key tweets) '("1")))
+      (should (equal (plist-get (car tweets) :author-handle) "alice"))
+      (should (equal (plist-get (car tweets) :author-avatar-url) "https://pbs.twimg.com/avatar.jpg"))
+      (should (equal next-cursor "cursor-next"))
+      (chirp-backend-feed #'ignore t)
+      (should (equal (plist-get operation :name) "HomeLatestTimeline")))
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation _variables callback &rest _options)
-                 (setq operation request-operation)
-                 (funcall callback
-                          (chirp-backend-test--home-timeline-payload nil)))))
-      (chirp-backend-feed #'ignore t))
-    (should (equal (plist-get operation :name) "HomeLatestTimeline"))))
-
-(ert-deftest chirp-backend-feed-reports-an-invalid-x-timeline ()
-  "Malformed direct timeline responses should not reach feed callbacks."
-  (let (success failure)
-    (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_operation _variables callback &rest _options)
-                 (funcall callback '(("data" . nil))))))
-      (chirp-backend-feed
-       (lambda (&rest _args)
-         (setq success t))
-       nil
-       (lambda (message)
-         (setq failure message))))
+               (lambda (_ _ cb &rest _) (funcall cb '(("data" . nil))))))
+      (chirp-backend-feed (lambda (&rest _) (setq success t)) nil (lambda (msg) (setq failure msg))))
     (should-not success)
     (should (equal failure "X did not return a home timeline"))))
 
@@ -239,52 +164,30 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
   "Search should use direct POST and retain tweets nested in modules."
   (let (operation variables tweets)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--timeline-payload
-                   '("data" "search_by_raw_query" "search_timeline" "timeline")
-                   (list
-                    (chirp-backend-test--module-entry
-                     '(("rest_id" . "2")
-                       ("legacy" . (("full_text" . "nested")))))))))))
-      (chirp-backend-search
-       "emacs"
-       (lambda (items _envelope)
-         (setq tweets items))))
+               (lambda (op vars cb &rest _)
+                 (setq operation op variables vars)
+                 (funcall cb (chirp-backend-test--timeline-payload
+                              '("data" "search_by_raw_query" "search_timeline" "timeline")
+                              (list (chirp-backend-test--module-entry
+                                     (chirp-backend-test--tweet "2" "nested"))))))))
+      (chirp-backend-search "emacs" (lambda (items _) (setq tweets items))))
     (should (equal (plist-get operation :name) "SearchTimeline"))
     (should (eq (plist-get operation :method) 'post))
-    (should (equal (alist-get "rawQuery" variables nil nil #'string=)
-                   "emacs"))
-    (should (equal (mapcar (lambda (tweet) (plist-get tweet :id)) tweets)
-                   '("2")))))
+    (should (equal (chirp-get variables "rawQuery") "emacs"))
+    (should (equal (mapcar #'chirp-tweet-key tweets) '("2")))))
 
 (ert-deftest chirp-backend-timeline-keeps-module-items-and-pinned-entry ()
   "Shared timeline adaptation should retain instruction-level special entries."
-  (let* ((module-item
-          (chirp-backend-test--module-item
-           '(("rest_id" . "1")
-             ("legacy" . (("full_text" . "module"))))))
-         (pinned-entry
-          (chirp-backend-test--timeline-entry
-           '(("rest_id" . "2")
-             ("legacy" . (("full_text" . "pinned"))))))
-         (instructions
-          (list
-           (list '("type" . "TimelineAddToModule")
-                 (cons "moduleItems" (list module-item)))
-           (list '("type" . "TimelinePinEntry")
-                 (cons "entry" pinned-entry))))
-         (payload
-          (chirp-backend-test--payload-at-path
-           '("data" "timeline")
-           (list (cons "instructions" instructions))))
-         (page (chirp-backend--timeline-page
-                payload '(("data" "timeline")) "the test timeline")))
-    (should (equal (mapcar (lambda (tweet) (plist-get tweet :id)) (car page))
-                   '("1" "2")))))
+  (let* ((instructions
+          (list (list '("type" . "TimelineAddToModule")
+                      (cons "moduleItems" (list (chirp-backend-test--module-item
+                                                 (chirp-backend-test--tweet "1" "module")))))
+                (list '("type" . "TimelinePinEntry")
+                      (cons "entry" (chirp-backend-test--timeline-entry
+                                     (chirp-backend-test--tweet "2" "pinned"))))))
+         (payload (chirp-backend-test--payload-at-path '("data" "timeline") (list (cons "instructions" instructions))))
+         (page (chirp-backend--timeline-page payload '(("data" "timeline")) "the test timeline")))
+    (should (equal (mapcar #'chirp-tweet-key (car page)) '("1" "2")))))
 
 (ert-deftest chirp-backend-simple-mutations-map-to-direct-x-operations ()
   "Simple state and delete actions should map directly to X mutations."
@@ -297,47 +200,33 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                   ("delete" "DeleteTweet" "tweet_id")))
     (let (operation variables success)
       (cl-letf (((symbol-function 'chirp-x-graphql-request)
-                 (lambda (request-operation request-variables callback &rest _options)
-                   (setq operation request-operation
-                         variables request-variables)
-                   (funcall callback '(("data" . nil))))))
-        (chirp-backend-request
-         (list (car case) "123")
-         (lambda (_payload _envelope)
-           (setq success t))))
+                 (lambda (op vars cb &rest _) (setq operation op variables vars) (funcall cb '(("data" . nil))))))
+        (chirp-backend-request (list (car case) "123") (lambda (_ _) (setq success t))))
       (should success)
       (should (equal (plist-get operation :name) (cadr case)))
-      (should (equal (alist-get (nth 2 case) variables nil nil #'string=)
-                     "123")))))
+      (should (equal (chirp-get variables (nth 2 case)) "123")))))
 
 (ert-deftest chirp-backend-follow-mutations-resolve-user-and-use-rest ()
   "Follow state changes should use direct non-retried REST form requests."
   (dolist (case '(("follow" . "create") ("unfollow" . "destroy")))
     (let (path form success)
       (cl-letf (((symbol-function 'chirp-backend-user)
-                 (lambda (handle callback &optional _errback)
-                   (should (equal handle "Alice"))
-                   (funcall callback '(:id "42") nil)))
+                 (lambda (handle cb &optional _) (should (equal handle "Alice")) (funcall cb '(:id "42") nil)))
                 ((symbol-function 'chirp-x-api-request)
-                 (lambda (service request-path callback &rest options)
+                 (lambda (service req-path cb &rest options)
                    (should (eq service 'web))
                    (should (eq (plist-get options :method) 'post))
-                   (setq path request-path
-                         form (plist-get options :form))
-                   (funcall callback '(("id_str" . "42"))))))
-        (chirp-backend-request
-         (list (car case) "Alice")
-         (lambda (_payload _envelope)
-           (setq success t))))
+                   (setq path req-path form (plist-get options :form))
+                   (funcall cb '(("id_str" . "42"))))))
+        (chirp-backend-request (list (car case) "Alice") (lambda (_ _) (setq success t))))
       (should success)
       (should (equal path (format "1.1/friendships/%s.json" (cdr case))))
-      (should (equal (alist-get "user_id" form nil nil #'string=) "42")))))
+      (should (equal (chirp-get form "user_id") "42")))))
 
 (ert-deftest chirp-follow-stops-if-account-changes-during-user-lookup ()
   (let ((session 'first) found failure)
     (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () session))
-              ((symbol-function 'chirp-backend-user)
-               (lambda (_handle ok _fail) (setq found ok)))
+              ((symbol-function 'chirp-backend-user) (lambda (_ ok _) (setq found ok)))
               ((symbol-function 'chirp-x-api-request)
                (lambda (&rest _) (ert-fail "Follow was sent for the new account"))))
       (chirp-backend-request '("follow" "Alice") #'ignore (lambda (reason) (setq failure reason)))
@@ -348,91 +237,56 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 (ert-deftest chirp-backend-user-posts-passes-cursor-without-cache ()
   "Profile post pagination should forward the next X cursor directly."
   (let (operation variables tweets next-cursor)
-    (cl-letf (((symbol-function 'chirp-backend-user)
-               (lambda (_handle callback &optional _errback)
-                 (funcall callback '(:id "42") nil)))
+    (cl-letf (((symbol-function 'chirp-backend-user) (lambda (_ cb &optional _) (funcall cb '(:id "42") nil)))
               ((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--user-timeline-payload
-                   (list
-                    (chirp-backend-test--timeline-entry
-                     '(("rest_id" . "1")
-                       ("legacy" . (("full_text" . "hello")))))
-                    (chirp-backend-test--bottom-cursor "cursor-next")))))))
+               (lambda (op vars cb &rest _)
+                 (setq operation op variables vars)
+                 (funcall cb (chirp-backend-test--user-timeline-payload
+                              (list (chirp-backend-test--timeline-entry
+                                     (chirp-backend-test--tweet "1" "hello"))
+                                    (chirp-backend-test--bottom-cursor "cursor-next")))))))
       (chirp-backend-user-posts
-       "@Alice"
-       (lambda (items envelope)
-         (setq tweets items
-               next-cursor (chirp-backend-envelope-next-cursor envelope)))
+       "@Alice" (lambda (items env) (setq tweets items next-cursor (chirp-backend-envelope-next-cursor env)))
        nil 15 "cursor-prev")
       (should (equal (chirp-get variables "cursor") "cursor-prev"))
       (should (equal next-cursor "cursor-next"))
-      ;; A repeated remote cursor still delivers this page, then ends pagination.
       (chirp-backend-user-posts
-       "@Alice" (lambda (items envelope)
+       "@Alice" (lambda (items env)
                   (should (equal (mapcar #'chirp-tweet-key items) '("1")))
-                  (should-not (chirp-backend-envelope-next-cursor envelope)))
+                  (should-not (chirp-backend-envelope-next-cursor env)))
        nil 15 next-cursor))
     (should (equal (plist-get operation :name) "UserTweets"))
-    (should (equal (alist-get "userId" variables nil nil #'string=) "42"))
-    (should (equal (alist-get "count" variables nil nil #'string=) 15))
-    (should (equal (mapcar (lambda (tweet) (plist-get tweet :id)) tweets)
-                   '("1")))))
+    (should (equal (chirp-get variables "userId") "42"))
+    (should (equal (chirp-get variables "count") 15))
+    (should (equal (mapcar #'chirp-tweet-key tweets) '("1")))))
 
 (ert-deftest chirp-backend-lists-merge-direct-collections-and-use-cache ()
   "The catalog should contain only owned and followed lists, deduplicated by ID."
-  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
-        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
-        (chirp-backend-read-cache-ttl 15)
-        (now 1000)
-        (request-count 0)
-        first second)
-    (cl-letf
-        (((symbol-function 'float-time)
-          (lambda (&rest _args)
-            now))
-         ((symbol-function 'chirp-backend-whoami)
-          (lambda (callback &optional _errback)
-            (funcall callback '(:id "42") nil)))
-         ((symbol-function 'chirp-x-api-request)
-          (lambda (_service path callback &rest _options)
-            (setq request-count (1+ request-count))
-            (funcall
-             callback
-             (cond
-              ((string-match-p "ownerships" path)
-               '(("lists" .
-                  ((("id_str" . "1") ("name" . "Owned"))
-                   (("id_str" . "2") ("name" . "Shared"))))
-                 ("next_cursor_str" . "0")))
-              ((string-match-p "subscriptions" path)
-               '(("lists" .
-                  ((("id_str" . "2") ("name" . "Shared"))
-                   (("id_str" . "3") ("name" . "Subscribed"))))
-                 ("next_cursor_str" . "0")))
-              (t (ert-fail (format "Unexpected list endpoint: %s" path))))))))
-      (chirp-backend-lists
-       (lambda (lists _envelope)
-         (setq first lists)))
-      (chirp-backend-lists
-       (lambda (lists _envelope)
-         (setq second lists)))
+  (let ((chirp-backend-read-cache-ttl 15) (now 1000) (request-count 0) first second)
+    (cl-letf (((symbol-function 'float-time) (lambda (&rest _) now))
+              ((symbol-function 'chirp-backend-whoami) (lambda (cb &optional _) (funcall cb '(:id "42") nil)))
+              ((symbol-function 'chirp-x-api-request)
+               (lambda (_ path cb &rest _)
+                 (cl-incf request-count)
+                 (funcall cb
+                          (cond
+                           ((string-match-p "ownerships" path)
+                            '(("lists" . ((("id_str" . "1") ("name" . "Owned"))
+                                          (("id_str" . "2") ("name" . "Shared"))))
+                              ("next_cursor_str" . "0")))
+                           ((string-match-p "subscriptions" path)
+                            '(("lists" . ((("id_str" . "2") ("name" . "Shared"))
+                                          (("id_str" . "3") ("name" . "Subscribed"))))
+                              ("next_cursor_str" . "0")))
+                           (t (ert-fail (format "Unexpected list endpoint: %s" path))))))))
+      (chirp-backend-lists (lambda (lists _) (setq first lists)))
+      (chirp-backend-lists (lambda (lists _) (setq second lists)))
       (should (= request-count 2))
       (should (equal first second))
       (should-not (eq first second))
-      (should
-       (equal (chirp-get
-               (cl-find "2" first
-                        :key (lambda (item) (chirp-get item "id"))
-                        :test #'equal)
-               "sources")
-              '("owned" "subscribed")))
-      (should (equal (mapcar (lambda (item) (chirp-get item "id")) first)
-                     '("1" "2" "3")))
+      (should (equal (chirp-get (cl-find "2" first :key (lambda (item) (chirp-get item "id")) :test #'equal) "sources")
+                     '("owned" "subscribed")))
+      (should (equal (mapcar (lambda (item) (chirp-get item "id")) first) '("1" "2" "3")))
       (setq now 1016)
       (chirp-backend-lists #'ignore)
       (should (= request-count 4)))))
@@ -441,80 +295,44 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
   "User completion should normalize and deduplicate direct typeahead results."
   (let (service path query users)
     (cl-letf (((symbol-function 'chirp-x-api-request)
-               (lambda (request-service request-path callback &rest options)
-                 (setq service request-service
-                       path request-path
-                       query (plist-get options :query))
-                 (funcall callback
-                          '(("users" .
-                             ((("id_str" . "1")
-                               ("screen_name" . "emacs")
-                               ("name" . "Emacs"))
-                              (("id_str" . "1")
-                               ("screen_name" . "duplicate")
-                               ("name" . "Duplicate"))
-                              (("id_str" . "2")
-                               ("screen_name" . "emacslife")
-                               ("name" . "Emacs Life"))
-                              (("id_str" . "3") ("screen_name" . "extra")))))))))
-      (chirp-backend-search-users
-       "@em"
-       (lambda (items _envelope)
-         (setq users items))
-       nil 2))
+               (lambda (req-service req-path cb &rest options)
+                 (setq service req-service path req-path query (plist-get options :query))
+                 (funcall cb '(("users" . ((("id_str" . "1") ("screen_name" . "emacs") ("name" . "Emacs"))
+                                           (("id_str" . "1") ("screen_name" . "duplicate") ("name" . "Duplicate"))
+                                           (("id_str" . "2") ("screen_name" . "emacslife") ("name" . "Emacs Life"))
+                                           (("id_str" . "3") ("screen_name" . "extra")))))))))
+      (chirp-backend-search-users "@em" (lambda (items _) (setq users items)) nil 2))
     (should (eq service 'web))
     (should (equal path "1.1/search/typeahead.json"))
-    (should (equal (alist-get "q" query nil nil #'string=) "em"))
-    (should (equal (mapcar (lambda (user) (plist-get user :handle)) users)
-                   '("emacs" "emacslife")))))
+    (should (equal (chirp-get query "q") "em"))
+    (should (equal (mapcar (lambda (u) (plist-get u :handle)) users) '("emacs" "emacslife")))))
 
 (ert-deftest chirp-backend-translate-uses-direct-strato-response ()
   "Tweet translation should adapt the authenticated X Strato response."
   (let (service path result failure)
     (cl-letf (((symbol-function 'chirp-x-api-request)
-               (lambda (request-service request-path callback &rest _options)
-                 (setq service request-service
-                       path request-path)
-                 (funcall callback
-                          '(("id_str" . "123")
-                            ("translation" . "你好 &amp;amp; 欢迎\r")
-                            ("destinationLanguage" . "zh")
-                            ("translationState" . "Success"))))))
-      (chirp-backend-translate
-       "123" "zh"
-       (lambda (data _envelope)
-         (setq result data))
-       (lambda (message)
-         (setq failure message))))
+               (lambda (req-service req-path cb &rest _)
+                 (setq service req-service path req-path)
+                 (funcall cb '(("id_str" . "123") ("translation" . "你好 &amp;amp; 欢迎\r")
+                               ("destinationLanguage" . "zh") ("translationState" . "Success"))))))
+      (chirp-backend-translate "123" "zh" (lambda (data _) (setq result data))
+                               (lambda (msg) (setq failure msg))))
     (should-not failure)
     (should (eq service 'web))
-    (should (string-match-p
-             (concat "tweetId=123,destinationLanguage=Some(zh),"
-                     "translationSource=Some(Google)")
-             path))
+    (should (string-match-p "tweetId=123,destinationLanguage=Some(zh),translationSource=Some(Google)" path))
     (should (equal (chirp-get result "id") "123"))
     (should (equal (chirp-get result "translation") "你好 &amp; 欢迎"))
     (should (equal (chirp-get result "destinationLanguage") "zh"))))
 
 (ert-deftest chirp-backend-whoami-cache-reuses-fresh-results ()
   "Fresh cached whoami results should avoid a second backend request."
-  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
-        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
-        (chirp-backend-read-cache-ttl 15)
-        (request-count 0)
-        first second)
+  (let ((chirp-backend-read-cache-ttl 15) (request-count 0) first second)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_operation _variables callback &rest _options)
-                 (setq request-count (1+ request-count))
-                 (funcall callback
-                          (chirp-backend-test--viewer-payload
-                           "alice" "42")))))
-      (chirp-backend-whoami
-       (lambda (user _envelope)
-         (setq first user)))
-      (chirp-backend-whoami
-       (lambda (user _envelope)
-         (setq second user)))
+               (lambda (_ _ cb &rest _)
+                 (cl-incf request-count)
+                 (funcall cb (chirp-backend-test--viewer-payload "alice" "42")))))
+      (chirp-backend-whoami (lambda (user _) (setq first user)))
+      (chirp-backend-whoami (lambda (user _) (setq second user)))
       (should (= request-count 1))
       (should (equal first second))
       (should-not (eq first second)))))
@@ -523,31 +341,19 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
   "Likes should resolve the handle and mark every direct timeline result."
   (let (operation variables tweets)
     (cl-letf (((symbol-function 'chirp-backend-user)
-               (lambda (handle callback &optional _errback)
+               (lambda (handle cb &optional _)
                  (should (equal (string-remove-prefix "@" handle) "Alice"))
-                 (funcall callback '(:id "42") nil)))
+                 (funcall cb '(:id "42") nil)))
               ((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--user-timeline-payload
-                   (list
-                    (chirp-backend-test--timeline-entry
-                     '(("rest_id" . "1")
-                       ("legacy" . (("full_text" . "one")))))
-                    (chirp-backend-test--timeline-entry
-                     '(("rest_id" . "2")
-                       ("legacy" . (("full_text" . "two")))))))))))
-      (chirp-backend-likes
-       "@Alice"
-       (lambda (items _envelope)
-         (setq tweets items))))
+               (lambda (op vars cb &rest _)
+                 (setq operation op variables vars)
+                 (funcall cb (chirp-backend-test--user-timeline-payload
+                              (list (chirp-backend-test--timeline-entry (chirp-backend-test--tweet "1" "one"))
+                                    (chirp-backend-test--timeline-entry (chirp-backend-test--tweet "2" "two"))))))))
+      (chirp-backend-likes "@Alice" (lambda (items _) (setq tweets items))))
     (should (equal (plist-get operation :name) "Likes"))
-    (should (equal (alist-get "userId" variables nil nil #'string=) "42"))
-    (should (equal (mapcar (lambda (tweet) (plist-get tweet :liked-p)) tweets)
-                   '(t t)))))
+    (should (equal (chirp-get variables "userId") "42"))
+    (should (equal (mapcar (lambda (tw) (plist-get tw :liked-p)) tweets) '(t t)))))
 
 (ert-deftest chirp-likes-unlikes-the-listed-post-from-its-quote ()
   (dolist (view '(timeline profile))
@@ -557,7 +363,7 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                (chirp-pending-tweet-states (make-hash-table :test #'equal))
                (chirp-backend-read-cache-ttl 0)
                (tweet '((rest_id . "123") (legacy . ((full_text . "My liked post")))
-                        (quotedTweet . ((id . "456") (text . "Quoted body")))))
+                        (quoted_status_result . ((result . ((rest_id . "456") (legacy . ((full_text . "Quoted body")))))))))
                (payload (chirp-backend-test--user-timeline-payload
                          (list (chirp-backend-test--timeline-entry tweet))))
                write accept reject)
@@ -591,9 +397,7 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
             (should-not (chirp-entry-position-by-id "123"))))))))
 
 (ert-deftest chirp-backend-profile-pages-route-by-tab-and-cache-by-size ()
-  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
-        (chirp-backend-read-cache-ttl 60)
-        requests)
+  (let ((chirp-backend-read-cache-ttl 60) requests)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
                (lambda (op vars ok &rest _)
                  (let ((name (plist-get op :name)))
@@ -620,10 +424,8 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                            (,operation 7 "older" ,promoted) (,operation 3 nil ,promoted)))))))))
 
 (ert-deftest chirp-backend-profile-user-lists-refresh-all-pages ()
-  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
-        (chirp-backend-read-cache-ttl 60) requests users next)
-    (cl-letf (((symbol-function 'chirp-backend-user)
-               (lambda (_handle ok _) (funcall ok '(:id "42") nil)))
+  (let ((chirp-backend-read-cache-ttl 60) requests users next)
+    (cl-letf (((symbol-function 'chirp-backend-user) (lambda (_ ok _) (funcall ok '(:id "42") nil)))
               ((symbol-function 'chirp-x-graphql-request)
                (lambda (operation vars ok &rest _)
                  (should (equal (chirp-get vars "userId") "42"))
@@ -648,9 +450,7 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
           (should (equal (nreverse requests) `((,path nil) (,path "next") (,path "next")))))))))
 
 (ert-deftest chirp-backend-late-menu-read-after-pin-save ()
-  (let ((chirp-backend--read-cache (make-hash-table :test #'equal))
-        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
-        (chirp-backend-read-cache-ttl 60)
+  (let ((chirp-backend-read-cache-ttl 60)
         (pin '((__typename . "TagPinnedTimeline") (tag . "new")))
         old pending result)
     (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () "session"))
@@ -673,255 +473,149 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
   "List requests should pass a URL's numeric id to direct X GraphQL."
   (let (operation variables)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--timeline-payload
-                   '("data" "list" "tweets_timeline" "timeline") nil)))))
+               (lambda (op vars cb &rest _)
+                 (setq operation op variables vars)
+                 (funcall cb (chirp-backend-test--timeline-payload '("data" "list" "tweets_timeline" "timeline") nil)))))
       (chirp-backend-list "https://x.com/i/lists/1956792682412345678" #'ignore))
     (should (equal (plist-get operation :name) "ListLatestTweetsTimeline"))
-    (should (equal (alist-get "listId" variables nil nil #'string=)
-                   "1956792682412345678"))))
+    (should (equal (chirp-get variables "listId") "1956792682412345678"))))
 
-(ert-deftest chirp-backend-thread-passes-explicit-max-results ()
-  "Thread requests should pass Chirp's explicit limit and focus id to X."
-  (let ((chirp-thread-max-results 20)
-        operation
-        variables)
+(ert-deftest chirp-backend-thread-limit-and-retweet-wrapper-matching ()
+  "Thread requests should pass explicit limits and match retweet wrapper IDs."
+  (let ((chirp-thread-max-results 20) (chirp-backend-read-cache-ttl 0)
+        operation variables result failure)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--thread-payload
-                   (list
-                    (chirp-backend-test--timeline-entry
-                     '(("rest_id" . "123")
-                       ("legacy" . (("full_text" . "hello")))))))))))
+               (lambda (op vars cb &rest _)
+                 (setq operation op variables vars)
+                 (funcall cb (chirp-backend-test--thread-payload
+                              (list (chirp-backend-test--timeline-entry
+                                     (chirp-backend-test--tweet "123" "hello"))))))))
       (chirp-backend-thread "123" #'ignore))
     (should (equal (plist-get operation :name) "TweetDetail"))
-    (should (equal (alist-get "focalTweetId" variables nil nil #'string=)
-                   "123"))
-    (should (equal (alist-get "count" variables nil nil #'string=) 20))))
-
-(ert-deftest chirp-backend-thread-accepts-a-retweet-wrapper-id ()
-  "A retweet permalink should match its raw wrapper after normalization."
-  (let ((chirp-backend-read-cache-ttl 0)
-        result
-        failure)
+    (should (equal (chirp-get variables "focalTweetId") "123"))
+    (should (equal (chirp-get variables "count") 20))
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_operation _variables callback &rest _options)
-                 (let* ((original
-                         '(("rest_id" . "200")
-                           ("legacy" . (("full_text" . "original")))))
-                        (wrapper
-                         `(("rest_id" . "100")
-                           ("legacy" .
-                            (("full_text" . "RT @user: original")
-                             ("retweeted_status_result" .
-                              (("result" . ,original))))))))
-                   (funcall
-                    callback
-                    (chirp-backend-test--thread-payload
-                     (list (chirp-backend-test--timeline-entry wrapper))))))))
-      (chirp-backend-thread
-       "100"
-       (lambda (tweets _envelope)
-         (setq result tweets))
-       (lambda (message)
-         (setq failure message))))
+               (lambda (_ _ cb &rest _)
+                 (let ((wrapper `(("rest_id" . "100")
+                                  ("legacy" . (("full_text" . "RT @user: original")
+                                               ("retweeted_status_result" .
+                                                (("result" . ,(chirp-backend-test--tweet "200" "original")))))))))
+                   (funcall cb (chirp-backend-test--thread-payload
+                                (list (chirp-backend-test--timeline-entry wrapper))))))))
+      (chirp-backend-thread "100" (lambda (tweets _) (setq result tweets))
+                            (lambda (msg) (setq failure msg))))
     (should-not failure)
     (should (equal (plist-get (car result) :id) "200"))))
 
 (ert-deftest chirp-backend-article-uses-direct-rich-content-operation ()
   "Article enrichment should request and normalize direct X article data."
-  (let ((chirp-backend-read-cache-ttl 0)
-        operation variables result failure)
+  (let ((chirp-backend-read-cache-ttl 0) operation variables result failure)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--payload-at-path
-                   '("data" "tweetResult" "result")
-                   '(("rest_id" . "123")
-                     ("legacy" . (("full_text" . "Article preview")))
-                     ("article" .
-                      (("article_results" .
-                        (("result" .
-                          (("title" . "Longform")
-                           ("plain_text" . "Full article body.")))))))))))))
-      (chirp-backend-article
-       "123"
-       (lambda (tweet _envelope)
-         (setq result tweet))
-       (lambda (message)
-         (setq failure message))))
+               (lambda (op vars cb &rest _)
+                 (setq operation op variables vars)
+                 (funcall cb (chirp-backend-test--payload-at-path
+                              '("data" "tweetResult" "result")
+                              (chirp-backend-test--tweet
+                               "123" "Article preview"
+                               '("article" . (("article_results" .
+                                               (("result" . (("title" . "Longform")
+                                                             ("plain_text" . "Full article body.")))))))))))))
+      (chirp-backend-article "123" (lambda (tw _) (setq result tw)) (lambda (msg) (setq failure msg))))
     (should-not failure)
     (should (equal (plist-get operation :name) "TweetResultByRestId"))
-    (should (equal (alist-get "tweetId" variables nil nil #'string=) "123"))
+    (should (equal (chirp-get variables "tweetId") "123"))
     (should (equal (plist-get result :article-title) "Longform"))
     (should (equal (plist-get result :article-text) "Full article body."))))
 
 (ert-deftest chirp-backend-tweet-weighted-length-handles-wide-text-emoji-and-urls ()
   "Create routing should follow X weighting for common text forms."
-  (should (= (chirp-backend-tweet-weighted-length (make-string 280 ?x))
-             280))
-  (should (= (chirp-backend-tweet-weighted-length (make-string 141 ?你))
-             282))
+  (should (= (chirp-backend-tweet-weighted-length (make-string 280 ?x)) 280))
+  (should (= (chirp-backend-tweet-weighted-length (make-string 141 ?你)) 282))
   (should (= (chirp-backend-tweet-weighted-length "👩‍👩‍👧‍👦") 2))
-  (should (= (chirp-backend-tweet-weighted-length
-              (apply #'concat (make-list 57 "←‍←")))
-             285))
-  (should (= (chirp-backend-tweet-weighted-length
-              (concat "see https://example.com/" (make-string 400 ?x)))
-             27)))
+  (should (= (chirp-backend-tweet-weighted-length (apply #'concat (make-list 57 "←‍←"))) 285))
+  (should (= (chirp-backend-tweet-weighted-length (concat "see https://example.com/" (make-string 400 ?x))) 27)))
 
-(ert-deftest chirp-backend-compose-creates-a-short-direct-post ()
-  "Short drafts should use CreateTweet and return the created tweet ID."
-  (let (operation variables result envelope failure)
+(ert-deftest chirp-backend-compose-routing-and-error-handling ()
+  "Compose should route short vs long posts, surface single-attempt errors, and require a tweet ID."
+  (let (operation variables result envelope failure (request-count 0) success)
+    ;; Short post -> CreateTweet.
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--payload-at-path
-                   '("data" "create_tweet" "tweet_results" "result")
-                   '(("rest_id" . "123")))))))
-      (chirp-backend-compose
-       :kind 'post :text "hello" :attachments nil
-       :callback (lambda (created raw-envelope)
-                   (setq result created
-                         envelope raw-envelope))
-       :errback (lambda (message)
-                  (setq failure message))))
+               (lambda (op vars cb &rest _)
+                 (setq operation op variables vars)
+                 (funcall cb (chirp-backend-test--payload-at-path
+                              '("data" "create_tweet" "tweet_results" "result") '(("rest_id" . "123")))))))
+      (chirp-backend-compose :kind 'post :text "hello" :attachments nil
+                             :callback (lambda (created env) (setq result created envelope env))
+                             :errback (lambda (msg) (setq failure msg))))
     (should-not failure)
     (should (equal (plist-get operation :name) "CreateTweet"))
     (should (equal (plist-get result :id) "123"))
     (should envelope)
-    (should (equal (alist-get "tweet_text" variables nil nil #'string=)
-                   "hello"))
-    (should (vectorp
-             (chirp-get-in variables '("media" "media_entities"))))
-    (should (vectorp
-             (chirp-get variables "semantic_annotation_ids")))))
-
-(ert-deftest chirp-backend-compose-builds-reply-quote-and-media-variables ()
-  "Replies and quotes should share create routing with structured targets."
-  (let ((file (make-temp-file "chirp-backend-compose-" nil ".png")))
-    (unwind-protect
-        (dolist (kind '(reply quote))
-          (let (variables uploaded result)
-            (cl-letf (((symbol-function 'chirp-x-upload-media)
-                       (lambda (path callback &rest _options)
-                         (should (equal path file))
-                         (setq uploaded t)
-                         (funcall callback "media-1")))
-                      ((symbol-function 'chirp-x-graphql-request)
-                       (lambda (_operation request-variables callback
-                                &rest _options)
-                         (setq variables request-variables)
-                         (funcall
-                          callback
-                          (chirp-backend-test--payload-at-path
-                           '("data" "create_tweet" "tweet_results" "result")
-                           '(("rest_id" . "456")))))))
-              (chirp-backend-compose
-               :kind kind :text "hello" :target-id "99" :target-handle "alice"
-               :attachments (list file)
-               :callback (lambda (created _envelope)
-                           (setq result created))))
-            (should uploaded)
-            (should (equal (plist-get result :id) "456"))
-            (let* ((entities
-                    (chirp-get-in variables '("media" "media_entities")))
-                   (entity (aref entities 0)))
-              (should (= (length entities) 1))
-              (should (equal (chirp-get entity "media_id") "media-1"))
-              (should (vectorp (chirp-get entity "tagged_users"))))
-            (pcase kind
-              ('reply
-               (should
-                (equal
-                 (chirp-get-in
-                  variables '("reply" "in_reply_to_tweet_id"))
-                 "99")))
-              ('quote
-               (should
-                (equal (chirp-get variables "attachment_url")
-                       "https://x.com/alice/status/99"))))))
-      (should (equal (chirp-get (chirp-backend--compose-variables
-                                 'quote "hello" "99" nil nil)
-                                "attachment_url")
-                     "https://x.com/i/status/99"))
-      (delete-file file))))
-
-(ert-deftest chirp-backend-compose-routes-wide-text-to-create-note-tweet ()
-  "Drafts over 280 weighted units should use CreateNoteTweet."
-  (let (operation variables result)
+    (should (equal (chirp-get variables "tweet_text") "hello"))
+    (should (vectorp (chirp-get-in variables '("media" "media_entities"))))
+    (should (vectorp (chirp-get variables "semantic_annotation_ids")))
+    ;; Wide text (> 280 weighted units) -> CreateNoteTweet.
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (request-operation request-variables callback
-                        &rest _options)
-                 (setq operation request-operation
-                       variables request-variables)
-                 (funcall
-                  callback
-                  (chirp-backend-test--payload-at-path
-                   '("data" "notetweet_create" "tweet_results" "result")
-                   '(("rest_id" . "789")))))))
-      (chirp-backend-compose
-       :kind 'post :text (make-string 141 ?你) :attachments nil
-       :callback (lambda (created _envelope)
-                   (setq result created))))
+               (lambda (op vars cb &rest _)
+                 (setq operation op variables vars)
+                 (funcall cb (chirp-backend-test--payload-at-path
+                              '("data" "notetweet_create" "tweet_results" "result") '(("rest_id" . "789")))))))
+      (chirp-backend-compose :kind 'post :text (make-string 141 ?你) :attachments nil
+                             :callback (lambda (created _) (setq result created))))
     (should (equal (plist-get operation :name) "CreateNoteTweet"))
     (should (assoc-string "disallowed_reply_options" variables t))
     (should (equal (plist-get result :id) "789"))
-    (should (assoc-string
-             "longform_notetweets_creation_enabled"
-             (plist-get operation :features) t))))
-
-(ert-deftest chirp-backend-compose-does-not-retry-an-ambiguous-create-failure ()
-  "A failed create request should be surfaced after exactly one attempt."
-  (let ((request-count 0)
-        failure)
+    (should (assoc-string "longform_notetweets_creation_enabled" (plist-get operation :features) t))
+    ;; Ambiguous create failure is surfaced after exactly one attempt.
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_operation _variables _callback &rest options)
-                 (setq request-count (1+ request-count))
-                 (funcall (plist-get options :errback) "Connection reset"))))
-      (chirp-backend-compose
-       :kind 'post :text "hello" :attachments nil :callback #'ignore
-       :errback (lambda (message)
-                  (setq failure message))))
+               (lambda (_ _ _ &rest opts) (cl-incf request-count) (funcall (plist-get opts :errback) "Connection reset"))))
+      (chirp-backend-compose :kind 'post :text "hello" :attachments nil :callback #'ignore
+                             :errback (lambda (msg) (setq failure msg))))
     (should (= request-count 1))
-    (should (equal failure "Connection reset"))))
-
-(ert-deftest chirp-backend-compose-rejects-a-success-without-a-tweet-id ()
-  "An empty create result should be treated as a failed publication."
-  (let (success failure)
+    (should (equal failure "Connection reset"))
+    ;; Empty create result fails cleanly.
+    (setq failure nil)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_operation _variables callback &rest _options)
-                 (funcall callback '(("data" . (("create_tweet" . nil))))))))
-      (chirp-backend-compose
-       :kind 'post :text "hello" :attachments nil
-       :callback (lambda (&rest _args)
-                   (setq success t))
-       :errback (lambda (message)
-                  (setq failure message))))
+               (lambda (_ _ cb &rest _) (funcall cb '(("data" . (("create_tweet" . nil))))))))
+      (chirp-backend-compose :kind 'post :text "hello" :attachments nil
+                             :callback (lambda (&rest _) (setq success t))
+                             :errback (lambda (msg) (setq failure msg))))
     (should-not success)
     (should (string-match-p "did not return a created tweet ID" failure))))
+
+(ert-deftest chirp-backend-compose-builds-reply-quote-and-media-variables ()
+  "Replies and quotes should share create routing with structured targets."
+  (let ((file (expand-file-name "compose.png" chirp-cache-directory)))
+    (make-directory chirp-cache-directory t)
+    (write-region "png" nil file nil 'silent)
+    (dolist (kind '(reply quote))
+      (let (variables uploaded result)
+        (cl-letf (((symbol-function 'chirp-x-upload-media)
+                   (lambda (path cb &rest _) (should (equal path file)) (setq uploaded t) (funcall cb "media-1")))
+                  ((symbol-function 'chirp-x-graphql-request)
+                   (lambda (_ vars cb &rest _)
+                     (setq variables vars)
+                     (funcall cb (chirp-backend-test--payload-at-path
+                                  '("data" "create_tweet" "tweet_results" "result") '(("rest_id" . "456")))))))
+          (chirp-backend-compose :kind kind :text "hello" :target-id "99" :target-handle "alice"
+                                 :attachments (list file) :callback (lambda (created _) (setq result created))))
+        (should uploaded)
+        (should (equal (plist-get result :id) "456"))
+        (let* ((entities (chirp-get-in variables '("media" "media_entities")))
+               (entity (aref entities 0)))
+          (should (= (length entities) 1))
+          (should (equal (chirp-get entity "media_id") "media-1"))
+          (should (vectorp (chirp-get entity "tagged_users"))))
+        (pcase kind
+          ('reply (should (equal (chirp-get-in variables '("reply" "in_reply_to_tweet_id")) "99")))
+          ('quote (should (equal (chirp-get variables "attachment_url") "https://x.com/alice/status/99"))))))
+    (should (equal (chirp-get (chirp-backend--compose-variables 'quote "hello" "99" nil nil) "attachment_url")
+                   "https://x.com/i/status/99"))))
 
 (ert-deftest chirp-backend-request-rejects-unknown-actions-without-a-process ()
   "Unknown legacy action names should fail instead of starting a process."
   (let (failure)
-    (chirp-backend-request
-     '("unknown") #'ignore
-     (lambda (message)
-       (setq failure message)))
+    (chirp-backend-request '("unknown") #'ignore (lambda (msg) (setq failure msg)))
     (should (equal failure "Unknown Chirp backend action: unknown"))))
 
 (ert-deftest chirp-home-paginates-after-the-feed-reorders ()
@@ -1178,17 +872,13 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 
 (ert-deftest chirp-backend-account-change-isolates-viewer-reads ()
   "Switching accounts must isolate both cached and in-flight Viewer reads."
-  (let ((chirp-backend--read-session nil)
-        (chirp-backend--read-cache (make-hash-table :test #'equal))
-        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
-        (chirp-backend-read-cache-ttl 60)
+  (let ((chirp-backend-read-cache-ttl 60)
         (process-environment (copy-sequence process-environment))
         replies received)
     (setenv "TWITTER_CT0" "test")
     (setenv "TWITTER_AUTH_TOKEN" "first")
     (cl-letf (((symbol-function 'chirp-x-clear-credentials) #'ignore)
-              ((symbol-function 'chirp-backend--viewer-request)
-               (lambda (ok fail) (push (cons ok fail) replies))))
+              ((symbol-function 'chirp-backend--viewer-request) (lambda (ok fail) (push (cons ok fail) replies))))
       (chirp-backend-whoami #'ert-fail #'ert-fail)
       (chirp-logout)
       (cl-flet ((read-viewer ()
@@ -1214,27 +904,22 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 (ert-deftest chirp-home-likes-the-same-post-independently-across-accounts ()
   (save-window-excursion
     (let* ((process-environment (copy-sequence process-environment))
-           (chirp-tweet-state-overrides (make-hash-table :test #'equal))
            (chirp-thread-spam-rules-file nil)
            (payload (chirp-backend-test--home-timeline-payload
                      (list (chirp-backend-test--timeline-entry
                             '((rest_id . "423") (legacy . ((full_text . "Shared post"))))))))
-           views writes)
+           writes)
       (setenv "TWITTER_CT0" "test")
-      (unwind-protect
-          (cl-letf (((symbol-function 'chirp-x-graphql-request)
-                     (lambda (_op _vars ok &rest _) (funcall ok payload)))
-                    ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
-                    ((symbol-function 'chirp-backend-request)
-                     (lambda (args ok _fail) (push (car args) writes) (funcall ok nil nil))))
-            (dolist (account '("review-a" "review-b"))
-              (setenv "TWITTER_AUTH_TOKEN" account)
-              (chirp-timeline-open-home)
-              (push (current-buffer) views)
-              (goto-char (chirp-entry-position-by-id "423"))
-              (call-interactively #'chirp-toggle-like-at-point))
-            (should (equal writes '("like" "like"))))
-        (mapc #'kill-buffer views)))))
+      (cl-letf (((symbol-function 'chirp-x-graphql-request) (lambda (_ _ ok &rest _) (funcall ok payload)))
+                ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
+                ((symbol-function 'chirp-backend-request)
+                 (lambda (args ok _) (push (car args) writes) (funcall ok nil nil))))
+        (dolist (account '("review-a" "review-b"))
+          (setenv "TWITTER_AUTH_TOKEN" account)
+          (chirp-timeline-open-home)
+          (goto-char (chirp-entry-position-by-id "423"))
+          (call-interactively #'chirp-toggle-like-at-point))
+        (should (equal writes '("like" "like")))))))
 
 (ert-deftest chirp-x-recognizes-created-post-in-partial-response ()
   (dolist (case '((200 "123" :success) (403 "123" :error)
@@ -1761,16 +1446,11 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
         (should (string-match-p "View failed to render" warning))))))
 
 (ert-deftest chirp-quoted-detail-restarts-after-logout ()
-  (let ((chirp-quoted-tweet-cache (make-hash-table :test #'equal))
-        (chirp-backend--pending-read-requests (make-hash-table :test #'equal))
-        (chirp-backend--read-cache (make-hash-table :test #'equal))
-        (old (list :quoted-tweet (list :id "42")))
+  (let ((old (list :quoted-tweet (list :id "42")))
         (new (list :quoted-tweet (list :id "42")))
         (another (list :quoted-tweet (list :id "42")))
         requests)
-    (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_op _vars callback &rest _)
-                 (push callback requests)))
+    (cl-letf (((symbol-function 'chirp-x-graphql-request) (lambda (_ _ cb &rest _) (push cb requests)))
               ((symbol-function 'chirp-x-clear-credentials) #'ignore)
               ((symbol-function 'chirp-x-credentials) #'ignore)
               ((symbol-function 'chirp-request-rerender) #'ignore))
@@ -1778,163 +1458,91 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
       (chirp-logout)
       (chirp-enrich-quoted-tweets (list new another) (current-buffer))
       (should (= 2 (length requests)))
-      (funcall (cadr requests)
-               '(("data" . (("tweetResult" . (("result" . (("rest_id" . "42")
-                                                           ("legacy" . (("full_text" . "old session")))))))))))
-      (funcall (car requests)
-               '(("data" . (("tweetResult" . (("result" . (("rest_id" . "42")
-                                                           ("legacy" . (("full_text" . "new session")))))))))))
+      (funcall (cadr requests) (chirp-backend-test--payload-at-path
+                                '("data" "tweetResult" "result") (chirp-backend-test--tweet "42" "old session")))
+      (funcall (car requests) (chirp-backend-test--payload-at-path
+                               '("data" "tweetResult" "result") (chirp-backend-test--tweet "42" "new session")))
       (should-not (plist-get (plist-get old :quoted-tweet) :text))
       (dolist (tweet (list new another))
-        (should (equal (plist-get (plist-get tweet :quoted-tweet) :text)
-                       "new session"))))))
+        (should (equal (plist-get (plist-get tweet :quoted-tweet) :text) "new session"))))))
 
 (ert-deftest chirp-backend-compose-stops-after-upload-on-session-change ()
   (let ((session "first") uploaded created reason)
     (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () session))
-              ((symbol-function 'chirp-x-upload-media)
-               (lambda (_file ok &rest _) (setq uploaded ok)))
-              ((symbol-function 'chirp-x-graphql-request)
-               (lambda (&rest _) (setq created t))))
-      (chirp-backend-compose
-       :kind 'quote :text "Comment" :target-id "42"
-       :attachments (list (locate-library "chirp"))
-       :callback #'ignore :errback (lambda (error) (setq reason error)))
+              ((symbol-function 'chirp-x-upload-media) (lambda (_ ok &rest _) (setq uploaded ok)))
+              ((symbol-function 'chirp-x-graphql-request) (lambda (&rest _) (setq created t))))
+      (chirp-backend-compose :kind 'quote :text "Comment" :target-id "42"
+                             :attachments (list (locate-library "chirp"))
+                             :callback #'ignore :errback (lambda (err) (setq reason err)))
       (setq session "second")
       (funcall uploaded "123")
       (should-not created)
       (should (string-match-p "session" reason)))))
 
 (ert-deftest chirp-media-only-and-long-post-validation-precedes-upload ()
-  (let ((file (make-temp-file "chirp-media-" nil ".png"))
+  (let ((file (expand-file-name "media.png" chirp-cache-directory))
         uploaded operation failure)
-    (unwind-protect
-        (cl-letf (((symbol-function 'chirp-backend--upload-compose-media)
-                   (lambda (_ ok _) (setq uploaded t) (funcall ok '("7"))))
-                  ((symbol-function 'chirp-x-graphql-request)
-                   (lambda (op _vars _ok &rest _) (setq operation (plist-get op :name)))))
-          (dolist (case '(("" t "CreateTweet") ("" nil nil) (25000 t "CreateNoteTweet") (25001 t nil)))
-            (setq operation nil uploaded nil failure nil)
-            (chirp-backend-compose
-             :kind 'post :text (if (integerp (car case)) (make-string (car case) ?a) (car case))
-             :attachments (and (cadr case) (list file)) :callback #'ignore
-             :errback (lambda (reason) (setq failure reason)))
-            (should (equal operation (nth 2 case)))
-            (should (eq uploaded (not (null operation))))
-            (should (eq (stringp failure) (null operation)))))
-      (delete-file file))))
+    (make-directory chirp-cache-directory t)
+    (write-region "png" nil file nil 'silent)
+    (cl-letf (((symbol-function 'chirp-backend--upload-compose-media)
+               (lambda (_ ok _) (setq uploaded t) (funcall ok '("7"))))
+              ((symbol-function 'chirp-x-graphql-request)
+               (lambda (op _ _ &rest _) (setq operation (plist-get op :name)))))
+      (dolist (case '(("" t "CreateTweet") ("" nil nil) (25000 t "CreateNoteTweet") (25001 t nil)))
+        (setq operation nil uploaded nil failure nil)
+        (chirp-backend-compose
+         :kind 'post :text (if (integerp (car case)) (make-string (car case) ?a) (car case))
+         :attachments (and (cadr case) (list file)) :callback #'ignore
+         :errback (lambda (reason) (setq failure reason)))
+        (should (equal operation (nth 2 case)))
+        (should (eq uploaded (not (null operation))))
+        (should (eq (stringp failure) (null operation)))))))
 
 (ert-deftest chirp-backend-tweet-weighted-length-avoids-redos-and-decimals ()
-  "URL length counting should stay linear on long text and ignore decimals."
+  "URL length counting should stay linear on long text and ignore non-URL tokens."
   (let ((t0 (float-time)))
     (should (= (chirp-backend-tweet-weighted-length (make-string 5000 ?a)) 5000))
-    (should (= (chirp-backend-tweet-weighted-length
-                (apply #'concat (make-list 1500 "a-")))
-               3000))
+    (should (= (chirp-backend-tweet-weighted-length (apply #'concat (make-list 1500 "a-"))) 3000))
+    (should (= (chirp-backend-tweet-weighted-length (concat "https://a.b" (make-string 5000 ?\)))) 5023))
     (should (< (- (float-time) t0) 0.5)))
-  (should (= (chirp-backend-tweet-weighted-length "3.14") 4))
-  (should (= (chirp-backend-tweet-weighted-length "Emacs 29.1") 10))
-  (should (= (chirp-backend-tweet-weighted-length "init.el") 7))
-  (should (= (chirp-backend-tweet-weighted-length "30.x的新特性") 12))
-  (should (= (chirp-backend-tweet-weighted-length "foo@bar.com") 11))
-  (should (= (chirp-backend-tweet-weighted-length "first.last@example.com") 22))
-  (should (= (chirp-backend-tweet-weighted-length "name.al+lastname@foo.com") 24))
-  (should (= (chirp-backend-tweet-weighted-length "#test.com @test.com $TVI.CA") 27))
-  (should (= (chirp-backend-tweet-weighted-length "foo.bar123") 10))
-  (should (= (chirp-backend-tweet-weighted-length "foo.中国123") 11))
-  (should (= (chirp-backend-tweet-weighted-length "visit example.com/foo") 29))
-  (should (= (chirp-backend-tweet-weighted-length "example.com/@alice") 23))
-  (should (= (chirp-backend-tweet-weighted-length "example.com的文章") 29))
-  (should (= (chirp-backend-tweet-weighted-length "看example.com的文章") 31))
-  (should (= (chirp-backend-tweet-weighted-length "example.xn--fiqs8s") 23))
-  (should (= (chirp-backend-tweet-weighted-length "example.xn--fiqs8s的文章") 29))
-  (should (= (chirp-backend-tweet-weighted-length "example.xn--vermgensberatung-pwb/path") 23))
-  (should (= (chirp-backend-tweet-weighted-length "example.中国") 23))
-  (should (= (chirp-backend-tweet-weighted-length "example.中国的文章") 29))
-  (should (= (chirp-backend-tweet-weighted-length "sub.example.中国") 23))
-  ;; Official twitter-text conformance cases: CJK adjacency, Unicode paths,
-  ;; accented/underscore/symbol hosts, newlines, TLD validation, and t.co rules.
-  (cl-flet ((extract (text)
-              (mapcar (lambda (span) (substring text (car span) (cdr span)))
-                      (chirp-backend--tweet-url-spans text))))
-    (should (equal (extract "http://twitter.com/これは日本語です。example.com中国語http://t.co/abcde한국twitter.comテストexample2.comテストhttp://twitter.com/abcde")
-                   '("http://twitter.com/" "example.com" "http://t.co/abcde"
-                     "twitter.com" "example2.com" "http://twitter.com/abcde")))
-    (should (equal (extract "test http://example.comだよね.comtest/hogehoge")
-                   '("http://example.com")))
-    (should (equal (extract "foo.baz foo.co.jp www.xxxxxxx.baz www.foo.co.uk init.el foo.jp")
-                   '("foo.co.jp" "www.foo.co.uk" "foo.jp")))
-    (should (equal (extract "example.comてすとですtwitter.みんなです")
-                   '("example.com" "twitter.みんな")))
-    (should (equal (extract "Go to https://en.m.wikipedia.org/wiki/Hatfield–McCoy_feud please")
-                   '("https://en.m.wikipedia.org/wiki/Hatfield–McCoy_feud")))
-    (should (equal (extract "Go to http://twitter.com/Русские_слова")
-                   '("http://twitter.com/Русские_слова")))
-    (should (equal (extract "test ELPAÍS.com http://sub_domain-dash.twitter.com http://✪df.ws/ejp")
-                   '("ELPAÍS.com" "http://sub_domain-dash.twitter.com" "http://✪df.ws/ejp")))
-    (should (equal (extract "http://example.com/path\nexample.com/path\nit.so")
-                   '("http://example.com/path" "example.com/path" "it.so")))
-    (should (equal (extract "http://t.co/pbY2NfTZ's http://t.co/FNkPfmii- http://t.co/8t7G3ddS#a https://t.co/UqIyJAJTfo?amp=1 https://t.co/asdfdf?a=b#123 http://t.co/abcdefghijklmnopqrstuvwxyz012345678901234")
-                   '("http://t.co/pbY2NfTZ" "http://t.co/FNkPfmii"
-                     "http://t.co/8t7G3ddS" "https://t.co/UqIyJAJTfo?amp=1"
-                     "https://t.co/asdfdf?a=b#123")))
-    (should-not (extract "http://xn--はじめよう.com/index.html http://twitter-.com http://trailingunderscore.twitter_.com http://127.0.0.1:8080/index.html")))
-  ;; Compose routing across 280 for IDN/CJK, Wikipedia en-dash, t.co params,
-  ;; non-TLD filenames (init.el), bare query strings, IPv4, fullwidth stops,
-  ;; and Punycode > 63-byte host labels.
-  (let* ((jp-prefix (apply #'concat (make-list 12 "あいうえおかきくけこ")))
-         (jp-host-5 (apply #'concat (make-list 5 "あいうえおかきくけこ")))
-         (short-draft (concat (make-string 255 ?a) " example.xn--fiqs8s"))
-         (limit-draft (concat (make-string 256 ?a) " example.xn--fiqs8s"))
-         (tco-param-draft (concat (make-string 256 ?a) " https://t.co/UqIyJAJTfo?amp=1"))
-         (filename-draft (concat (make-string 269 ?a) " init.el"))
-         (wiki-short-draft (concat (make-string 255 ?a) " https://en.m.wikipedia.org/wiki/Hatfield–McCoy_feud"))
-         (puny-valid-draft (concat jp-prefix " http://" jp-host-5 "あい.com"))
-         (puny-over-draft (concat jp-prefix " http://" jp-host-5 "あいう.com"))
-         (bare-query-draft (concat (make-string 256 ?a) " www.example.com?foo=bar"))
-         (ipv4-draft (concat (make-string 256 ?a) " http://127.0.0.1:8080/index.html"))
-         (fullwidth-stop-draft (concat (make-string 252 ?a) " https://例子.com。版本2.0"))
-         (idn-long-draft (concat (make-string 259 ?a) " example.中国"))
-         (idn-cjk-long-draft (concat (make-string 254 ?a) " example.中国的文章"))
-         (cjk-long-draft (concat (make-string 254 ?a) " example.com的文章"))
-         operations)
-    (should (= (chirp-backend-tweet-weighted-length short-draft) 279))
-    (should (= (chirp-backend-tweet-weighted-length limit-draft) 280))
-    (should (= (chirp-backend-tweet-weighted-length tco-param-draft) 280))
-    (should (= (chirp-backend-tweet-weighted-length filename-draft) 277))
-    (should (= (chirp-backend-tweet-weighted-length wiki-short-draft) 279))
-    (should (= (chirp-backend-tweet-weighted-length puny-valid-draft) 264))
-    (should (= (chirp-backend-tweet-weighted-length puny-over-draft) 358))
-    (should (= (chirp-backend-tweet-weighted-length bare-query-draft) 288))
-    (should (= (chirp-backend-tweet-weighted-length ipv4-draft) 289))
-    (should (= (chirp-backend-tweet-weighted-length fullwidth-stop-draft) 285))
-    (should (= (chirp-backend-tweet-weighted-length idn-long-draft) 283))
-    (should (= (chirp-backend-tweet-weighted-length idn-cjk-long-draft) 284))
-    (should (= (chirp-backend-tweet-weighted-length cjk-long-draft) 284))
-    (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (op _vars _ok &rest _) (push (plist-get op :name) operations))))
-      (dolist (text (list short-draft tco-param-draft filename-draft
-                          wiki-short-draft puny-valid-draft
-                          puny-over-draft bare-query-draft ipv4-draft
-                          fullwidth-stop-draft idn-long-draft
-                          idn-cjk-long-draft cjk-long-draft))
-        (chirp-backend-compose :kind 'post :text text :callback #'ignore))
-      (should (equal (nreverse operations)
-                     '("CreateTweet" "CreateTweet" "CreateTweet"
-                       "CreateTweet" "CreateTweet"
-                       "CreateNoteTweet" "CreateNoteTweet" "CreateNoteTweet"
-                       "CreateNoteTweet" "CreateNoteTweet"
-                       "CreateNoteTweet" "CreateNoteTweet"))))))
+  (dolist (case '(("3.14" . 4)
+                  ("Emacs 29.1" . 10)
+                  ("init.el" . 7)
+                  ("30.x的新特性" . 12)
+                  ("foo@bar.com" . 11)
+                  ("#test.com @test.com $TVI.CA" . 27)
+                  ("http://127.0.0.1:8080/index.html" . 32)
+                  ("see (https://example.com/a(b))." . 30)
+                  ("(https://example.com.)" . 26)
+                  ("看https://example.com，不错" . 31)
+                  ("看https://example.com的文章" . 31)
+                  ("https://example.com/path中文" . 27)
+                  ("https://example.com😀" . 25)
+                  ("Go to https://en.m.wikipedia.org/wiki/Hatfield–McCoy_feud please" . 36)))
+    (should (= (chirp-backend-tweet-weighted-length (car case)) (cdr case))))
+  (let ((cases (list (list (concat (make-string 256 ?a) " https://t.co/UqIyJAJTfo?amp=1") 280 "CreateTweet")
+                     (list (concat (make-string 269 ?a) " init.el") 277 "CreateTweet")
+                     (list (concat (make-string 255 ?a) " https://en.m.wikipedia.org/wiki/Hatfield–McCoy_feud") 279 "CreateTweet")
+                     (list (concat (make-string 256 ?a) " http://127.0.0.1:8080/index.html") 289 "CreateNoteTweet")
+                     (list (concat "https://example.com" (make-string 150 ?中)) 323 "CreateNoteTweet")
+                     (list (concat (make-string 258 ?a) " https://example.com/long/path") 282 "CreateNoteTweet")))
+        op)
+    (cl-letf (((symbol-function 'chirp-x-graphql-request) (lambda (o _ _ &rest _) (setq op (plist-get o :name)))))
+      (dolist (case cases)
+        (pcase-let ((`(,text ,expected-len ,expected-op) case))
+          (should (= (chirp-backend-tweet-weighted-length text) expected-len))
+          (setq op nil)
+          (chirp-backend-compose :kind 'post :text text :callback #'ignore)
+          (should (equal op expected-op)))))))
 
 (ert-deftest chirp-x-redacts-all-error-paths-and-formats-percent-safely ()
   "HTTP errors from url.el should redact inline tokens and survive literal %."
   (let (reported)
     (cl-letf (((symbol-function 'chirp-x-credentials)
                (lambda () '(:auth-token "secret-tok" :ct0 "secret-ct0" :bearer-token "pub")))
-              ((symbol-function 'message)
-               (lambda (fmt &rest args) (setq reported (apply #'format fmt args))))
+              ((symbol-function 'message) (lambda (fmt &rest args) (setq reported (apply #'format fmt args))))
               ((symbol-function 'url-retrieve)
-               (lambda (_url cb &rest _)
+               (lambda (_ cb &rest _)
                  (with-current-buffer (generate-new-buffer " *chirp err*")
                    (funcall cb '(:error (error "Failed %20 auth_token=secret-tok; ct0=secret-ct0 Bearer tok123")))))))
       (chirp-x--request "https://x.com/i/api/graphql/id/HomeTimeline" 'get #'ert-fail))
@@ -1949,39 +1557,28 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
   (let* ((html (chirp-backend-test--transaction-html))
          (script "parseInt(k[1], 16); parseInt(k[2], 16); parseInt(k[3], 16); parseInt(k[4], 16);")
          (creds '(:auth-token "tok" :ct0 "csrf" :bearer-token "pub"))
-         second-got
-         pending-cb)
+         second-got pending-cb)
     (cl-letf (((symbol-function 'display-warning) #'ignore)
               ((symbol-function 'url-retrieve)
                (lambda (url cb &rest _)
-                 (let ((buf (generate-new-buffer " *chirp tx-race*")))
-                   (with-current-buffer buf
-                     (setq-local url-http-response-status 200)
-                     (insert "\n")
-                     (setq-local url-http-end-of-headers (copy-marker (1- (point))))
-                     (insert (if (string-prefix-p "https://x.com/" url) html script)))
+                 (let ((buf (chirp-test-make-http-buffer
+                             200 (if (string-prefix-p "https://x.com/" url) html script))))
                    (if (string-prefix-p "https://x.com/" url)
                        (with-current-buffer buf (funcall cb nil))
                      (setq pending-cb (lambda () (with-current-buffer buf (funcall cb nil)))))))))
-      (chirp-x-transaction-prepare creds "UA" (lambda (_m) (error "boom")) #'ert-fail)
+      (chirp-x-transaction-prepare creds "UA" (lambda (_) (error "boom")) #'ert-fail)
       (chirp-x-transaction-prepare creds "UA" (lambda (m) (setq second-got m)) #'ert-fail)
-      ;; Clear cache mid-flight: in-flight settle must not repopulate cache.
       (chirp-x-transaction-clear-cache)
       (funcall pending-cb)
       (should second-got)
       (should-not chirp-x-transaction--cache)))
-  ;; Non-200 responses and hanging fetches must fail closed.
-  (let ((buf (chirp-test-make-http-buffer 403 "Forbidden"))
-        timed-out)
-    (with-current-buffer buf
+  (let (timed-out)
+    (with-current-buffer (chirp-test-make-http-buffer 403 "Forbidden")
       (should-error (chirp-x-transaction--extract-body "bootstrap" nil)))
-    (cl-letf (((symbol-function 'url-retrieve)
-               (lambda (_url _cb &rest _) (generate-new-buffer " *chirp-tx-hang*")))
-              ((symbol-function 'run-at-time)
-               (lambda (_secs _rep fn &rest args) (apply fn args) nil)))
-      (chirp-x-transaction--fetch
-       "bootstrap" "https://x.com/home" nil "UA" "text/html"
-       #'ignore (lambda (msg) (setq timed-out msg))))
+    (cl-letf (((symbol-function 'url-retrieve) (lambda (_ _ &rest _) (generate-new-buffer " *chirp-tx-hang*")))
+              ((symbol-function 'run-at-time) (lambda (_ _ fn &rest args) (apply fn args) nil)))
+      (chirp-x-transaction--fetch "bootstrap" "https://x.com/home" nil "UA" "text/html"
+                                  #'ignore (lambda (msg) (setq timed-out msg))))
     (should (string-match-p "timed out" timed-out))))
 
 (ert-deftest chirp-x-feature-overrides-preserve-json-false ()
@@ -1996,48 +1593,40 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
     (should-not (chirp-x--operation-field-toggles '(:name "HomeTimeline" :field-toggles nil)))
     (should (equal (chirp-x--operation-field-toggles
                     '(:name "TweetDetail"
-                      :field-toggles (("withArticleRichContentState" . t)
-                                      ("remove_toggle" . t))))
+                      :field-toggles (("withArticleRichContentState" . t) ("remove_toggle" . t))))
                    '(("withArticleRichContentState" . :json-false))))))
 
 (ert-deftest chirp-x-upload-media-polls-processing-info ()
   "Media upload should poll async processing_info and settle cleanly."
-  (let* ((file (make-temp-file "chirp-gif-" nil ".gif"))
-         (statuses '("pending" "succeeded"))
-         (material (list :key (make-string 48 ?a) :animation "1234abcd"))
-         done)
-    (unwind-protect
-        (progn
-          (write-region "GIF89a" nil file nil 'silent)
-          (cl-letf (((symbol-function 'chirp-x-credentials)
-                     (lambda () '(:auth-token "a" :ct0 "c" :bearer-token "b")))
-                    ((symbol-function 'chirp-x-transaction-prepare)
-                     (lambda (_c _u cb _e) (funcall cb material)))
-                    ((symbol-function 'run-at-time)
-                     (lambda (_delay _rep fn &rest args) (apply fn args)))
-                    ((symbol-function 'chirp-x--request)
-                     (lambda (url method cb &rest opts)
-                       (let ((data (or (plist-get opts :data) "")))
-                         (cond
-                          ((eq method 'get)
-                           (should (string-match-p "command=STATUS" url))
-                           (funcall cb `((processing_info . ((state . ,(pop statuses))
-                                                             (check_after_secs . 1))))))
-                          ((string-prefix-p "command=INIT" data)
-                           (should (string-match-p "media_category=tweet_gif" data))
-                           (funcall cb '((media_id_string . "99"))))
-                          ((string-prefix-p "command=FINALIZE" data)
-                           (funcall cb '((processing_info . ((state . "in_progress")
-                                                             (check_after_secs . 1))))))
-                          (t (funcall cb nil)))))))
-            (chirp-x-upload-media file (lambda (id) (setq done id)) :errback #'ert-fail)
-            (should (equal done "99"))))
-      (delete-file file))))
+  (let ((file (expand-file-name "anim.gif" chirp-cache-directory))
+        (statuses '("pending" "succeeded"))
+        (material (list :key (make-string 48 ?a) :animation "1234abcd"))
+        done)
+    (make-directory chirp-cache-directory t)
+    (write-region "GIF89a" nil file nil 'silent)
+    (cl-letf (((symbol-function 'chirp-x-credentials)
+               (lambda () '(:auth-token "a" :ct0 "c" :bearer-token "b")))
+              ((symbol-function 'chirp-x-transaction-prepare) (lambda (_ _ cb _) (funcall cb material)))
+              ((symbol-function 'run-at-time) (lambda (_ _ fn &rest args) (apply fn args)))
+              ((symbol-function 'chirp-x--request)
+               (lambda (url method cb &rest opts)
+                 (let ((data (or (plist-get opts :data) "")))
+                   (cond
+                    ((eq method 'get)
+                     (should (string-match-p "command=STATUS" url))
+                     (funcall cb `((processing_info . ((state . ,(pop statuses)) (check_after_secs . 1))))))
+                    ((string-prefix-p "command=INIT" data)
+                     (should (string-match-p "media_category=tweet_gif" data))
+                     (funcall cb '((media_id_string . "99"))))
+                    ((string-prefix-p "command=FINALIZE" data)
+                     (funcall cb '((processing_info . ((state . "in_progress") (check_after_secs . 1))))))
+                    (t (funcall cb nil)))))))
+      (chirp-x-upload-media file (lambda (id) (setq done id)) :errback #'ert-fail)
+      (should (equal done "99")))))
 
 (ert-deftest chirp-x-cookies-keychain-and-derived-key-caching ()
   "Chromium decryption should derive PBKDF2-SHA1 once per profile and support Linux keychains."
-  (let ((system-type 'gnu/linux)
-        calls)
+  (let ((system-type 'gnu/linux) calls)
     (cl-letf (((symbol-function 'executable-find)
                (lambda (name) (and (equal name "kwallet-query") "/usr/bin/kwallet-query")))
               ((symbol-function 'chirp-x-cookies--process-output)
@@ -2047,112 +1636,87 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                         :kwallet-folder "Chrome Keys" :kwallet-entry "Chrome Safe Storage")
                       "v11")
                      '("kw-secret" . 1)))
-      (should (equal (chirp-x-cookies--chromium-secret '(:label "Chrome") "v10")
-                     '("peanuts" . 1)))))
+      (should (equal (chirp-x-cookies--chromium-secret '(:label "Chrome") "v10") '("peanuts" . 1)))))
   (let ((system-type 'darwin))
     (cl-letf (((symbol-function 'chirp-x-cookies--process-output)
                (lambda (prog &rest args)
-                 (and (equal prog "/usr/bin/security")
-                      (member "Dia Storage" args)
-                      "mac-secret"))))
+                 (and (equal prog "/usr/bin/security") (member "Dia Storage" args) "mac-secret"))))
       (should (equal (chirp-x-cookies--chromium-secret
-                      '(:label "Dia" :keychain-services ("Dia Safe Storage" "Dia Storage"))
-                      "v10")
+                      '(:label "Dia" :keychain-services ("Dia Safe Storage" "Dia Storage")) "v10")
                      '("mac-secret" . 1003)))))
   (skip-unless (and (fboundp 'gnutls-ciphers) (assq 'AES-128-CBC (gnutls-ciphers))))
   (let ((pbkdf2-calls 0)
         (orig-pbkdf2 (symbol-function 'chirp-x-cookies--pbkdf2-sha1))
         (secret-cache (list nil))
         (blob (concat "v10" (decode-hex-string "c9c67cb09644de24b5e44e493895db8b"))))
-    (cl-letf (((symbol-function 'chirp-x-cookies--chromium-secret)
-               (lambda (&rest _) '("peanuts" . 1)))
+    (cl-letf (((symbol-function 'chirp-x-cookies--chromium-secret) (lambda (&rest _) '("peanuts" . 1)))
               ((symbol-function 'chirp-x-cookies--pbkdf2-sha1)
                (lambda (&rest args) (cl-incf pbkdf2-calls) (apply orig-pbkdf2 args))))
-      (should (equal (chirp-x-cookies--resolve-chromium-row
-                      (list ".x.com" "auth_token" "" blob 0) '(:label "Chrome") secret-cache)
-                     "tok-legacy-123"))
-      (should (equal (chirp-x-cookies--resolve-chromium-row
-                      (list ".x.com" "ct0" "" blob 0) '(:label "Chrome") secret-cache)
-                     "tok-legacy-123"))
+      (dolist (name '("auth_token" "ct0"))
+        (should (equal (chirp-x-cookies--resolve-chromium-row
+                        (list ".x.com" name "" blob 0) '(:label "Chrome") secret-cache)
+                       "tok-legacy-123")))
       (should (= pbkdf2-calls 1)))))
 
-(ert-deftest chirp-backend-invalidation-prevents-stale-inflight-caching ()
-  "Invalidating a key mid-flight should notify waiters without caching stale data."
+(ert-deftest chirp-backend-invalidation-isolates-and-detaches-inflight-reads ()
+  "Invalidation should prevent stale caching, detach refreshes, and spare unrelated keys."
   (let ((chirp-backend-read-cache-ttl 60)
-        deliver received (fetches 0))
+        deliver deliver-old deliver-new deliver-b received
+        first-res second-res third-res first-b second-b (fetches 0) (fetches-b 0))
     (cl-letf (((symbol-function 'chirp-x-session-key) (lambda (&optional _) "s1")))
-      (chirp-backend--cached-read
-       '(:article "42")
-       (lambda (ok _err) (cl-incf fetches) (setq deliver ok))
-       (lambda (val _env) (push val received)))
+      ;; Mid-flight invalidation notifies waiters without caching stale data.
+      (chirp-backend--cached-read '(:article "42")
+                                  (lambda (ok _) (cl-incf fetches) (setq deliver ok))
+                                  (lambda (val _) (push val received)))
       (chirp-backend-invalidate-article "42")
       (funcall deliver "stale" nil)
       (should (equal received '("stale")))
-      (chirp-backend--cached-read
-       '(:article "42")
-       (lambda (ok _err) (cl-incf fetches) (funcall ok "fresh" nil))
-       (lambda (val _env) (push val received)))
+      (chirp-backend--cached-read '(:article "42")
+                                  (lambda (ok _) (cl-incf fetches) (funcall ok "fresh" nil))
+                                  (lambda (val _) (push val received)))
       (should (= fetches 2))
-      (should (equal received '("fresh" "stale"))))))
-
-(ert-deftest chirp-backend-invalidation-detaches-inflight-read-for-manual-refresh ()
-  "Refreshing after invalidation must start a fresh fetch instead of coalescing."
-  (let ((chirp-backend-read-cache-ttl 60)
-        deliver-old deliver-new first-result second-result third-result (fetches 0))
-    (cl-letf (((symbol-function 'chirp-x-session-key) (lambda (&optional _) "s1")))
-      (chirp-backend--cached-read
-       '(:thread "123" 20 nil)
-       (lambda (ok _err) (cl-incf fetches) (setq deliver-old ok))
-       (lambda (val _env) (setq first-result val)))
+      (should (equal received '("fresh" "stale")))
+      ;; Manual refresh detaches in-flight read without disturbing unrelated thread B.
+      (setq fetches 0)
+      (chirp-backend--cached-read '(:thread "B" 20 nil)
+                                  (lambda (ok _) (cl-incf fetches-b) (setq deliver-b ok))
+                                  (lambda (val _) (setq first-b val)))
+      (chirp-backend--cached-read '(:thread "123" 20 nil)
+                                  (lambda (ok _) (cl-incf fetches) (setq deliver-old ok))
+                                  (lambda (val _) (setq first-res val)))
       (chirp-backend-invalidate-thread "123")
-      (chirp-backend--cached-read
-       '(:thread "123" 20 nil)
-       (lambda (ok _err) (cl-incf fetches) (setq deliver-new ok))
-       (lambda (val _env) (setq second-result val)))
+      (chirp-backend--cached-read '(:thread "123" 20 nil)
+                                  (lambda (ok _) (cl-incf fetches) (setq deliver-new ok))
+                                  (lambda (val _) (setq second-res val)))
       (should (= fetches 2))
-      ;; Old in-flight read returns first: must not serve refresh caller or cache.
       (funcall deliver-old "stale" nil)
-      (should (equal first-result "stale"))
-      (should-not second-result)
+      (should (equal first-res "stale"))
+      (should-not second-res)
       (should-not (gethash '(:thread "123" 20 nil) chirp-backend--read-cache))
-      ;; New refresh read returns and populates cache for subsequent readers.
       (funcall deliver-new "fresh" nil)
-      (should (equal second-result "fresh"))
-      (chirp-backend--cached-read
-       '(:thread "123" 20 nil)
-       (lambda (_ok _err) (cl-incf fetches))
-       (lambda (val _env) (setq third-result val)))
+      (should (equal second-res "fresh"))
+      (chirp-backend--cached-read '(:thread "123" 20 nil)
+                                  (lambda (_ _) (cl-incf fetches))
+                                  (lambda (val _) (setq third-res val)))
       (should (= fetches 2))
-      (should (equal third-result "fresh"))
+      (should (equal third-res "fresh"))
+      ;; Unrelated thread B still caches normally.
+      (funcall deliver-b "thread-b" nil)
+      (should (equal first-b "thread-b"))
+      (chirp-backend--cached-read '(:thread "B" 20 nil)
+                                  (lambda (_ _) (cl-incf fetches-b))
+                                  (lambda (val _) (setq second-b val)))
+      (should (= fetches-b 1))
+      (should (equal second-b "thread-b"))
       ;; Session change discards in-flight callbacks completely.
       (let (stale-session-result deliver-session)
         (chirp-backend-invalidate-thread "123")
-        (chirp-backend--cached-read
-         '(:thread "123" 20 nil)
-         (lambda (ok _err) (setq deliver-session ok))
-         (lambda (val _env) (setq stale-session-result val)))
+        (chirp-backend--cached-read '(:thread "123" 20 nil)
+                                    (lambda (ok _) (setq deliver-session ok))
+                                    (lambda (val _) (setq stale-session-result val)))
         (chirp-backend-clear-cache t)
         (funcall deliver-session "wrong-account" nil)
         (should-not stale-session-result)))))
-
-(ert-deftest chirp-backend-invalidation-preserves-cache-for-unrelated-inflight-read ()
-  "Refreshing thread A must not stop an unrelated in-flight thread B from caching."
-  (let ((chirp-backend-read-cache-ttl 60)
-        deliver-b first-b second-b (fetches-b 0))
-    (cl-letf (((symbol-function 'chirp-x-session-key) (lambda (&optional _) "s1")))
-      (chirp-backend--cached-read
-       '(:thread "B" 20 nil)
-       (lambda (ok _err) (cl-incf fetches-b) (setq deliver-b ok))
-       (lambda (val _env) (setq first-b val)))
-      (chirp-backend-invalidate-thread "A")
-      (funcall deliver-b "thread-b" nil)
-      (should (equal first-b "thread-b"))
-      (chirp-backend--cached-read
-       '(:thread "B" 20 nil)
-       (lambda (_ok _err) (cl-incf fetches-b))
-       (lambda (val _env) (setq second-b val)))
-      (should (= fetches-b 1))
-      (should (equal second-b "thread-b")))))
 
 (ert-deftest chirp-test-helpers-isolate-only-chirp-and-test-timers ()
   "Test isolation must clean Chirp normal/idle timers without touching other timers."

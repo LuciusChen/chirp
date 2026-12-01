@@ -25,11 +25,6 @@
 
 (add-hook 'chirp--before-render-hook #'chirp-timeline--reset-render-state)
 
-(defun chirp-timeline--set-kind (buffer kind)
-  "Record timeline KIND in BUFFER."
-  (with-current-buffer buffer
-    (setq-local chirp--timeline-kind kind)))
-
 (defun chirp-timeline--title (kind)
   "Return the buffer title for timeline KIND."
   (pcase kind
@@ -46,35 +41,6 @@
     (`(likes ,handle) (format "Liked: @%s" handle))
     (`(list ,target ,name) (format "List: %s" (or name (chirp-backend-list-id target))))
     (_ "Timeline")))
-
-(defun chirp-timeline--list-candidate (list-info)
-  "Return a minibuffer display candidate for LIST-INFO."
-  (let* ((name (or (chirp-get list-info "name")
-                   (chirp-get list-info "fullName")
-                   (chirp-get list-info "id")))
-         (owner (chirp-get-in list-info '("owner" "screenName")))
-         (mode (chirp-get list-info "mode"))
-         (sources (chirp-get list-info "sources"))
-         (list-id (chirp-get list-info "id"))
-         (parts (delq nil
-                      (list (and owner (format "@%s" owner))
-                            (and mode (not (string-empty-p mode)) mode)
-                            (and sources (string-join sources ", "))
-                            list-id))))
-    (if parts
-        (format "%s (%s)" name (string-join parts " · "))
-      name)))
-
-(defun chirp-timeline--refresh-function (kind buffer)
-  "Return a refresh function for timeline KIND in BUFFER."
-  (lambda ()
-    (chirp-timeline--open
-     kind
-     :limit (or chirp--timeline-limit chirp-default-max-results)
-     :anchor-id (chirp-capture-point-anchor)
-     :buffer buffer
-     :refreshing (and chirp--timeline-limit (memq kind '(home following))
-                      (equal chirp-view-session (chirp-x-session-key))))))
 
 (defun chirp-timeline--buffer-tweets (buffer)
   "Return distinct tweets currently visible in BUFFER."
@@ -113,14 +79,6 @@ existing order on For You when every recommendation is known or hidden."
                              for post = (gethash key posts)
                              when post collect post and do (remhash key posts))))
           (list all (seq-filter #'visible-p all) fresh))))))
-
-(defun chirp-timeline--refresh-message (new-count)
-  "Return a status message for NEW-COUNT refreshed tweets."
-  (if (zerop new-count)
-      "No new posts."
-    (format "%d new post%s."
-            new-count
-            (if (= new-count 1) "" "s"))))
 
 (cl-defun chirp-timeline--render
     (buffer title refresh tweets
@@ -193,17 +151,6 @@ UNFILTERED includes loaded posts hidden by local rules."
       (chirp-thread-filter-user-tweets tweets)
     tweets))
 
-(defun chirp-timeline--changed-tweets (previous visible)
-  "Return tweets in VISIBLE that are new or differ from PREVIOUS."
-  (let ((by-key (make-hash-table :test #'equal :size (max 16 (length previous)))))
-    (dolist (tweet previous)
-      (when-let* ((key (chirp-tweet-key tweet)))
-        (puthash key tweet by-key)))
-    (cl-loop for tweet in visible
-             for key = (chirp-tweet-key tweet)
-             unless (and key (equal tweet (gethash key by-key)))
-             collect tweet)))
-
 (cl-defun chirp-timeline--handle-feed-success
     (buffer title refresh tweets
             &key kind limit anchor-id loading-more refreshing
@@ -261,8 +208,13 @@ keeps the selected window."
             (let ((states (and home (null fresh)
                                (mapcar #'chirp-capture-window-state
                                        (get-buffer-window-list buffer nil t))))
-                  (first-new (and home (plist-get (car fresh) :id))))
-              (setq to-prepare (chirp-timeline--changed-tweets previous-tweets visible))
+                  (first-new (and home (plist-get (car fresh) :id)))
+                  (by-key (make-hash-table :test #'equal :size (max 16 (length previous-tweets)))))
+              (dolist (tweet previous-tweets)
+                (when-let* ((key (chirp-tweet-key tweet))) (puthash key tweet by-key)))
+              (setq to-prepare (cl-loop for tweet in visible for key = (chirp-tweet-key tweet)
+                                        unless (and key (equal tweet (gethash key by-key)))
+                                        collect tweet))
               (chirp-timeline--render
                buffer title refresh visible :unfiltered all :kind kind :limit limit
                :anchor-id (if fresh first-new anchor-id)
@@ -278,18 +230,15 @@ keeps the selected window."
                         chirp--timeline-exhausted-p (null next)
                         chirp--timeline-next-cursor next)))
         (chirp-clear-status buffer)
-        (message "%s" (chirp-timeline--refresh-message (length fresh)))))
+        (let ((n (length fresh)))
+          (message "%s" (if (zerop n) "No new posts." (format "%d new post%s." n (if (= n 1) "" "s")))))))
      (t
       (setq to-prepare (chirp-timeline--filter-tweets kind tweets))
       (chirp-timeline--render
        buffer title refresh to-prepare :unfiltered tweets
-       :kind kind
-       :limit limit
-       :anchor-id anchor-id
-       :exhausted-p (and kind
-                         (not next-cursor))
-       :display-p (not background)
-       :next-cursor next-cursor)
+       :kind kind :limit limit :anchor-id anchor-id
+       :exhausted-p (and kind (not next-cursor))
+       :display-p (not background) :next-cursor next-cursor)
       (chirp-clear-status buffer)))
     (when to-prepare
       (chirp-render-prepare-tweets to-prepare buffer))))
@@ -310,14 +259,15 @@ requests a specific pagination page."
                              (or (and chirp-timeline-refresh-max-results
                                       (max 1 chirp-timeline-refresh-max-results))
                                  limit)))
-         (fetch-count (cond
-                       (loading-more
-                        (max 1 chirp-timeline-load-more-step))
-                       (refreshing
-                        (min limit refresh-count))
-                       (t
-                        limit)))
-         (refresh (chirp-timeline--refresh-function kind buffer))
+         (fetch-count (cond (loading-more (max 1 chirp-timeline-load-more-step))
+                            (refreshing (min limit refresh-count))
+                            (t limit)))
+         (refresh (lambda ()
+                    (chirp-timeline--open
+                     kind :limit (or chirp--timeline-limit chirp-default-max-results)
+                     :anchor-id (chirp-capture-point-anchor) :buffer buffer
+                     :refreshing (and chirp--timeline-limit (memq kind '(home following))
+                                      (equal chirp-view-session (chirp-x-session-key))))))
          (previous-tweets (and (or refreshing loading-more)
                                (chirp-timeline--buffer-tweets buffer)))
          (previous-keys (when loading-more
@@ -326,8 +276,7 @@ requests a specific pagination page."
                                                previous-tweets) keys)
                               (puthash (chirp-tweet-key tweet) t keys)))))
          (previous-next-cursor (and (or loading-more refreshing)
-                                    (with-current-buffer buffer
-                                      chirp--timeline-next-cursor)))
+                                    (buffer-local-value 'chirp--timeline-next-cursor buffer)))
          (same-view (with-current-buffer buffer
                       (and (equal chirp--timeline-kind kind) chirp--timeline-limit)))
          (token (if (or loading-more refreshing)
@@ -340,7 +289,7 @@ requests a specific pagination page."
      (refreshing
       (chirp-set-status buffer "Refreshing timeline...")
       (message "Refreshing timeline...")))
-    (chirp-timeline--set-kind buffer kind)
+    (with-current-buffer buffer (setq-local chirp--timeline-kind kind))
     (let (visited)
       (cl-labels
           ((fetch (page)
@@ -371,19 +320,14 @@ requests a specific pagination page."
                      (fetch next)
                    (chirp-timeline--handle-feed-success
                     buffer title refresh tweets
-                    :kind kind
-                    :limit limit
-                    :anchor-id anchor-id
-                    :loading-more loading-more
-                    :refreshing refreshing
-                    :previous-tweets previous-tweets
-                    :background same-view
+                    :kind kind :limit limit :anchor-id anchor-id
+                    :loading-more loading-more :refreshing refreshing
+                    :previous-tweets previous-tweets :background same-view
                     :previous-next-cursor previous-next-cursor
                     :envelope (unless (member next visited) envelope))))))
            (failure (reason)
              (when (chirp-request-current-p buffer token)
-               (with-current-buffer buffer
-                 (setq-local chirp--request-token nil))
+               (with-current-buffer buffer (setq-local chirp--request-token nil))
                (if (or loading-more refreshing same-view)
                    (progn
                      (chirp-set-status buffer
@@ -394,7 +338,7 @@ requests a specific pagination page."
                                        'error)
                      (message "%s" (replace-regexp-in-string "[\r\n]+" "  " reason)))
                  (chirp-show-error buffer title refresh reason))
-               (chirp-timeline--set-kind buffer kind))))
+               (with-current-buffer buffer (setq-local chirp--timeline-kind kind)))))
         (fetch cursor)))))
 
 (defun chirp-timeline-reload-primary ()
@@ -453,20 +397,6 @@ requests a specific pagination page."
     (cdr (assoc (completing-read (if adding "Add timeline: " "Switch timeline: ")
                                  table nil t) choices))))
 
-(defun chirp-timeline--add-pin (pins kind)
-  "Append KIND to PINS and report whether X confirmed the addition."
-  (setq chirp-timeline--pin-request 'saving)
-  (chirp-backend-save-pins
-   (append pins (list kind))
-   (lambda (confirmed)
-     (setq chirp-timeline--pin-request nil)
-     (message (if (cl-find (butlast kind) confirmed :key #'butlast :test #'equal)
-                  "Added %s" "X did not add %s")
-              (chirp-timeline--title kind)))
-   (lambda (reason)
-     (setq chirp-timeline--pin-request nil)
-     (message "%s" reason))))
-
 (defun chirp-timeline--picker-callback (choose)
   "Defer CHOOSE to the next event loop if its window and session are still active."
   (let* ((window (selected-window))
@@ -476,8 +406,7 @@ requests a specific pagination page."
       (chirp-defer-in-view
        (lambda () (apply choose args))
        :window window :buffer origin :session session
-       :on-inactive (lambda ()
-                      (message "Run the command again in the original view."))))))
+       :on-inactive (lambda () (message "Run the command again in the original view."))))))
 
 (defun chirp-timeline-pick (adding)
   "Switch to a timeline, or choose a timeline to pin when ADDING."
@@ -498,8 +427,19 @@ requests a specific pagination page."
                  (kind (chirp-timeline--choose choices adding)))
             (when (and kind (eq request chirp-timeline--pin-request)
                        (equal session (chirp-x-session-key)))
-              (if adding (chirp-timeline--add-pin pins kind)
-                (chirp-timeline--visit kind))))))))))
+              (if (not adding)
+                  (chirp-timeline--visit kind)
+                (setq chirp-timeline--pin-request 'saving)
+                (chirp-backend-save-pins
+                 (append pins (list kind))
+                 (lambda (confirmed)
+                   (setq chirp-timeline--pin-request nil)
+                   (message (if (cl-find (butlast kind) confirmed :key #'butlast :test #'equal)
+                                "Added %s" "X did not add %s")
+                            (chirp-timeline--title kind)))
+                 (lambda (reason)
+                   (setq chirp-timeline--pin-request nil)
+                   (message "%s" reason))))))))))))
 
 (defun chirp-timeline-open-home ()
   "Open the home timeline."
@@ -513,8 +453,7 @@ requests a specific pagination page."
 (defun chirp-timeline--load-more (&optional anchor-id)
   "Load older posts and restore point to ANCHOR-ID when supplied."
   (cond
-   (chirp--request-token
-    (message "Timeline request in progress…"))
+   (chirp--request-token (message "Timeline request in progress…"))
    ((or chirp--timeline-exhausted-p (null chirp--timeline-next-cursor))
     (chirp-set-status (current-buffer) "End of timeline · g refresh" 'info)
     (message "No older posts."))
@@ -523,9 +462,7 @@ requests a specific pagination page."
      chirp--timeline-kind
      :limit (or chirp--timeline-limit chirp-default-max-results)
      :anchor-id (or anchor-id (chirp-capture-point-anchor))
-     :buffer (current-buffer)
-     :loading-more t
-     :cursor chirp--timeline-next-cursor))))
+     :buffer (current-buffer) :loading-more t :cursor chirp--timeline-next-cursor))))
 
 (defun chirp-timeline-open-bookmarks (&optional buffer)
   "Open bookmarks in BUFFER."
@@ -542,20 +479,6 @@ When HANDLE is nil, resolve the currently authenticated account first."
    (buffer (chirp-open-own-profile-view buffer #'chirp-timeline-open-likes))
    (t (chirp-visit-view 'likes (lambda (view) (chirp-timeline-open-likes nil view))))))
 
-(defun chirp-timeline--choose-list (lists owned id)
-  "Choose from LISTS, restricting to OWNED lists or to ID when specified."
-  (when owned
-    (setq lists (seq-filter (lambda (item) (member "owned" (chirp-get item "sources"))) lists)))
-  (cond
-   (id (or (seq-find (lambda (item) (equal id (chirp-get item "id"))) lists)
-           (user-error "You can only edit a list you own")))
-   ((null lists) (user-error (if owned "You have no editable lists"
-                               "You have no created or followed lists")))
-   (t (let* ((choices (mapcar (lambda (item) (cons (chirp-timeline--list-candidate item) item))
-                              lists))
-             (choice (completing-read (format "List (%d): " (length lists)) choices nil t)))
-        (cdr (assoc choice choices))))))
-
 (defun chirp-timeline-select-list (callback &optional owned id)
   "Call CALLBACK with a selected list, restricting to OWNED lists if non-nil.
 When ID is given, select that list directly.  Quitting cancels the interaction."
@@ -564,7 +487,30 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
    (chirp-timeline--picker-callback
     (lambda (lists _)
       (with-current-buffer (window-buffer (selected-window))
-        (when-let* ((item (chirp-timeline--choose-list lists owned id)))
+        (when owned
+          (setq lists (seq-filter (lambda (item) (member "owned" (chirp-get item "sources"))) lists)))
+        (when-let*
+            ((item
+              (cond
+               (id (or (seq-find (lambda (i) (equal id (chirp-get i "id"))) lists)
+                       (user-error "You can only edit a list you own")))
+               ((null lists) (user-error (if owned "You have no editable lists"
+                                           "You have no created or followed lists")))
+               (t (let ((choices
+                         (mapcar
+                          (lambda (i)
+                            (let* ((name (or (chirp-get i "name" "fullName" "id")))
+                                   (owner (chirp-get-in i '("owner" "screenName")))
+                                   (mode (chirp-get i "mode"))
+                                   (sources (chirp-get i "sources"))
+                                   (parts (delq nil (list (and owner (format "@%s" owner))
+                                                          (and mode (not (string-empty-p mode)) mode)
+                                                          (and sources (string-join sources ", "))
+                                                          (chirp-get i "id")))))
+                              (cons (if parts (format "%s (%s)" name (string-join parts " · ")) name) i)))
+                          lists)))
+                    (cdr (assoc (completing-read (format "List (%d): " (length lists)) choices nil t)
+                                choices)))))))
           (funcall callback item)))))))
 
 (defun chirp-timeline-open-list (&optional list-target buffer)

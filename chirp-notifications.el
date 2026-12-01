@@ -77,30 +77,14 @@
     ("quote" '("Quote" . chirp-author-face))
     (_ '("Notification" . bold))))
 
-(defun chirp-notifications--notify-linux (title body)
-  "Display TITLE and BODY through freedesktop notifications."
-  (if (require 'notifications nil t)
-      (notifications-notify
-       :app-name "Chirp"
-       :title title
-       :body body
-       :timeout 5000)
-    (message "%s: %s" title body)))
-
 (defun chirp-notifications--notify-macos (title body)
   "Display TITLE and BODY through AppleScript without source interpolation."
   (make-process
-   :name "chirp-notification"
-   :buffer nil
-   :command
-   (list "/usr/bin/osascript"
-         "-e" "on run argv"
-         "-e" "display notification (item 2 of argv) with title (item 1 of argv)"
-         "-e" "end run"
-         "--"
-         title
-         body)
-   :noquery t))
+   :name "chirp-notification" :buffer nil :noquery t
+   :command (list "/usr/bin/osascript"
+                  "-e" "on run argv"
+                  "-e" "display notification (item 2 of argv) with title (item 1 of argv)"
+                  "-e" "end run" "--" title body)))
 
 (defun chirp-notifications--notify (notification)
   "Display NOTIFICATION using the native platform backend."
@@ -109,25 +93,13 @@
     (condition-case err
         (pcase system-type
           ('darwin (chirp-notifications--notify-macos title body))
-          ('gnu/linux (chirp-notifications--notify-linux title body))
+          ('gnu/linux
+           (if (require 'notifications nil t)
+               (notifications-notify :app-name "Chirp" :title title :body body :timeout 5000)
+             (message "%s: %s" title body)))
           (_ (message "%s: %s" title body)))
       (error
        (message "Chirp notification failed: %s" (error-message-string err))))))
-
-(defun chirp-notifications--record (notifications)
-  "Record NOTIFICATIONS and announce new activity after the first check."
-  (let (new ids)
-    (dolist (item notifications)
-      (when-let* ((id (chirp-get item "id")) ((not (member id ids))))
-        (push id ids)
-        (when (and chirp-notifications--initialized
-                   (not (member id chirp-notifications--seen-ids)))
-          (push item new))))
-    (setq chirp-notifications--seen-ids
-          (seq-take (delete-dups (append (nreverse ids) chirp-notifications--seen-ids))
-                    chirp-notifications--seen-limit)
-          chirp-notifications--initialized t)
-    (mapc #'chirp-notifications--notify new)))
 
 (defun chirp-notifications-reset (&optional session)
   "Discard the pending poll and start a fresh baseline for SESSION."
@@ -183,13 +155,6 @@
                          :url (and id (format "https://x.com/i/status/%s" id))))
     (insert "\n")))
 
-(defun chirp-notifications--prefetch (item buffer)
-  "Prepare tweet media or group avatars for notification ITEM in BUFFER."
-  (if-let* ((tweet (chirp-get item "tweet")))
-      (chirp-render-prepare-tweets (list tweet) buffer)
-    (dolist (actor (chirp-get item "actors"))
-      (chirp-media-prefetch-user actor buffer))))
-
 (defun chirp-notifications-open (&optional buffer tab)
   "Show the X notifications TAB in BUFFER.  TAB defaults to All."
   (let* ((tab (or tab "All"))
@@ -203,7 +168,11 @@
             ok fail (max 1 chirp-notifications-max-results) cursor tab))
          (lambda (item) (chirp-get item "id"))
          #'chirp-notifications--insert-row "No recent notifications."
-         #'chirp-notifications--prefetch kind
+         (lambda (item buf)
+           (if-let* ((tweet (chirp-get item "tweet")))
+               (chirp-render-prepare-tweets (list tweet) buf)
+             (dolist (actor (chirp-get item "actors")) (chirp-media-prefetch-user actor buf))))
+         kind
          (lambda ()
            (chirp-notifications-open
             (unless chirp--menu-view (current-buffer))
@@ -227,7 +196,20 @@
                         (setq chirp-notifications--checking nil)
                         (equal session (chirp-x-session-key)))))
             (chirp-backend-notifications
-             (lambda (items _) (when (finish) (chirp-notifications--record items)))
+             (lambda (items _)
+               (when (finish)
+                 (let (new ids)
+                   (dolist (item items)
+                     (when-let* ((id (chirp-get item "id")) ((not (member id ids))))
+                       (push id ids)
+                       (when (and chirp-notifications--initialized
+                                  (not (member id chirp-notifications--seen-ids)))
+                         (push item new))))
+                   (setq chirp-notifications--seen-ids
+                         (seq-take (delete-dups (append (nreverse ids) chirp-notifications--seen-ids))
+                                   chirp-notifications--seen-limit)
+                         chirp-notifications--initialized t)
+                   (mapc #'chirp-notifications--notify new))))
              (lambda (reason)
                (when (finish) (message "Chirp notification check failed: %s" reason)))
              (max 1 chirp-notifications-max-results))))))))

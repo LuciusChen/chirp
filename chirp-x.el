@@ -108,19 +108,11 @@ Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
                                     (const :tag "Disabled" :json-false)))
   :group 'chirp-x)
 
-(defun chirp-x--make-uuid ()
-  "Return a fresh UUID-shaped X client identifier."
-  (let ((digest (secure-hash 'sha256
-                             (format "%S:%s:%s:%s"
-                                     (current-time) (emacs-pid)
-                                     (random most-positive-fixnum) (user-uid)))))
-    (concat (substring digest 0 8) "-"
-            (substring digest 8 12) "-4"
-            (substring digest 13 16) "-8"
-            (substring digest 17 20) "-"
-            (substring digest 20 32))))
-
-(defvar chirp-x--client-uuid (chirp-x--make-uuid)
+(defvar chirp-x--client-uuid
+  (let ((d (secure-hash 'sha256 (format "%S:%s:%s:%s" (current-time) (emacs-pid)
+                                        (random most-positive-fixnum) (user-uid)))))
+    (concat (substring d 0 8) "-" (substring d 8 12) "-4"
+            (substring d 13 16) "-8" (substring d 17 20) "-" (substring d 20 32)))
   "Process-local client UUID sent with X web API requests.")
 
 (defun chirp-x--environment-value (name)
@@ -261,27 +253,20 @@ Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
         (ct0 (chirp-x--environment-value "TWITTER_CT0")))
     (and auth ct0 (cons auth ct0))))
 
-(defun chirp-x--read-auth-source ()
-  "Return cached or freshly read `(AUTH-TOKEN . CT0)' from `auth-source'."
-  (or chirp-x--auth-source-cache
-      (let ((auth (auth-source-pick-first-password
-                   :host "x.com" :user "auth_token"))
-            (ct0 (auth-source-pick-first-password
-                  :host "x.com" :user "ct0")))
-        (when (and auth ct0 (chirp-x--session-cookie-values-valid-p auth ct0))
-          (setq chirp-x--auth-source-cache (cons auth ct0))))))
-
 (defun chirp-x-credentials ()
   "Return configured X credentials across GUI and terminal Emacs, or nil.
 
 Lookup order is environment variables (`TWITTER_AUTH_TOKEN' and `TWITTER_CT0'),
 `chirp-x-auth-file', and finally `auth-source' entries for `x.com'."
-  (let* ((pair (or (chirp-x-environment-cookies)
-                   (chirp-x--read-auth-file)
-                   (chirp-x--read-auth-source))))
+  (let ((pair (or (chirp-x-environment-cookies)
+                  (chirp-x--read-auth-file)
+                  chirp-x--auth-source-cache
+                  (let ((auth (auth-source-pick-first-password :host "x.com" :user "auth_token"))
+                        (ct0 (auth-source-pick-first-password :host "x.com" :user "ct0")))
+                    (when (and auth ct0 (chirp-x--session-cookie-values-valid-p auth ct0))
+                      (setq chirp-x--auth-source-cache (cons auth ct0)))))))
     (when (and pair (chirp-x--session-cookie-values-valid-p (car pair) (cdr pair)))
-      (list :auth-token (car pair)
-            :ct0 (cdr pair)
+      (list :auth-token (car pair) :ct0 (cdr pair)
             :bearer-token (or (chirp-x--environment-value "CHIRP_X_BEARER_TOKEN")
                               chirp-x-bearer-token)))))
 
@@ -291,21 +276,6 @@ Return nil when signed out.  Rotating the CSRF token preserves the key."
   (when-let* ((creds (or credentials (chirp-x-credentials)))
               (token (plist-get creds :auth-token)))
     (secure-hash 'sha256 token)))
-
-(defun chirp-x--operation-query-id (operation)
-  "Return the effective GraphQL query ID for OPERATION."
-  (let ((name (plist-get operation :name)))
-    (or (and (stringp name)
-             (chirp-first-nonblank
-              (cdr (assoc name chirp-x-query-id-overrides))))
-        (plist-get operation :query-id))))
-
-(defun chirp-x--operation-method (operation)
-  "Return the validated HTTP method selected by OPERATION."
-  (pcase (or (plist-get operation :method) 'get)
-    ('get 'get)
-    ('post 'post)
-    (method (error "X GraphQL method is invalid: %S" method))))
 
 (defun chirp-x--merge-alist-overrides (base overrides label)
   "Validate BASE alist and merge OVERRIDES into it when BASE is non-nil.
@@ -395,33 +365,17 @@ GET query string or in the POST body."
     (error "X GraphQL query ID is invalid"))
   (unless (string-match-p "\\`[[:alnum:]_]+\\'" operation-name)
     (error "X GraphQL operation name is invalid"))
-  (let ((url (format "%s/%s/%s"
-                     chirp-x--api-base-url query-id operation-name)))
+  (let ((url (format "%s/%s/%s" chirp-x--api-base-url query-id operation-name)))
     (if (eq method 'get)
         (concat url "?"
-                (mapconcat
-                 #'identity
-                 (append
-                  (list (chirp-x--query-parameter "variables" variables))
-                  (when features
-                    (list (chirp-x--query-parameter "features" features)))
-                  (when field-toggles
-                    (list (chirp-x--query-parameter
-                           "fieldToggles" field-toggles))))
-                 "&"))
+                (mapconcat #'identity
+                           (append (list (chirp-x--query-parameter "variables" variables))
+                                   (when features
+                                     (list (chirp-x--query-parameter "features" features)))
+                                   (when field-toggles
+                                     (list (chirp-x--query-parameter "fieldToggles" field-toggles))))
+                           "&"))
       url)))
-
-(defun chirp-x--graphql-post-body (query-id variables features field-toggles)
-  "Return a persisted GraphQL POST body for QUERY-ID and VARIABLES.
-
-FEATURES and FIELD-TOGGLES are included when non-nil."
-  (chirp-x--json-encode
-   (append `(("variables" . ,variables)
-             ("queryId" . ,query-id))
-           (when features
-             `(("features" . ,features)))
-           (when field-toggles
-             `(("fieldToggles" . ,field-toggles))))))
 
 (defun chirp-x--ascii-header (name value)
   "Return an unibyte HTTP header cons from NAME and VALUE."
@@ -437,11 +391,9 @@ FEATURES and FIELD-TOGGLES are included when non-nil."
 
 Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
   (mapcar
-   (lambda (header)
-     (chirp-x--ascii-header (car header) (cdr header)))
+   (lambda (header) (chirp-x--ascii-header (car header) (cdr header)))
    (append
-    `(("Authorization" . ,(concat "Bearer "
-                                  (plist-get credentials :bearer-token)))
+    `(("Authorization" . ,(concat "Bearer " (plist-get credentials :bearer-token)))
       ("Cookie" . ,(format "auth_token=%s; ct0=%s"
                            (plist-get credentials :auth-token)
                            (plist-get credentials :ct0)))
@@ -453,10 +405,8 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
       ("Origin" . "https://x.com")
       ("Referer" . "https://x.com/")
       ("Accept-Language" . "en-US,en;q=0.9"))
-    (when content-type
-      `(("Content-Type" . ,content-type)))
-    (when transaction-id
-      `(("X-Client-Transaction-Id" . ,transaction-id))))))
+    (when content-type `(("Content-Type" . ,content-type)))
+    (when transaction-id `(("X-Client-Transaction-Id" . ,transaction-id))))))
 
 (defun chirp-x--graphql-errors (payload)
   "Return top-level or mutation-nested GraphQL errors from PAYLOAD."
@@ -464,26 +414,18 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
       (when-let* ((data (chirp-get payload "data")))
         (cl-loop for (_key . value) in data
                  for errors = (chirp-get value "errors")
-                 when (consp errors)
-                 return errors))))
+                 when (consp errors) return errors))))
 
 (defun chirp-x--graphql-error-message (payload)
   "Return a human-readable GraphQL error from PAYLOAD, or nil."
   (when-let* ((errors (chirp-x--graphql-errors payload)))
     (let* ((first-error
-            (or (cl-find-if
-                 (lambda (item)
-                   (chirp-first-nonblank (chirp-get item "message")))
-                 errors)
+            (or (cl-find-if (lambda (item) (chirp-first-nonblank (chirp-get item "message"))) errors)
                 (car errors)))
-           (message
-            (or (chirp-first-nonblank
-                 (chirp-get first-error "message"))
-                "GraphQL returned an error")))
+           (message (or (chirp-first-nonblank (chirp-get first-error "message"))
+                        "GraphQL returned an error")))
       (if-let* ((code (chirp-get first-error "code")))
-          (if (string-match-p
-               (format "(%s)\\'" (regexp-quote (format "%s" code)))
-               message)
+          (if (string-match-p (format "(%s)\\'" (regexp-quote (format "%s" code))) message)
               message
             (format "%s (%s)" message code))
         message))))
@@ -494,39 +436,31 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
     "x-app-limit-24hour-limit" "x-app-limit-24hour-remaining" "x-app-limit-24hour-reset")
   "Response headers describing request and posting limits.")
 
-(defun chirp-x--limit-details ()
-  "Return the quota fields present in the current HTTP response headers."
-  (when (bound-and-true-p url-http-end-of-headers)
-    (save-excursion
-      (goto-char (point-min))
-      (let ((case-fold-search t)
-            (pattern (concat "^" (regexp-opt chirp-x--limit-headers t)
-                             ":[ \t]*\\([^\r\n]+\\)"))
-            fields)
-        (while (re-search-forward pattern url-http-end-of-headers t)
-          (push (format "%s=%s" (downcase (match-string 1))
-                        (string-trim (match-string 2))) fields))
-        (when fields (string-join (nreverse fields) ", "))))))
-
 (defun chirp-x--failure-message (http-status payload request-status)
   "Return a readable error from HTTP-STATUS, PAYLOAD, and REQUEST-STATUS."
   (let* ((graphql-error (chirp-x--graphql-error-message payload))
-         (details (and (or (eq http-status 429)
+         (details
+          (when-let* ((end (bound-and-true-p url-http-end-of-headers))
+                      ((or (eq http-status 429)
                            (seq-some (lambda (err) (memq (chirp-get err "code") '(226 344)))
-                                     (chirp-x--graphql-errors payload)))
-                       (chirp-x--limit-details)))
+                                     (chirp-x--graphql-errors payload)))))
+            (save-excursion
+              (goto-char (point-min))
+              (let ((case-fold-search t)
+                    (pattern (concat "^" (regexp-opt chirp-x--limit-headers t) ":[ \t]*\\([^\r\n]+\\)"))
+                    fields)
+                (while (re-search-forward pattern end t)
+                  (push (format "%s=%s" (downcase (match-string 1)) (string-trim (match-string 2)))
+                        fields))
+                (when fields (string-join (nreverse fields) ", "))))))
          (prefix (if details (format "X request failed [%s]" details) "X request failed")))
     (cond
      (http-status
       (format "%s (HTTP %d)%s" prefix http-status
-              (if graphql-error
-                  (format ": %s" graphql-error)
-                "")))
+              (if graphql-error (format ": %s" graphql-error) "")))
      ((plist-get request-status :error)
-      (format "%s: %s" prefix
-              (error-message-string (plist-get request-status :error))))
-     (graphql-error
-      (format "%s: %s" prefix graphql-error))
+      (format "%s: %s" prefix (error-message-string (plist-get request-status :error))))
+     (graphql-error (format "%s: %s" prefix graphql-error))
      (t "X request failed without an HTTP response"))))
 
 (defun chirp-x-unknown-write-outcome (message)
@@ -722,25 +656,28 @@ ERRBACK receives a single error message.  Optional CREDENTIALS overrides
 fall back to unsigned requests if transaction preparation fails."
   (condition-case err
       (let* ((variables (or variables (make-hash-table :test #'equal)))
-             (method (chirp-x--operation-method operation))
+             (method (pcase (or (plist-get operation :method) 'get)
+                       ((and m (or 'get 'post)) m)
+                       (m (error "X GraphQL method is invalid: %S" m))))
              (query-p (plist-get operation :query))
-             (write-p (and (eq method 'post) (not query-p)))
-             (id (chirp-x--operation-query-id operation))
+             (name (plist-get operation :name))
+             (id (or (and (stringp name)
+                          (chirp-first-nonblank (cdr (assoc name chirp-x-query-id-overrides))))
+                     (plist-get operation :query-id)))
              (features (chirp-x--operation-features operation))
              (fields (chirp-x--operation-field-toggles operation))
-             (url (chirp-x--graphql-url id (plist-get operation :name) method
-                                        variables features fields))
-             (content-type (and (eq method 'post) "application/json"))
-             (body (and (eq method 'post)
-                        (chirp-x--graphql-post-body id variables features fields)))
-             (error-fn (or errback #'chirp--message-error)))
+             (url (chirp-x--graphql-url id name method variables features fields))
+             (body (when (eq method 'post)
+                     (chirp-x--json-encode
+                      `(("variables" . ,variables) ("queryId" . ,id)
+                        ,@(when features `(("features" . ,features)))
+                        ,@(when fields `(("fieldToggles" . ,fields))))))))
         (chirp-x--signed-request url method callback
-                                 :errback error-fn
+                                 :errback (or errback #'chirp--message-error)
                                  :query-p query-p
-                                 :content-type content-type
-                                 :data body
-                                 :credentials credentials
-                                 :required write-p))
+                                 :content-type (and (eq method 'post) "application/json")
+                                 :data body :credentials credentials
+                                 :required (and (eq method 'post) (not query-p))))
     (error (funcall (or errback #'chirp--message-error)
                     (chirp-redact-http-error (error-message-string err))))))
 
@@ -755,7 +692,7 @@ request attaches a fresh `X-Client-Transaction-Id' header (strictly required
 for POST writes, best-effort for GET reads)."
   (unless (functionp callback)
     (error "X API callback is not callable"))
-  (let ((error-fn (or errback (lambda (message) (message "%s" message)))))
+  (let ((error-fn (or errback #'chirp--message-error)))
     (unless (functionp error-fn)
       (error "X API error callback is not callable"))
     (condition-case err
@@ -764,34 +701,26 @@ for POST writes, best-effort for GET reads)."
             (error "X API method is invalid: %S" method))
           (when (and form (not (eq method 'post)))
             (error "X API form data requires POST"))
-          (let ((request-url (chirp-x--rest-url service path query)))
-            (chirp-x--signed-request
-             request-url method callback
-             :data (and form (chirp-x--urlencode form))
-             :content-type (and form "application/x-www-form-urlencoded")
-             :errback error-fn
-             :required (eq method 'post))))
+          (chirp-x--signed-request
+           (chirp-x--rest-url service path query) method callback
+           :data (and form (chirp-x--urlencode form))
+           :content-type (and form "application/x-www-form-urlencoded")
+           :errback error-fn :required (eq method 'post)))
       (error
        (funcall error-fn (chirp-redact-http-error (error-message-string err)))
        nil))))
-
-(defun chirp-x--upload-media-type (file)
-  "Return the supported X media MIME type for FILE."
-  (pcase (downcase (or (file-name-extension file) ""))
-    ((or "jpg" "jpeg") "image/jpeg")
-    ("png" "image/png")
-    ("gif" "image/gif")
-    ("webp" "image/webp")
-    (_ (user-error "Unsupported image format: %s" file))))
 
 (defun chirp-x-image-type (file)
   "Validate upload FILE and return its MIME type."
   (unless (and (file-regular-p file) (file-readable-p file))
     (user-error "Image file is not readable: %s" file))
-  (let* ((type (chirp-x--upload-media-type file))
+  (let* ((ext (file-name-extension file))
+         (type (and ext (not (string-equal-ignore-case ext "svg"))
+                    (chirp-extension-mime ext)))
          (size (file-attribute-size (file-attributes (file-truename file))))
          (limit (if (equal type "image/gif") chirp-x--upload-gif-limit
                   chirp-x--upload-image-limit)))
+    (unless type (user-error "Unsupported image format: %s" file))
     (unless (<= 1 size limit)
       (user-error "Image must be nonempty and at most %d MiB: %s" (/ limit 1048576) file))
     type))
@@ -803,187 +732,109 @@ for POST writes, best-effort for GET reads)."
     (insert-file-contents-literally file)
     (buffer-string)))
 
-(defun chirp-x--upload-segments (bytes)
-  "Split BYTES into media upload segments."
-  (if (> (length bytes) chirp-x--upload-chunk-size)
-      (cl-loop for start from 0 below (length bytes)
-               by chirp-x--upload-chunk-size
-               collect (substring bytes start
-                                  (min (length bytes)
-                                       (+ start chirp-x--upload-chunk-size))))
-    (list bytes)))
-
 (defun chirp-x--multipart-data (media-id segment-index bytes)
   "Return (BODY . CONTENT-TYPE) for an APPEND of BYTES.
 
 MEDIA-ID identifies the upload and SEGMENT-INDEX is its zero-based part."
-  (let ((boundary
-         (format "----------------chirp-%x-%x"
-                 (random most-positive-fixnum)
-                 (random most-positive-fixnum))))
+  (let ((boundary (format "----------------chirp-%x-%x"
+                          (random most-positive-fixnum) (random most-positive-fixnum))))
     (while (string-match-p (regexp-quote boundary) bytes)
-      (setq boundary
-            (format "----------------chirp-%x-%x"
-                    (random most-positive-fixnum)
-                    (random most-positive-fixnum))))
-    (let ((body
-           (concat
-            (encode-coding-string
-             (format
-              (concat "--%s\r\n"
-                      "Content-Disposition: form-data; name=\"command\"\r\n\r\n"
-                      "APPEND\r\n"
-                      "--%s\r\n"
-                      "Content-Disposition: form-data; name=\"media_id\"\r\n\r\n"
-                      "%s\r\n"
-                      "--%s\r\n"
-                      "Content-Disposition: form-data; name=\"segment_index\"\r\n\r\n"
-                      "%d\r\n"
-                      "--%s\r\n"
-                      "Content-Disposition: form-data; name=\"media\"; "
-                      "filename=\"media\"\r\n"
-                      "Content-Type: application/octet-stream\r\n\r\n")
-              boundary boundary media-id boundary segment-index boundary)
-             'us-ascii)
-            bytes
-            (encode-coding-string
-             (format "\r\n--%s--\r\n" boundary) 'us-ascii))))
-      (cons body (format "multipart/form-data; boundary=%s" boundary)))))
-
-(defun chirp-x--upload-media-id (payload)
-  "Return the media identifier from INIT PAYLOAD, or nil."
-  (let ((identifier (or (chirp-get payload "media_id_string")
-                        (chirp-get payload "media_id"))))
-    (and identifier (format "%s" identifier))))
-
-(defun chirp-x--upload-processing-error (processing-info)
-  "Return a readable media processing error from PROCESSING-INFO."
-  (let* ((remote-error (chirp-get processing-info "error"))
-         (message (or (chirp-get remote-error "message")
-                      (chirp-get remote-error "name")
-                      "X could not process the uploaded media"))
-         (code (chirp-get remote-error "code")))
-    (if code
-        (format "%s (%s)" message code)
-      message)))
+      (setq boundary (format "----------------chirp-%x-%x"
+                             (random most-positive-fixnum) (random most-positive-fixnum))))
+    (cons (concat
+           (encode-coding-string
+            (format
+             (concat "--%s\r\nContent-Disposition: form-data; name=\"command\"\r\n\r\nAPPEND\r\n"
+                     "--%s\r\nContent-Disposition: form-data; name=\"media_id\"\r\n\r\n%s\r\n"
+                     "--%s\r\nContent-Disposition: form-data; name=\"segment_index\"\r\n\r\n%d\r\n"
+                     "--%s\r\nContent-Disposition: form-data; name=\"media\"; filename=\"media\"\r\n"
+                     "Content-Type: application/octet-stream\r\n\r\n")
+             boundary boundary media-id boundary segment-index boundary)
+            'us-ascii)
+           bytes
+           (encode-coding-string (format "\r\n--%s--\r\n" boundary) 'us-ascii))
+          (format "multipart/form-data; boundary=%s" boundary))))
 
 (cl-defun chirp-x-upload-media (file callback &key errback)
   "Upload image FILE to X and call CALLBACK with its media ID.
 
 JPEG, PNG, and WebP files may be at most 5 MiB; GIF files may be at most 15
 MiB.  ERRBACK receives setup, upload, cancellation, or asynchronous processing
-failures.  No upload
-mutation is retried automatically."
+failures.  No upload mutation is retried automatically."
   (unless (functionp callback)
     (error "X media upload callback is not callable"))
-  (let ((error-fn (or errback (lambda (message) (message "%s" message)))))
+  (let ((error-fn (or errback #'chirp--message-error)))
     (unless (functionp error-fn)
       (error "X media upload error callback is not callable"))
     (condition-case err
-        (progn
-          (let* ((credentials (chirp-x-credentials))
-                 (media-type (chirp-x-image-type file))
-                 (bytes (chirp-x--file-bytes file))
-                 (file-size (length bytes))
-                 (segments (chirp-x--upload-segments bytes))
-                 (upload-url (chirp-x--rest-url 'upload "upload.json" nil)))
-            (let (settled-p)
-              (cl-labels
-                  ((fail
-                     (message)
-                     (unless settled-p
-                       (setq settled-p t)
-                       (funcall error-fn message)))
-                   (succeed
-                     (media-id)
-                     (unless settled-p
-                       (setq settled-p t)
-                       (funcall callback media-id)))
-                   (check-status
-                     (media-id attempt)
-                     (condition-case err
-                         (if (>= attempt chirp-x--upload-status-limit)
-                             (fail "X media processing did not finish in time")
-                           (chirp-x--signed-request
-                            (chirp-x--rest-url
-                             'upload "upload.json"
-                             `(("command" . "STATUS")
-                               ("media_id" . ,media-id)))
-                            'get
-                            (lambda (payload)
-                              (handle-processing media-id payload (1+ attempt)))
-                            :credentials credentials :errback #'fail))
-                       (error (fail (chirp-redact-http-error (error-message-string err))))))
-                   (schedule-status
-                     (media-id attempt delay)
-                     (run-at-time delay nil (lambda () (check-status media-id attempt))))
-                   (handle-processing
-                     (media-id payload attempt)
-                     (if-let* ((processing-info
-                                (chirp-get payload "processing_info")))
-                         (pcase (chirp-get processing-info "state")
-                           ("succeeded" (succeed media-id))
-                           ("failed"
-                            (fail
-                             (chirp-x--upload-processing-error
-                              processing-info)))
-                           ((or "pending" "in_progress")
-                            (let ((delay
-                                   (chirp-get processing-info
-                                              "check_after_secs")))
-                              (schedule-status
-                               media-id attempt
-                               (if (numberp delay)
-                                   (min 30 (max 0.1 delay))
-                                 1))))
-                           (_ (fail
-                               "X returned an invalid media processing state")))
-                       (succeed media-id)))
-                   (finalize
-                     (media-id)
+        (let* ((credentials (chirp-x-credentials))
+               (media-type (chirp-x-image-type file))
+               (bytes (chirp-x--file-bytes file))
+               (file-size (length bytes))
+               (segments (if (> file-size chirp-x--upload-chunk-size)
+                             (cl-loop for start from 0 below file-size by chirp-x--upload-chunk-size
+                                      collect (substring bytes start
+                                                         (min file-size (+ start chirp-x--upload-chunk-size))))
+                           (list bytes)))
+               (upload-url (chirp-x--rest-url 'upload "upload.json" nil))
+               settled-p)
+          (cl-labels
+              ((fail (message)
+                 (unless settled-p (setq settled-p t) (funcall error-fn message)))
+               (succeed (media-id)
+                 (unless settled-p (setq settled-p t) (funcall callback media-id)))
+               (check-status (media-id attempt)
+                 (condition-case err
+                     (if (>= attempt chirp-x--upload-status-limit)
+                         (fail "X media processing did not finish in time")
+                       (chirp-x--signed-request
+                        (chirp-x--rest-url 'upload "upload.json"
+                                           `(("command" . "STATUS") ("media_id" . ,media-id)))
+                        'get (lambda (payload) (handle-processing media-id payload (1+ attempt)))
+                        :credentials credentials :errback #'fail))
+                   (error (fail (chirp-redact-http-error (error-message-string err))))))
+               (handle-processing (media-id payload attempt)
+                 (if-let* ((info (chirp-get payload "processing_info")))
+                     (pcase (chirp-get info "state")
+                       ("succeeded" (succeed media-id))
+                       ("failed"
+                        (let* ((re (chirp-get info "error"))
+                               (msg (or (chirp-get re "message" "name")
+                                        "X could not process the uploaded media"))
+                               (code (chirp-get re "code")))
+                          (fail (if code (format "%s (%s)" msg code) msg))))
+                       ((or "pending" "in_progress")
+                        (let ((delay (chirp-get info "check_after_secs")))
+                          (run-at-time (if (numberp delay) (min 30 (max 0.1 delay)) 1) nil
+                                       (lambda () (check-status media-id attempt)))))
+                       (_ (fail "X returned an invalid media processing state")))
+                   (succeed media-id)))
+               (append-segment (media-id remaining segment-index)
+                 (if (null remaining)
+                     (chirp-x--signed-request
+                      upload-url 'post (lambda (payload) (handle-processing media-id payload 0))
+                      :data (chirp-x--urlencode `(("command" . "FINALIZE") ("media_id" . ,media-id)))
+                      :content-type "application/x-www-form-urlencoded"
+                      :credentials credentials :errback #'fail :required t)
+                   (pcase-let ((`(,body . ,content-type)
+                                (chirp-x--multipart-data media-id segment-index (car remaining))))
                      (chirp-x--signed-request
                       upload-url 'post
-                      (lambda (payload)
-                        (handle-processing media-id payload 0))
-                      :data (chirp-x--urlencode
-                             `(("command" . "FINALIZE")
-                               ("media_id" . ,media-id)))
-                      :content-type "application/x-www-form-urlencoded"
-                      :credentials credentials :errback #'fail
-                      :required t))
-                   (append-segment
-                     (media-id remaining segment-index)
-                     (if (null remaining)
-                         (finalize media-id)
-                       (pcase-let* ((`(,body . ,content-type)
-                                     (chirp-x--multipart-data
-                                      media-id segment-index (car remaining))))
-                         (chirp-x--signed-request
-                          upload-url 'post
-                          (lambda (_payload)
-                            (append-segment media-id (cdr remaining)
-                                            (1+ segment-index)))
-                          :data body
-                          :content-type content-type
-                          :allow-empty t
-                          :credentials credentials :errback #'fail
-                          :required t)))))
-                (chirp-x--signed-request
-                 upload-url 'post
-                 (lambda (payload)
-                   (if-let* ((media-id (chirp-x--upload-media-id payload)))
-                       (append-segment media-id segments 0)
-                     (fail "X media INIT did not return a media ID")))
-                 :data (chirp-x--urlencode
-                        (append
-                         `(("command" . "INIT")
-                           ("total_bytes" . ,(number-to-string file-size))
-                           ("media_type" . ,media-type))
-                         (when (equal media-type "image/gif")
-                           '(("media_category" . "tweet_gif")))))
-                 :content-type "application/x-www-form-urlencoded"
-                 :credentials credentials :errback #'fail
-                 :required t)))))
+                      (lambda (_payload) (append-segment media-id (cdr remaining) (1+ segment-index)))
+                      :data body :content-type content-type :allow-empty t
+                      :credentials credentials :errback #'fail :required t)))))
+            (chirp-x--signed-request
+             upload-url 'post
+             (lambda (payload)
+               (if-let* ((raw-id (chirp-get payload "media_id_string" "media_id")))
+                   (append-segment (format "%s" raw-id) segments 0)
+                 (fail "X media INIT did not return a media ID")))
+             :data (chirp-x--urlencode
+                    `(("command" . "INIT") ("total_bytes" . ,(number-to-string file-size))
+                      ("media_type" . ,media-type)
+                      ,@(when (equal media-type "image/gif") '(("media_category" . "tweet_gif")))))
+             :content-type "application/x-www-form-urlencoded"
+             :credentials credentials :errback #'fail :required t)))
       (error
        (funcall error-fn (chirp-redact-http-error (error-message-string err)))
        nil))))

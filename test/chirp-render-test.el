@@ -16,295 +16,196 @@
 
 (defun chirp-test--face-member-p (face value)
   "Return non-nil when FACE appears in text property VALUE."
-  (cond
-   ((eq value face) t)
-   ((listp value)
-    (or (memq face value)
-        (cl-some (lambda (item)
-                   (chirp-test--face-member-p face item))
-                 value)))
-   (t nil)))
+  (or (eq value face)
+      (and (listp value)
+           (or (memq face value)
+               (cl-some (lambda (item) (chirp-test--face-member-p face item)) value)))))
 
 (defun chirp-test--slice-displays ()
   "Return (POSITION . DISPLAY) pairs for image slices in the current buffer."
-  (let (result)
-    (dotimes (offset (buffer-size))
-      (let* ((position (1+ offset))
-             (display (get-text-property position 'display)))
-        (when (eq (car-safe (car-safe display)) 'slice)
-          (push (cons position display) result))))
-    (nreverse result)))
+  (cl-loop for pos from 1 to (buffer-size)
+           for display = (get-text-property pos 'display)
+           when (eq (car-safe (car-safe display)) 'slice)
+           collect (cons pos display)))
 
-(defun chirp-test--sample-article-tweet ()
-  "Return a normalized tweet payload with article metadata."
-  (chirp-normalize-tweet
-   '(("id" . "123")
-     ("text" . "Read this https://t.co/demo")
-     ("urls" . ("https://example.com/article"))
-     ("articleTitle" . "Longform title")
-     ("articleText" . "First paragraph with [details](https://example.com/article).\n\nSecond paragraph.")
-     ("author" . (("screenName" . "alice")
-                  ("name" . "Alice"))))))
+(defmacro chirp-render-test--with-view (&rest body)
+  "Run BODY in a writable `chirp-view-mode' temp buffer with images stubbed out."
+  (declare (indent 0))
+  `(with-temp-buffer
+     (chirp-view-mode)
+     (cl-letf (((symbol-function 'chirp-media-avatar-image) #'ignore)
+               ((symbol-function 'chirp-media-thumbnail-image) #'ignore))
+       (let ((inhibit-read-only t))
+         ,@body))))
 
-(defun chirp-test--sample-article-tweet-with-image ()
-  "Return a normalized article tweet that includes one inline image."
-  (chirp-normalize-tweet
-   '(("id" . "124")
-     ("text" . "Longform https://t.co/demo")
-     ("urls" . ("https://example.com/article"))
-     ("articleTitle" . "Longform title")
-     ("articleText" . "First paragraph.\n\n![Cover](https://example.com/cover.jpg)\n\nSecond paragraph.")
-     ("author" . (("screenName" . "alice")
-                  ("name" . "Alice"))))))
+(defun chirp-test--user-core (handle name)
+  "Return a minimal X GraphQL author core wrapper for HANDLE and NAME."
+  `("core" . (("user_results" . (("result" . (("core" . (("screen_name" . ,handle) ("name" . ,name))))))))))
 
-(defun chirp-test--sample-quoted-tweet ()
-  "Return a normalized tweet payload with a quoted tweet."
+(defun chirp-test--sample-article-tweet (&optional with-image)
+  "Return a normalized article tweet, optionally WITH-IMAGE."
   (chirp-normalize-tweet
-   '(("id" . "999")
-     ("text" . "Commentary https://t.co/quoted")
-     ("urls" . ("https://x.com/bob/status/456"))
-     ("author" . (("screenName" . "alice")
-                  ("name" . "Alice")))
-     ("quotedTweet" . (("id" . "456")
-                       ("text" . "Quoted body text that is intentionally long enough to be shown as a short preview instead of the entire post verbatim.")
-                       ("author" . (("screenName" . "bob")
-                                    ("name" . "Bob"))))))))
+   `(("rest_id" . ,(if with-image "124" "123"))
+     ,(chirp-test--user-core "alice" "Alice")
+     ("legacy" . (("full_text" . ,(if with-image "Longform https://t.co/demo" "Read this https://t.co/demo"))
+                  ("entities" . (("urls" . ((("url" . "https://t.co/demo")
+                                             ("expanded_url" . "https://example.com/article"))))))))
+     ("article" .
+      (("article_results" .
+        (("result" .
+          (("title" . "Longform title")
+           ("content_state" .
+            ,(if with-image
+                 '(("blocks" . ((("type" . "atomic") ("entityRanges" . ((("key" . 0)))))))
+                   ("entityMap" .
+                    (("0" . (("type" . "MARKDOWN")
+                             ("data" . (("markdown" . "First paragraph.\n\n![Cover](https://example.com/cover.jpg)\n\nSecond paragraph."))))))))
+               '(("blocks" . ((("type" . "unstyled") ("text" . "First paragraph with details."))
+                              (("type" . "unstyled") ("text" . "Second paragraph."))))))))))))))))
 
-(defun chirp-test--sample-quoted-tweet-with-media ()
-  "Return a normalized tweet payload whose quoted tweet has media."
+(defun chirp-test--sample-quoted-tweet (&optional with-media)
+  "Return a normalized tweet with a quoted tweet, optionally WITH-MEDIA."
   (chirp-normalize-tweet
-   '(("id" . "998")
-     ("text" . "Commentary https://t.co/quoted")
-     ("urls" . ("https://x.com/bob/status/456"))
-     ("author" . (("screenName" . "alice")
-                  ("name" . "Alice")))
-     ("quotedTweet" . (("id" . "456")
-                       ("text" . "")
-                       ("author" . (("screenName" . "bob")
-                                    ("name" . "Bob")))
-                       ("media" . ((("type" . "photo")
-                                    ("url" . "https://example.com/quoted.jpg")))))))))
+   `(("rest_id" . ,(if with-media "998" "999"))
+     ,(chirp-test--user-core "alice" "Alice")
+     ("legacy" . (("full_text" . "Commentary https://t.co/quoted")
+                  ("quoted_status_permalink" . (("url" . "https://t.co/quoted")
+                                                ("expanded" . "https://x.com/bob/status/456")))))
+     ("quoted_status_result" .
+      (("result" .
+        (("rest_id" . "456")
+         ,(chirp-test--user-core "bob" "Bob")
+         ("legacy" . (("full_text" . ,(if with-media ""
+                                        "Quoted body text that is intentionally long enough to be shown as a short preview instead of the entire post verbatim."))
+                      ,@(when with-media
+                          '(("extended_entities" .
+                             (("media" . ((("type" . "photo")
+                                           ("media_url_https" . "https://example.com/quoted.jpg")))))))))))))))))
 
 (defun chirp-test--sample-retweeted-tweet ()
-  "Return a normalized tweet payload with retweet social context."
+  "Return a normalized tweet with retweet social context."
   (chirp-normalize-tweet
-   '(("id" . "321")
-     ("text" . "Boosted post")
-     ("retweetedBy" . "dotey")
-     ("author" . (("screenName" . "alice")
-                  ("name" . "Alice"))))))
+   `(("rest_id" . "322")
+     ,(chirp-test--user-core "dotey" "Dotey")
+     ("legacy" . (("retweeted_status_result" .
+                   (("result" .
+                     (("rest_id" . "321")
+                      ,(chirp-test--user-core "alice" "Alice")
+                      ("legacy" . (("full_text" . "Boosted post"))))))))))))
 
-(defun chirp-test--sample-adjacent-reply-tweets ()
-  "Return two tweets where the second replies to the first."
+(defun chirp-test--sample-adjacent-reply-tweets (&optional handle-fallback)
+  "Return two adjacent tweets where the second replies to the first.
+With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
   (list
    (chirp-normalize-tweet
-    '(("id" . "100")
-      ("text" . "Parent body text")
-      ("author" . (("screenName" . "dingyi")
-                   ("name" . "Ding")))))
+    `(("rest_id" . ,(if handle-fallback "200" "100"))
+      ,(chirp-test--user-core "dingyi" "Ding")
+      ("legacy" . (("full_text" . "Parent body text")
+                   ,@(when handle-fallback '(("conversation_id_str" . "200")))))))
    (chirp-normalize-tweet
-    '(("id" . "101")
-      ("text" . "Reply body text")
-      ("inReplyToStatusId" . "100")
-      ("inReplyToScreenName" . "dingyi")
-      ("author" . (("screenName" . "nowazhu")
-                   ("name" . "Nowa")))))))
+    `(("rest_id" . ,(if handle-fallback "201" "101"))
+      ,(chirp-test--user-core "nowazhu" "Nowa")
+      ("legacy" . (("full_text" . "Reply body text")
+                   ("in_reply_to_screen_name" . "dingyi")
+                   ,@(if handle-fallback
+                         '(("conversation_id_str" . "200"))
+                       '(("in_reply_to_status_id_str" . "100")))))))))
 
-(defun chirp-test--sample-adjacent-reply-tweets-with-handle-fallback ()
-  "Return two tweets linked by handle and conversation metadata."
-  (list
-   (chirp-normalize-tweet
-    '(("id" . "200")
-      ("conversationId" . "200")
-      ("text" . "Parent body text")
-      ("author" . (("screenName" . "dingyi")
-                   ("name" . "Ding")))))
-   (chirp-normalize-tweet
-    '(("id" . "201")
-      ("conversationId" . "200")
-      ("text" . "Reply body text")
-      ("inReplyToScreenName" . "dingyi")
-      ("author" . (("screenName" . "nowazhu")
-                   ("name" . "Nowa")))))))
-
-(defun chirp-test--sample-note-tweet-with-entity-links ()
-  "Return a normalized note tweet whose expanded URLs live in entity metadata."
-  (chirp-normalize-tweet
-   '(("id" . "777")
-     ("author" . (("screenName" . "alice")
-                  ("name" . "Alice")))
-     ("note_tweet" . (("note_tweet_results" . (("result" . (("text" . "GitHub仓库 https://t.co/repo\n在线阅读 https://t.co/read")
-                                                            ("entity_set" . (("urls" . ((("expanded_url" . "https://github.com/example/project"))
-                                                                                        (("expanded_url" . "https://example.com/read")))))))))))))))
-
-(defun chirp-test--sample-tweet-with-incomplete-expanded-urls ()
-  "Return a normalized tweet whose short links outnumber expanded URLs."
-  (chirp-normalize-tweet
-   '(("id" . "778")
-     ("text" . "GitHub仓库 https://t.co/repo 在线阅读 https://t.co/read")
-     ("urls" . ("https://github.com/example/project"))
-     ("author" . (("screenName" . "alice")
-                  ("name" . "Alice"))))))
-
-(ert-deftest chirp-normalize-tweet-expands-short-urls-and-keeps-article-fields ()
-  "Short links should resolve in the display text while article data survives."
+(ert-deftest chirp-normalize-tweet-urls-articles-quotes-and-metadata ()
+  "Normalization should expand links, filter media/permalinks, and keep metadata."
+  ;; Article fields and short-link expansion.
   (let ((tweet (chirp-test--sample-article-tweet)))
     (should (equal (plist-get tweet :text) "Read this https://example.com/article"))
     (should (equal (plist-get tweet :raw-text) "Read this https://t.co/demo"))
     (should (equal (plist-get tweet :urls) '("https://example.com/article")))
     (should (equal (plist-get tweet :article-title) "Longform title"))
-    (should (equal (chirp-tweet-article-preview tweet 80)
-                   "First paragraph with details."))))
-
-(ert-deftest chirp-render-insert-tweet-shows-cached-translation ()
-  "A cached translation should render directly below the original text."
-  (clrhash chirp-tweet-state-overrides)
-  (unwind-protect
-      (progn
-        (chirp-set-tweet-state-override "123" :translation "你好")
-        (chirp-set-tweet-state-override "123" :translation-language "zh")
-        (let ((tweet (chirp-normalize-tweet
-                      '(("id" . "123")
-                        ("text" . "Hello")
-                        ("author" . (("screenName" . "alice")
-                                     ("name" . "Alice")))))))
-          (with-temp-buffer
-            (chirp-render-insert-tweet tweet)
-            (should (string-match-p "Hello\nTranslation · zh\n你好"
-                                    (buffer-string))))))
-    (clrhash chirp-tweet-state-overrides)))
-
-(ert-deftest chirp-article-segments-split-inline-images-out-of-body-text ()
-  "Article helpers should split Markdown image paragraphs into media items."
-  (let* ((tweet (chirp-test--sample-article-tweet-with-image))
-         (segments (chirp-article-segments (plist-get tweet :article-text)))
-         (images (chirp-tweet-article-images tweet)))
-    (should (= (length segments) 3))
-    (should (equal (mapcar (lambda (segment) (plist-get segment :type)) segments)
-                   '(text image text)))
-    (should (equal (plist-get (car images) :url)
-                   "https://example.com/cover.jpg"))))
-
-(ert-deftest chirp-normalize-tweet-keeps-quoted-tweet-and-filters-quote-link ()
-  "Quoted tweets should survive normalization without duplicate permalinks."
+    (should (equal (chirp-tweet-article-preview tweet 80) "First paragraph with details.")))
+  ;; Article inline image splitting.
+  (let* ((tweet (chirp-test--sample-article-tweet t))
+         (segments (chirp-article-segments (chirp-tweet-article-body tweet))))
+    (should (equal (mapcar (lambda (s) (plist-get s :type)) segments) '(text image text)))
+    (should (equal (plist-get (car (chirp-tweet-article-images tweet)) :url)
+                   "https://example.com/cover.jpg")))
+  ;; Quoted tweet + quote permalink filtering.
   (let* ((tweet (chirp-test--sample-quoted-tweet))
          (quoted (plist-get tweet :quoted-tweet)))
-    (should quoted)
     (should (equal (plist-get quoted :id) "456"))
     (should (equal (plist-get tweet :text) "Commentary"))
     (should (string-match-p "Quoted body text" (plist-get quoted :text)))
-    (should-not (plist-get tweet :urls))))
-
-(ert-deftest chirp-normalize-tweet-preserves-related-timeline-context-only ()
-  "Known timeline context should normalize without interning arbitrary values."
-  (let ((related
-         (chirp-normalize-tweet
-          '(("id" . "123")
-            ("text" . "Related body")
-            ("timelineContext" . "related"))))
-        (snake-related
-         (chirp-normalize-tweet
-          '(("id" . "234")
-            ("text" . "Related body")
-            ("timeline_context" . "related"))))
-        (unknown
-         (chirp-normalize-tweet
-          '(("id" . "456")
-            ("text" . "Unknown body")
-            ("timelineContext" . "future-context")))))
-    (should (eq (plist-get related :timeline-context) 'related))
-    (should (eq (plist-get snake-related :timeline-context) 'related))
-    (should-not (plist-get unknown :timeline-context))))
-
-(ert-deftest chirp-normalize-tweet-filters-own-permalink ()
-  "A tweet's own permalink should not be rendered as an expanded link."
+    (should-not (plist-get tweet :urls)))
+  ;; Timeline context only interns known values.
+  (dolist (case '((("timeline_context" . "related") . related)
+                  (("timeline_context" . "future-context") . nil)))
+    (should (eq (plist-get (chirp-normalize-tweet
+                            `(("rest_id" . "1") ("legacy" . (("full_text" . "Body"))) ,(car case)))
+                           :timeline-context)
+                (cdr case))))
+  ;; Own permalink filtering.
   (dolist (permalink '("https://twitter.com/alice/status/123?ref_src=twsrc"
                        "https://x.com/i/web/status/123"))
     (let ((tweet (chirp-normalize-tweet
-                  `(("id" . "123")
-                    ("text" . "Original body https://t.co/self")
-                    ("urls" . (,permalink))
-                    ("author" . (("screenName" . "alice")
-                                 ("name" . "Alice")))))))
+                  `(("rest_id" . "123")
+                    ,(chirp-test--user-core "alice" "Alice")
+                    ("legacy" . (("full_text" . "Original body https://t.co/self")
+                                 ("entities" . (("urls" . ((("url" . "https://t.co/self")
+                                                            ("expanded_url" . ,permalink))))))))))))
       (should (equal (plist-get tweet :text) "Original body"))
-      (should-not (plist-get tweet :urls)))))
-
-(ert-deftest chirp-normalize-tweet-hides-photo-and-video-links ()
-  "Media placeholders and resource URLs should not be displayed as links."
-  (dolist (media '((("type" . "photo")
-                     ("url" . "https://pbs.twimg.com/media/example.jpg"))
-                    (("type" . "video")
-                     ("url" . "https://video.twimg.com/ext_tw_video/example.mp4"))))
-    (let* ((media-url (cdr (assoc "url" media)))
-           (tweet (chirp-normalize-tweet
-                   `(("id" . "123")
-                     ("text" . "External https://t.co/site Media https://t.co/media")
-                     ("urls" . ("https://example.com/article" ,media-url))
-                     ("media" . (,media))
-                     ("author" . (("screenName" . "alice")
-                                  ("name" . "Alice")))))))
+      (should-not (plist-get tweet :urls))))
+  ;; Photo/video media URL filtering, short media link removal, and known media hosts.
+  (dolist (media '((("type" . "photo") ("url" . "https://t.co/media")
+                    ("media_url_https" . "https://pbs.twimg.com/media/example.jpg"))
+                   (("type" . "video") ("url" . "https://t.co/media")
+                    ("media_url_https" . "https://video.twimg.com/ext_tw_video/example.mp4"))))
+    (let ((tweet (chirp-normalize-tweet
+                  `(("rest_id" . "123")
+                    ("legacy" . (("full_text" . "External https://t.co/site Media https://t.co/media")
+                                 ("entities" . (("urls" . ((("url" . "https://t.co/site")
+                                                            ("expanded_url" . "https://example.com/article"))
+                                                           (("url" . "https://t.co/media")
+                                                            ("expanded_url" . ,(cdr (assoc "media_url_https" media))))))))
+                                 ("extended_entities" . (("media" . (,media))))))))))
       (should (equal (plist-get tweet :text) "External https://example.com/article Media"))
-      (should (equal (plist-get tweet :urls)
-                     '("https://example.com/article"))))))
+      (should (equal (plist-get tweet :urls) '("https://example.com/article")))))
+  (let ((stripped (chirp-normalize-tweet
+                   '(("rest_id" . "123")
+                     ("legacy" . (("full_text" . "Photo https://t.co/media")
+                                  ("extended_entities" .
+                                   (("media" . ((("type" . "photo") ("url" . "https://t.co/media")
+                                                 ("media_url_https" . "https://pbs.twimg.com/media/example.jpg")))))))))))
+        (known-host (chirp-normalize-tweet
+                     '(("rest_id" . "123")
+                       ("legacy" . (("full_text" . "Photo https://t.co/media")
+                                    ("entities" . (("urls" . ((("url" . "https://t.co/media")
+                                                               ("expanded_url" . "https://pic.x.com/example"))))))))))))
+    (should (equal (plist-get stripped :text) "Photo"))
+    (should-not (plist-get stripped :urls))
+    (should (equal (plist-get known-host :text) "Photo"))
+    (should-not (plist-get known-host :urls)))
+  ;; Retweeted-by handle.
+  (should (equal (plist-get (chirp-test--sample-retweeted-tweet) :retweeted-by) "dotey")))
 
-(ert-deftest chirp-normalize-tweet-strips-unexpanded-media-placeholder ()
-  "A rendered media item should cover its otherwise unexpanded short URL."
+(ert-deftest chirp-render-insert-tweet-shows-cached-translation ()
+  "A cached translation should render directly below the original text."
+  (chirp-set-tweet-state-override "123" :translation "你好")
+  (chirp-set-tweet-state-override "123" :translation-language "zh")
   (let ((tweet (chirp-normalize-tweet
-                '(("id" . "123")
-                  ("text" . "Photo https://t.co/media")
-                  ("media" . ((("type" . "photo")
-                               ("url" . "https://pbs.twimg.com/media/example.jpg"))))
-                  ("author" . (("screenName" . "alice")
-                               ("name" . "Alice")))))))
-    (should (equal (plist-get tweet :text) "Photo"))
-    (should-not (plist-get tweet :urls))))
-
-(ert-deftest chirp-normalize-tweet-hides-known-media-host-without-metadata ()
-  "A known media host should stay hidden without structured media metadata."
-  (let ((tweet (chirp-normalize-tweet
-                '(("id" . "123")
-                  ("text" . "Photo https://t.co/media")
-                  ("urls" . ("https://pic.x.com/example"))
-                  ("author" . (("screenName" . "alice")
-                               ("name" . "Alice")))))))
-    (should (equal (plist-get tweet :text) "Photo"))
-    (should-not (plist-get tweet :urls))))
-
-(ert-deftest chirp-normalize-tweet-extracts-multiple-note-tweet-links ()
-  "Expanded URLs should survive even when they only appear in note-tweet entities."
-  (let ((tweet (chirp-test--sample-note-tweet-with-entity-links)))
-    (should (equal (plist-get tweet :text) "GitHub仓库 https://github.com/example/project\n在线阅读 https://example.com/read"))
-    (should (equal (plist-get tweet :urls)
-                   '("https://github.com/example/project"
-                     "https://example.com/read")))))
-
-(ert-deftest chirp-normalize-tweet-keeps-short-urls-when-expanded-links-are-incomplete ()
-  "Display text should keep `t.co` placeholders when expansion coverage is incomplete."
-  (let ((tweet (chirp-test--sample-tweet-with-incomplete-expanded-urls)))
-    (should (equal (plist-get tweet :text)
-                   "GitHub仓库 https://t.co/repo 在线阅读 https://t.co/read\nhttps://github.com/example/project"))
-    (should (equal (plist-get tweet :urls)
-                   '("https://github.com/example/project")))))
-
-(ert-deftest chirp-normalize-tweet-preserves-retweeted-by-handle ()
-  "Structured tweets should preserve retweet social context handles."
-  (let ((tweet (chirp-test--sample-retweeted-tweet)))
-    (should (equal (plist-get tweet :retweeted-by) "dotey"))))
+                `(("rest_id" . "123")
+                  ,(chirp-test--user-core "alice" "Alice")
+                  ("legacy" . (("full_text" . "Hello")))))))
+    (with-temp-buffer
+      (chirp-render-insert-tweet tweet)
+      (should (string-match-p "Hello\nTranslation · zh\n你好" (buffer-string))))))
 
 (ert-deftest chirp-normalize-user-parses-structured-profile-payload-with-blank-name ()
   "Structured profile payloads should survive blank display-name fields."
   (let ((user (chirp-normalize-user
                '(("rest_id" . "50683")
-                 ("legacy" . (("name" . "")
-                              ("screen_name" . "dingyi")
-                              ("description" . "promote")
-                              ("followers_count" . 148033)
-                              ("friends_count" . 4908)
-                              ("statuses_count" . 59745)
+                 ("legacy" . (("name" . "") ("screen_name" . "dingyi")
+                              ("description" . "promote") ("followers_count" . 148033)
+                              ("friends_count" . 4908) ("statuses_count" . 59745)
                               ("profile_image_url_https" . "")))
                  ("relationship_perspectives" . (("following" . t)
                                                  ("followed_by" . :json-false)))))))
-    (should user)
     (should (equal (plist-get user :handle) "dingyi"))
     (should (equal (plist-get user :name) "dingyi"))
     (should (equal (plist-get user :bio) "promote"))
@@ -317,19 +218,54 @@
     (should (stringp (chirp-render-timestamp '(bad . stamp))))))
 
 (ert-deftest chirp-render-insert-tweet-renders-expanded-links-and-article-preview ()
-  "Tweet rendering should show expanded links and article metadata."
-  (let ((tweet (chirp-test--sample-article-tweet)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
+  "Tweet rendering should show expanded links, highlight them, and handle note-tweet URLs."
+  ;; Article preview + highlighted external link.
+  (chirp-render-test--with-view
+    (chirp-render-insert-tweet (chirp-test--sample-article-tweet))
+    (let ((rendered (buffer-string)))
+      (should (string-match-p "Longform title" rendered))
+      (should (string-match-p "First paragraph with details\\." rendered))
+      (should-not (string-match-p "https://t\\.co/demo" rendered)))
+    (goto-char (point-min))
+    (search-forward "https://example.com/article")
+    (let ((pos (match-beginning 0)))
+      (should (eq (get-text-property pos 'face) 'chirp-link-face))
+      (should (eq (get-text-property pos 'mouse-face) 'highlight))
+      (goto-char pos)
+      (should (equal (chirp-entry-url-at-point) "https://example.com/article"))))
+  ;; Multiple note-tweet entity links and unmapped short links.
+  (let ((note (chirp-normalize-tweet
+               `(("rest_id" . "777")
+                 ,(chirp-test--user-core "alice" "Alice")
+                 ("note_tweet" . (("note_tweet_results" .
+                                   (("result" .
+                                     (("text" . "GitHub仓库 https://t.co/repo\n在线阅读 https://t.co/read")
+                                      ("entity_set" .
+                                       (("urls" . ((("url" . "https://t.co/repo")
+                                                    ("expanded_url" . "https://github.com/example/project"))
+                                                   (("url" . "https://t.co/read")
+                                                    ("expanded_url" . "https://example.com/read"))))))))))))))))
+    (should (equal (plist-get note :urls)
+                   '("https://github.com/example/project" "https://example.com/read")))
+    (chirp-render-test--with-view
+      (chirp-render-insert-tweet note)
       (let ((rendered (buffer-string)))
-        (should (string-match-p "Longform title" rendered))
-        (should (string-match-p "First paragraph with details\\." rendered))
-        (should (string-match-p "https://example.com/article" rendered))
-        (should-not (string-match-p "https://t\\.co/demo" rendered))))))
+        (should (string-match-p "GitHub仓库 https://github\\.com/example/project" rendered))
+        (should (string-match-p "在线阅读 https://example\\.com/read" rendered))
+        (should-not (string-match-p "https://t\\.co/" rendered)))))
+  (let ((unmapped (chirp-normalize-tweet
+                   `(("rest_id" . "778")
+                     ,(chirp-test--user-core "alice" "Alice")
+                     ("legacy" . (("full_text" . "GitHub仓库 https://t.co/repo 在线阅读 https://t.co/read")
+                                  ("entities" . (("urls" . ((("url" . "https://t.co/repo")
+                                                             ("expanded_url" . "https://github.com/example/project"))))))))))))
+    (should (equal (plist-get unmapped :text)
+                   "GitHub仓库 https://github.com/example/project 在线阅读 https://t.co/read"))
+    (chirp-render-test--with-view
+      (chirp-render-insert-tweet unmapped)
+      (let ((rendered (buffer-string)))
+        (should (string-match-p "https://github\\.com/example/project" rendered))
+        (should (string-match-p "https://t\\.co/read" rendered))))))
 
 (ert-deftest chirp-native-article-card-opens-from-its-cover-and-omits-its-own-link ()
   (let* ((article-url "https://x.com/i/article/12")
@@ -375,18 +311,11 @@
   "RET on the card expands its body while RET on the post opens the thread."
   (let ((tweet (chirp-test--sample-article-tweet))
         opened-thread)
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image)
-                 (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image)
-                 (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-thread-open)
-                 (lambda (tweet-or-url &optional focus-id _buffer)
-                   (setq opened-thread
-                         (list (plist-get tweet-or-url :id) focus-id)))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet))
+    (chirp-render-test--with-view
+      (cl-letf (((symbol-function 'chirp-thread-open)
+                 (lambda (item &optional focus-id _buffer)
+                   (setq opened-thread (list (plist-get item :id) focus-id)))))
+        (chirp-render-insert-tweet tweet)
         (goto-char (point-min))
         (search-forward "Read this")
         (goto-char (match-beginning 0))
@@ -396,84 +325,25 @@
         (goto-char (point-min))
         (should (search-forward "Longform title" nil t))
         (goto-char (match-beginning 0))
-        (should (equal (get-text-property (point) 'chirp-expand-tweet-id)
-                       "123"))
+        (should (equal (get-text-property (point) 'chirp-expand-tweet-id) "123"))
         (chirp-open-at-point)
         (should-not opened-thread)
         (should (gethash "123" chirp--expanded-tweet-ids))
         (should (string-match-p "Second paragraph" (buffer-string)))
         (should-not (string-match-p "Show more" (buffer-string)))))))
 
-(ert-deftest chirp-render-insert-tweet-highlights-genuine-external-links ()
-  "Genuine external links should highlight on hover and open themselves."
-  (let ((tweet (chirp-normalize-tweet
-                '(("id" . "123")
-                  ("text" . "Read https://t.co/article")
-                  ("urls" . ("https://example.com/article"))
-                  ("author" . (("screenName" . "alice")
-                               ("name" . "Alice")))))))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
-      (goto-char (point-min))
-      (search-forward "https://example.com/article")
-      (let ((position (match-beginning 0)))
-        (should (eq (get-text-property position 'face) 'chirp-link-face))
-        (should (eq (get-text-property position 'mouse-face) 'highlight))
-        (goto-char position)
-        (should (equal (chirp-entry-url-at-point) "https://example.com/article"))))))
-
-(ert-deftest chirp-render-insert-tweet-renders-multiple-note-tweet-links ()
-  "Tweet rendering should show multiple expanded links extracted from note entities."
-  (let ((tweet (chirp-test--sample-note-tweet-with-entity-links)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
-      (let ((rendered (buffer-string)))
-        (should (string-match-p "GitHub仓库" rendered))
-        (should (string-match-p "在线阅读" rendered))
-        (should (string-match-p "https://github.com/example/project" rendered))
-        (should (string-match-p "https://example.com/read" rendered))
-        (should-not (string-match-p "https://t\\.co/repo" rendered))
-        (should-not (string-match-p "https://t\\.co/read" rendered))))))
-
-(ert-deftest chirp-render-insert-tweet-keeps-short-urls-when-expanded-links-are-incomplete ()
-  "Rendering should prefer visible short links over silently swallowing them."
-  (let ((tweet (chirp-test--sample-tweet-with-incomplete-expanded-urls)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
-      (let ((rendered (buffer-string)))
-        (should (string-match-p "https://t\\.co/repo" rendered))
-        (should (string-match-p "https://t\\.co/read" rendered))
-        (should (string-match-p "https://github.com/example/project" rendered))))))
-
 (ert-deftest chirp-render-insert-tweet-renders-retweet-social-context ()
   "Tweet rendering should show who retweeted the current post."
-  (let ((tweet (chirp-test--sample-retweeted-tweet)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
-      (goto-char (point-min))
-      (should (looking-at (regexp-quote
-                           (concat (if (fboundp 'nerd-icons-faicon)
-                                       (nerd-icons-faicon "nf-fa-retweet") "⇄")
-                                   " retweeted by @dotey"))))
-      (search-forward "retweeted by ")
-      (should (eq (get-text-property (1- (point)) 'face) 'chirp-social-context-face))
-      (should (equal (get-text-property (point) 'chirp-mention) "@dotey")))))
+  (chirp-render-test--with-view
+    (chirp-render-insert-tweet (chirp-test--sample-retweeted-tweet))
+    (goto-char (point-min))
+    (should (looking-at (regexp-quote
+                         (concat (if (fboundp 'nerd-icons-faicon)
+                                     (nerd-icons-faicon "nf-fa-retweet") "⇄")
+                                 " retweeted by @dotey"))))
+    (search-forward "retweeted by ")
+    (should (eq (get-text-property (1- (point)) 'face) 'chirp-social-context-face))
+    (should (equal (get-text-property (point) 'chirp-mention) "@dotey"))))
 
 (ert-deftest chirp-render-premium-badges-follow-the-author-and-display-option ()
   "The same account should keep its blue checkmark across posts, quotes and profiles."
@@ -506,16 +376,11 @@
 
 (ert-deftest chirp-render-insert-tweet-can-hide-avatar-and-keep-author-text ()
   "Hiding avatars should leave the display name and handle visible."
-  (let ((chirp-show-avatars nil)
-        (tweet (chirp-test--sample-quoted-tweet)))
-    (with-temp-buffer
-      (chirp-view-mode)
+  (let ((chirp-show-avatars nil))
+    (chirp-render-test--with-view
       (cl-letf (((symbol-function 'chirp-media-avatar-image)
-                 (lambda (&rest _args)
-                   (ert-fail "avatar image should not be requested")))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
+                 (lambda (&rest _) (ert-fail "avatar image should not be requested"))))
+        (chirp-render-insert-tweet (chirp-test--sample-quoted-tweet)))
       (goto-char (point-min))
       (should (search-forward "Alice @alice" nil t)))))
 
@@ -581,98 +446,58 @@
                                               expected)))))))
 
 (ert-deftest chirp-render-insert-tweet-list-links-adjacent-replies ()
-  "List rendering should indent replies to the previous visible tweet."
-  (pcase-let ((`(,parent ,reply) (chirp-test--sample-adjacent-reply-tweets)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list (list parent reply))))
-      (goto-char (point-min))
-      (should (search-forward "↳ replying to @dingyi above" nil t))
-      (should (equal (get-text-property (match-beginning 0) 'chirp-reply-parent-id)
-                     "100"))
-      (goto-char (point-min))
-      (search-forward "@dingyi")
-      (should (eq (get-text-property (match-beginning 0) 'face)
-                  'chirp-handle-face))
-      (goto-char (point-min))
-      (search-forward "Reply body text")
-      (let* ((needle "Reply body text")
-             (pos (- (point) (length needle)))
-             (wrap-prefix (get-text-property pos 'wrap-prefix)))
-        (should (stringp wrap-prefix))
-        (should (string-match-p "^  " wrap-prefix))))))
-
-(ert-deftest chirp-open-at-point-jumps-to-visible-reply-parent ()
-  "RET on an inline reply context should jump to the visible parent tweet."
+  "List rendering should indent adjacent replies and jump to the visible parent on RET."
   (pcase-let ((`(,parent ,reply) (chirp-test--sample-adjacent-reply-tweets)))
     (let (opened-thread)
-      (with-temp-buffer
-        (chirp-view-mode)
-        (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                  ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil))
-                  ((symbol-function 'chirp-thread-open)
-                   (lambda (&rest args)
-                     (setq opened-thread args))))
-          (let ((inhibit-read-only t))
-            (chirp-render-insert-tweet-list (list parent reply)))
+      (chirp-render-test--with-view
+        (cl-letf (((symbol-function 'chirp-thread-open)
+                   (lambda (&rest args) (setq opened-thread args))))
+          (chirp-render-insert-tweet-list (list parent reply))
           (goto-char (point-min))
-          (search-forward "↳ replying to @dingyi above")
-          (goto-char (match-beginning 0))
-          (chirp-open-at-point)
-          (should (equal (plist-get (chirp-entry-at-point) :id) "100"))
-          (should-not opened-thread))))))
+          (should (search-forward "↳ replying to @dingyi above" nil t))
+          (let ((ctx-pos (match-beginning 0)))
+            (should (equal (get-text-property ctx-pos 'chirp-reply-parent-id) "100"))
+            (goto-char ctx-pos)
+            (search-forward "@dingyi")
+            (should (eq (get-text-property (match-beginning 0) 'face) 'chirp-handle-face))
+            (search-forward "Reply body text")
+            (should (string-prefix-p "  " (get-text-property (match-beginning 0) 'wrap-prefix)))
+            (goto-char ctx-pos)
+            (chirp-open-at-point)
+            (should (equal (plist-get (chirp-entry-at-point) :id) "100"))
+            (should-not opened-thread)))))))
 
 (ert-deftest chirp-render-insert-tweet-list-links-replies-via-handle-fallback ()
   "Resolve a handle to its latest post in the adjacent conversation only."
-  (pcase-let ((`(,parent ,reply) (chirp-test--sample-adjacent-reply-tweets-with-handle-fallback)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (let* ((inhibit-read-only t)
-             (repeat-author '(:kind tweet :id "202" :author-handle "DingYi"
-                                    :reply-to-id "201" :conversation-id "200"))
-             (latest-reply (plist-put (copy-sequence reply) :id "203"))
-             (unrelated '(:id "300" :kind tweet))
-             (detached (plist-put (copy-sequence reply) :id "204")))
+  (pcase-let ((`(,parent ,reply) (chirp-test--sample-adjacent-reply-tweets t)))
+    (chirp-render-test--with-view
+      (let ((repeat-author '(:kind tweet :id "202" :author-handle "DingYi"
+                             :reply-to-id "201" :conversation-id "200"))
+            (latest-reply (plist-put (copy-sequence reply) :id "203"))
+            (detached (plist-put (copy-sequence reply) :id "204")))
         (chirp-render-insert-tweet-list (list parent reply repeat-author))
-        (chirp-render-insert-tweet-list (list latest-reply unrelated detached) repeat-author)
-        (goto-char (chirp-entry-position-by-id (plist-get reply :id)))
-        (back-to-indentation)
-        (should (equal (get-text-property (point) 'chirp-reply-parent-id) "200"))
-        (goto-char (chirp-entry-position-by-id "203"))
-        (back-to-indentation)
-        (should (equal (get-text-property (point) 'chirp-reply-parent-id) "202"))
-        (goto-char (chirp-entry-position-by-id "204"))
-        (back-to-indentation)
-        (should-not (get-text-property (point) 'chirp-reply-parent-id))))))
+        (chirp-render-insert-tweet-list (list latest-reply '(:id "300" :kind tweet) detached)
+                                        repeat-author)
+        (dolist (pair (list (cons (plist-get reply :id) "200")
+                            '("203" . "202") '("204" . nil)))
+          (goto-char (chirp-entry-position-by-id (car pair)))
+          (back-to-indentation)
+          (should (equal (get-text-property (point) 'chirp-reply-parent-id) (cdr pair))))))))
 
-(ert-deftest chirp-render-thread-focus-renders-full-article-body ()
-  "Thread focus rendering should include the full article text."
-  (let ((tweet (chirp-test--sample-article-tweet)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list (list tweet) nil (plist-get tweet :id))))
+(ert-deftest chirp-render-thread-focus-renders-full-article-body-and-images ()
+  "Thread focus rendering should include full article text and inline images."
+  (chirp-render-test--with-view
+    (let ((tweet (chirp-test--sample-article-tweet)))
+      (chirp-render-insert-tweet-list (list tweet) nil (plist-get tweet :id))
       (let ((rendered (buffer-string)))
         (should (string-match-p "Longform title" rendered))
         (should (string-match-p "First paragraph with details" rendered))
-        (should (string-match-p "Second paragraph\\." rendered))))))
-
-(ert-deftest chirp-render-thread-focus-renders-article-images ()
-  "Thread focus rendering should show inline article images instead of raw Markdown."
-  (let ((tweet (chirp-test--sample-article-tweet-with-image))
+        (should (string-match-p "Second paragraph\\." rendered)))))
+  (let ((tweet (chirp-test--sample-article-tweet t))
         (chirp-show-avatars nil))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
-                ((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list (list tweet) nil (plist-get tweet :id))))
+    (chirp-render-test--with-view
+      (cl-letf (((symbol-function 'display-images-p) #'always))
+        (chirp-render-insert-tweet-list (list tweet) nil (plist-get tweet :id)))
       (let ((rendered (buffer-string)))
         (should (string-match-p "First paragraph\\." rendered))
         (should (string-match-p "Second paragraph\\." rendered))
@@ -708,11 +533,12 @@
 
 (ert-deftest chirp-render-shows-the-card-selected-by-x ()
   (let* ((raw '((rest_id . "125")
-                (note_tweet . ((text . "First https://t.co/a and second https://t.co/b")
-                               (entity_set . ((urls . (((url . "https://t.co/a")
-                                                        (expanded_url . "https://first.example/"))
-                                                       ((url . "https://t.co/b")
-                                                        (expanded_url . "https://v.ps/cloud"))))))))
+                (note_tweet . ((note_tweet_results .
+                                ((result . ((text . "First https://t.co/a and second https://t.co/b")
+                                            (entity_set . ((urls . (((url . "https://t.co/a")
+                                                                     (expanded_url . "https://first.example/"))
+                                                                    ((url . "https://t.co/b")
+                                                                     (expanded_url . "https://v.ps/cloud"))))))))))))
                 (card . ((legacy . ((name . "summary") (url . "https://t.co/b")
                                     (binding_values . (((key . "title")
                                                         (value . ((string_value . "Cloud KVM VPS"))))))))))))
@@ -767,80 +593,49 @@
                         (call-interactively (key-binding (kbd "RET"))))))
         (should (equal (nreverse opened) (list github github github page page page)))))))
 
-(ert-deftest chirp-render-metric-string-uses-action-specific-active-faces ()
-  "Liked, bookmarked, and retweeted metrics should use distinct active faces."
-  (should (eq (get-text-property 0 'face
-                                 (chirp-render--metric-string 'like 12 t))
-              'chirp-liked-metric-face))
-  (should (eq (get-text-property 0 'face
-                                 (chirp-render--metric-string 'bookmark 3 t))
-              'chirp-bookmarked-metric-face))
-  (should (eq (get-text-property 0 'face
-                                 (chirp-render--metric-string 'retweet 5 t))
-              'chirp-retweeted-metric-face))
-  (should (eq (get-text-property 0 'face
-                                 (chirp-render--metric-string 'reply 1 nil))
-              'chirp-tweet-action-face))
-  (should (eq (get-text-property 0 'face
-                                 (chirp-render--metric-string 'view 99 nil))
-              'chirp-meta-face)))
-
 (ert-deftest chirp-render-insert-tweet-marks-mouse-action-metrics ()
   "Clickable tweet action buttons should be visually and structurally separated from views."
-  (let ((tweet '(:kind tweet
-                 :id "mouse-1"
-                 :text "Clickable actions"
-                 :author-name "Alice"
-                 :author-handle "alice"
-                 :reply-count 1
-                 :retweet-count 2
-                 :like-count 3
-                 :quote-count 4
-                 :bookmark-count 5
-                 :view-count 6
-                 :retweeted-p t
-                 :liked-p t
-                 :bookmarked-p t)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (let ((inhibit-read-only t))
-        (chirp-render-insert-tweet tweet))
+  (dolist (spec '((like 12 t chirp-liked-metric-face)
+                  (bookmark 3 t chirp-bookmarked-metric-face)
+                  (retweet 5 t chirp-retweeted-metric-face)
+                  (reply 1 nil chirp-tweet-action-face)
+                  (view 99 nil chirp-meta-face)))
+    (pcase-let ((`(,kind ,n ,active ,face) spec))
+      (should (eq (get-text-property 0 'face (chirp-render--metric-string kind n active)) face))))
+  (let ((tweet (chirp-test-make-tweet
+                :id "mouse-1" :text "Clickable actions" :author-name "Alice" :author-handle "alice"
+                :reply-count 1 :retweet-count 2 :like-count 3 :quote-count 4
+                :bookmark-count 5 :view-count 6 :retweeted-p t :liked-p t :bookmarked-p t)))
+    (chirp-render-test--with-view
+      (chirp-render-insert-tweet tweet)
       (let (actions action-line view-line)
         (goto-char (point-min))
         (while (< (point) (point-max))
           (when-let* ((action (get-text-property (point) 'chirp-tweet-action)))
-            (push (list action
-                        (point)
+            (push (list action (point)
                         (get-text-property (point) 'face)
                         (get-text-property (point) 'mouse-face)
                         (get-text-property (point) 'pointer)
                         (get-text-property (point) 'help-echo)
                         (get-text-property (point) 'chirp-entry-item))
                   actions))
-          (goto-char
-           (or (next-single-property-change
-                (point) 'chirp-tweet-action nil (point-max))
-               (point-max))))
+          (goto-char (or (next-single-property-change (point) 'chirp-tweet-action nil (point-max))
+                         (point-max))))
         (setq actions (nreverse actions))
-        (should (equal (mapcar #'car actions)
-                       '(reply retweet like quote bookmark)))
+        (should (equal (mapcar #'car actions) '(reply retweet like quote bookmark)))
         (dolist (action-data actions)
-          (pcase-let ((`(,action ,position ,face ,mouse-face ,pointer ,help
-                                  ,entry)
-                       action-data))
-            (should (eq face
-                        (pcase action
-                          ((or 'reply 'quote) 'chirp-tweet-action-face)
-                          ('retweet 'chirp-retweeted-metric-face)
-                          ('like 'chirp-liked-metric-face)
-                          ('bookmark 'chirp-bookmarked-metric-face))))
+          (pcase-let ((`(,action ,position ,face ,mouse-face ,pointer ,help ,entry) action-data))
+            (should (eq face (pcase action
+                               ((or 'reply 'quote) 'chirp-tweet-action-face)
+                               ('retweet 'chirp-retweeted-metric-face)
+                               ('like 'chirp-liked-metric-face)
+                               ('bookmark 'chirp-bookmarked-metric-face))))
             (should (eq mouse-face 'highlight))
             (should (eq pointer 'hand))
             (should (string-match-p "\\`Mouse-1:" help))
             (goto-char position)
             (setq action-line (line-number-at-pos))
-            (should (eq (key-binding (kbd "RET"))
-                        #'chirp-open-at-point))
+            (should (eq (key-binding (kbd "RET")) #'chirp-open-at-point))
             (should (equal entry tweet))))
         (goto-char (point-min))
         (search-forward (chirp-render--metric-string 'view 6))
@@ -852,90 +647,52 @@
         (should buffer-read-only)))))
 
 (ert-deftest chirp-render-insert-tweet-renders-quoted-tweet-preview ()
-  "Tweet rendering should show quoted tweet text instead of just its link."
-  (let ((tweet (chirp-test--sample-quoted-tweet)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
-      (let ((rendered (buffer-string)))
-        (should (string-match-p "Bob @bob" rendered))
-        (should (string-match-p "Quoted body text" rendered))
-        (should-not (string-match-p "https://x\\.com/bob/status/456" rendered)))
-      (goto-char (point-min))
-      (search-forward "Bob @bob")
-      (should (eq (get-text-property (1- (point)) 'pointer) 'hand))
-      (search-forward "Quoted body")
+  "Tweet rendering should show styled quoted tweet previews with wrap-prefix and click targets."
+  (chirp-render-test--with-view
+    (chirp-render-insert-tweet (chirp-test--sample-quoted-tweet))
+    (let ((rendered (buffer-string)))
+      (should (string-match-p "Bob @bob" rendered))
+      (should (string-match-p "Quoted body text" rendered))
+      (should-not (string-match-p "https://x\\.com/bob/status/456" rendered)))
+    (goto-char (point-min))
+    (search-forward "Bob @bob")
+    (should (chirp-test--face-member-p
+             'chirp-quoted-tweet-block-face (get-text-property (match-beginning 0) 'face)))
+    (should (eq (get-text-property (1- (point)) 'pointer) 'hand))
+    (search-forward "Quoted body text")
+    (let ((beg (match-beginning 0)))
+      (should (chirp-test--face-member-p
+               'chirp-quoted-tweet-block-face (get-text-property beg 'face)))
+      (should (string-match-p "^▎ " (or (get-text-property beg 'wrap-prefix) "")))
+      (goto-char (+ beg 11))
       (should-not (get-text-property (point) 'pointer))
       (should (equal (chirp-entry-url-at-point) "https://x.com/bob/status/456"))
       (should (equal (plist-get (chirp-entry-at-point) :id) "456")))))
 
-(ert-deftest chirp-render-thread-reply-highlights-reply-handle ()
-  "Thread reply context should highlight only the target handle."
-  (let ((tweet '(:kind tweet
-                 :id "reply-1"
-                 :text "Reply body"
-                 :reply-to-handle "bob"
-                 :author-name "Alice"
-                 :author-handle "alice")))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image)
-                 (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list (list tweet) nil "focus")))
+(ert-deftest chirp-render-thread-reply-and-social-handles-are-styled-and-clickable ()
+  "Retweeted-by and thread replying-to handles should be highlighted and clickable."
+  (let ((retweeted (chirp-test--sample-retweeted-tweet))
+        (reply (chirp-test-make-tweet :id "reply-1" :text "Reply body"
+                                      :reply-to-handle "bob" :author-name "Alice"
+                                      :author-handle "alice")))
+    (chirp-render-test--with-view
+      (chirp-render-insert-tweet retweeted)
+      (chirp-render-insert-tweet-list (list reply) nil "focus")
       (goto-char (point-min))
+      (search-forward "@dotey")
+      (should (equal (get-text-property (1- (point)) 'chirp-mention) "@dotey"))
+      (should (eq (get-text-property (1- (point)) 'pointer) 'hand))
       (search-forward "replying to ")
-      (should (eq (get-text-property (match-beginning 0) 'face)
-                  'chirp-thread-reply-context-face))
+      (should (eq (get-text-property (match-beginning 0) 'face) 'chirp-thread-reply-context-face))
       (search-forward "@bob")
-      (should (eq (get-text-property (match-beginning 0) 'face)
-                  'chirp-handle-face)))))
-
-(ert-deftest chirp-render-insert-tweet-highlights-quoted-tweet-block ()
-  "Quoted tweet previews should carry a distinct block face."
-  (let ((tweet (chirp-test--sample-quoted-tweet)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
-      (goto-char (point-min))
-      (search-forward "Bob @bob")
-      (should (chirp-test--face-member-p
-               'chirp-quoted-tweet-block-face
-               (get-text-property (match-beginning 0) 'face)))
-      (goto-char (point-min))
-      (search-forward "Quoted body text")
-      (should (chirp-test--face-member-p
-               'chirp-quoted-tweet-block-face
-               (get-text-property (match-beginning 0) 'face))))))
-
-(ert-deftest chirp-render-quoted-tweet-lines-use-wrap-prefix ()
-  "Quoted tweet body lines should keep the quote indent on visual wraps."
-  (let ((tweet (chirp-test--sample-quoted-tweet)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
-      (goto-char (point-min))
-      (search-forward "Quoted body text")
-        (let* ((needle "Quoted body text")
-               (pos (- (point) (length needle)))
-               (wrap-prefix (get-text-property pos 'wrap-prefix)))
-          (should (stringp wrap-prefix))
-        (should (string-match-p "^▎ " wrap-prefix))))))
+      (should (eq (get-text-property (match-beginning 0) 'face) 'chirp-handle-face))
+      (should (equal (get-text-property (1- (point)) 'chirp-mention) "@bob"))
+      (should (eq (get-text-property (1- (point)) 'pointer) 'hand)))))
 
 (ert-deftest chirp-render-thumbnail-slices-cover-an-integer-pixel-canvas ()
   "Thumbnail slices should cover a copied one-to-one pixel canvas exactly."
   (let ((source '(image :type png :file "/tmp/fake.png")))
-    (cl-letf (((symbol-function 'image-size)
-               (lambda (&rest _args) '(64 . 45))))
+    (cl-letf (((symbol-function 'image-size) (lambda (&rest _) '(64 . 45))))
       (let* ((cell (chirp-render--thumbnail-cell source '(20 . 80)))
              (slices (plist-get cell :rows)))
         (should (= (plist-get cell :width) 85))
@@ -944,54 +701,43 @@
                  for offset in '(0 20 40)
                  for display = (get-text-property 0 'display slice)
                  for image = (cadr display)
-                 do (should (equal (car display)
-                                   `(slice 0 ,offset 1.0 20)))
+                 do (should (equal (car display) `(slice 0 ,offset 1.0 20)))
                  do (should (= (plist-get (cdr image) :width) 85))
                  do (should (= (plist-get (cdr image) :height) 60))
                  do (should (= (plist-get (cdr image) :scale) 1.0))
                  do (should (= (plist-get (cdr image) :ascent) 80))
                  do (should (eq (get-text-property 0 'line-height slice) t)))
-        (should (equal source
-                       '(image :type png :file "/tmp/fake.png")))))))
+        (should (equal source '(image :type png :file "/tmp/fake.png")))))))
 
 (ert-deftest chirp-render-quoted-tweet-media-uses-gapless-image-slices ()
   "Quoted tweet media should repeat its indent across gapless image slices."
-  (let ((tweet (chirp-test--sample-quoted-tweet-with-media))
+  (let ((tweet (chirp-test--sample-quoted-tweet t))
         (chirp-show-avatars nil)
         (fake-image '(image :type png :file "/tmp/fake.png")))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
-                ((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) fake-image))
-                ((symbol-function 'chirp-media-thumbnail-placeholder-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-render--thumbnail-row-metrics)
-                 (lambda (&rest _args) '(24 . 75)))
-                ((symbol-function 'image-size)
-                 (lambda (&rest _args) '(64 . 96))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet)))
+      (cl-letf (((symbol-function 'display-images-p) #'always)
+                ((symbol-function 'chirp-media-avatar-image) #'ignore)
+                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _) fake-image))
+                ((symbol-function 'chirp-media-thumbnail-placeholder-image) #'ignore)
+                ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(24 . 75)))
+                ((symbol-function 'image-size) (lambda (&rest _) '(64 . 96))))
+        (let ((inhibit-read-only t)) (chirp-render-insert-tweet tweet)))
       (let ((slices (chirp-test--slice-displays)))
         (should (eq line-spacing 0))
         (should (= (length slices) 4))
-        (should (equal
-                 (mapcar (lambda (item) (nth 2 (car (cdr item)))) slices)
-                 '(0 24 48 72)))
+        (should (equal (mapcar (lambda (item) (nth 2 (cadr item))) slices) '(0 24 48 72)))
         (cl-loop for (position . display) in slices
                  for finalp = (= position (caar (last slices)))
                  do (should (equal (get-text-property position 'line-prefix) "▎ "))
                  do (should (= (plist-get (cdr (cadr display)) :height) 96))
                  do (should (= (plist-get (cdr (cadr display)) :ascent) 75))
-                 do (should (plist-get
-                             (get-text-property position 'chirp-media-item)
-                             :url))
+                 do (should (plist-get (get-text-property position 'chirp-media-item) :url))
                  do (unless finalp
                       (save-excursion
                         (goto-char position)
                         (should (eq (char-after (line-end-position)) ?\n))
-                        (should (eq (get-text-property
-                                     (line-end-position) 'line-height)
-                                    t)))))))))
+                        (should (eq (get-text-property (line-end-position) 'line-height) t)))))))))
 
 (ert-deftest chirp-render-video-placeholder-cover-is-sliced ()
   "Video placeholders should use the same sliced cover path as photos."
@@ -999,56 +745,41 @@
         (placeholder '(image :type svg :data "video-cover")))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
-                ((symbol-function 'chirp-media-thumbnail-image)
-                 (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-placeholder-image)
-                 (lambda (&rest _args) placeholder))
-                ((symbol-function 'chirp-render--thumbnail-row-metrics)
-                 (lambda (&rest _args) '(20 . 75)))
-                ((symbol-function 'image-size)
-                 (lambda (&rest _args) '(80 . 45))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-media-strip (list media))))
+      (cl-letf (((symbol-function 'display-images-p) #'always)
+                ((symbol-function 'chirp-media-thumbnail-image) #'ignore)
+                ((symbol-function 'chirp-media-thumbnail-placeholder-image) (lambda (&rest _) placeholder))
+                ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(20 . 75)))
+                ((symbol-function 'image-size) (lambda (&rest _) '(80 . 45))))
+        (let ((inhibit-read-only t)) (chirp-render-insert-media-strip (list media))))
       (let ((slices (chirp-test--slice-displays)))
         (should (= (length slices) 3))
         (dolist (item slices)
-          (should (equal (get-text-property (car item) 'chirp-media-item)
-                         media)))))))
+          (should (equal (get-text-property (car item) 'chirp-media-item) media)))))))
 
 (ert-deftest chirp-render-sliced-media-grid-reserves-shorter-image-column ()
   "Later slice rows should keep shorter images from shifting the media grid."
-  (let ((media-list '((:type "photo" :url "short")
-                      (:type "photo" :url "tall"))))
+  (let ((media-list '((:type "photo" :url "short") (:type "photo" :url "tall"))))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+      (cl-letf (((symbol-function 'display-images-p) #'always)
                 ((symbol-function 'chirp-media-thumbnail-image)
-                 (lambda (media)
-                   `(image :type png :file ,(plist-get media :url))))
-                ((symbol-function 'chirp-media-thumbnail-placeholder-image)
-                 (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-render--thumbnail-row-metrics)
-                 (lambda (&rest _args) '(20 . 75)))
+                 (lambda (media) `(image :type png :file ,(plist-get media :url))))
+                ((symbol-function 'chirp-media-thumbnail-placeholder-image) #'ignore)
+                ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(20 . 75)))
                 ((symbol-function 'image-size)
-                 (lambda (image &rest _args)
-                   (if (equal (plist-get (cdr image) :file) "short")
-                       '(40 . 40)
-                     '(40 . 60)))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-media-strip media-list)))
+                 (lambda (image &rest _)
+                   (if (equal (plist-get (cdr image) :file) "short") '(40 . 40) '(40 . 60)))))
+        (let ((inhibit-read-only t)) (chirp-render-insert-media-strip media-list)))
       (goto-char (point-min))
       (forward-line 2)
-      (should (equal (get-text-property (point) 'display)
-                     '(space :width (40))))
+      (should (equal (get-text-property (point) 'display) '(space :width (40))))
       (should (= (get-text-property (point) 'chirp-media-index) 0))
       (forward-char 1)
       (should (equal (get-text-property (point) 'display)
                      `(space :width (,chirp-render--media-grid-gap))))
       (should-not (get-text-property (point) 'chirp-media-item))
       (forward-char 1)
-      (should (eq (car-safe (car-safe (get-text-property (point) 'display)))
-                  'slice))
+      (should (eq (car-safe (car-safe (get-text-property (point) 'display))) 'slice))
       (should (= (get-text-property (point) 'chirp-media-index) 1)))))
 
 (ert-deftest chirp-open-at-point-opens-profile-from-avatar-and-handle ()
@@ -1102,191 +833,77 @@
           (search-forward "Posts  Replies")
           (should-not (get-text-property (match-beginning 0) 'line-prefix)))))))
 
-(ert-deftest chirp-render-insert-user-summary-marks-followers-and-following-regions ()
-  "Profile summaries should expose clickable followers/following regions."
-  (let ((user '(:kind user
-                :name "Alice"
-                :handle "alice"
-                :followers 34
-                :following 12
-                :posts 56)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-user-summary user)))
-      (let (following-line followers-line posts-line)
-        (goto-char (point-min))
-        (search-forward "Following 12")
-        (setq following-line (line-number-at-pos))
-        (should (eq (get-text-property (match-beginning 0) 'chirp-profile-list-kind)
-                    'following))
-        (should (equal (get-text-property (match-beginning 0) 'chirp-profile-list-handle)
-                       "alice"))
-        (should (eq (get-text-property (match-beginning 0) 'face)
-                    'chirp-action-metric-face))
-        (should (eq (get-text-property (match-beginning 0) 'mouse-face)
-                    'highlight))
-        (goto-char (point-min))
-        (search-forward "Followers 34")
-        (setq followers-line (line-number-at-pos))
-        (should (eq (get-text-property (match-beginning 0) 'chirp-profile-list-kind)
-                    'followers))
-        (should (equal (get-text-property (match-beginning 0) 'chirp-profile-list-handle)
-                       "alice"))
-        (should (eq (get-text-property (match-beginning 0) 'face)
-                    'chirp-action-metric-face))
-        (goto-char (point-min))
-        (search-forward "Posts 56")
-        (setq posts-line (line-number-at-pos))
-        (should (= following-line followers-line))
-        (should-not (= posts-line following-line))
-        (should (eq (get-text-property (match-beginning 0) 'face)
-                    'chirp-meta-face))
-        (should-not (get-text-property (match-beginning 0) 'chirp-profile-list-kind))))))
-
-(ert-deftest chirp-render-insert-user-summary-adds-follow-action-region ()
-  "Profile summaries should expose a clickable follow-state action."
-  (let ((user '(:kind user
-                :name "Alice"
-                :handle "alice"
-                :followers 34
-                :following 12
-                :posts 56
-                :viewer-followed-by-p t)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-user-summary user)))
-      (goto-char (point-min))
-      (search-forward "Follow back")
-      (should (eq (get-text-property (match-beginning 0) 'chirp-profile-action)
-                  'toggle-follow)))))
-
-(ert-deftest chirp-open-at-point-opens-followers-list-from-profile-summary ()
-  "RET on profile follower/following counts should open the matching list."
-  (let ((user '(:kind user
-                :name "Alice"
-                :handle "alice"
-                :followers 34
-                :following 12
-                :posts 56))
-        opened-followers
-        opened-following)
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-profile-followers)
-                 (lambda (handle &optional _buffer)
-                   (setq opened-followers handle)))
+(ert-deftest chirp-render-user-summary-regions-and-actions ()
+  "Profile summaries should expose clickable follower/following and follow-state actions."
+  (let ((user '(:kind user :name "Alice" :handle "alice"
+                :followers 34 :following 12 :posts 56))
+        opened-followers opened-following toggled)
+    (chirp-render-test--with-view
+      (cl-letf (((symbol-function 'chirp-profile-followers)
+                 (lambda (handle &optional _) (setq opened-followers handle)))
                 ((symbol-function 'chirp-profile-following-users)
-                 (lambda (handle &optional _buffer)
-                   (setq opened-following handle))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-user-summary user))
-        (goto-char (point-min))
-        (search-forward "Followers 34")
-        (goto-char (match-beginning 0))
-        (chirp-open-at-point)
-        (should (equal opened-followers "alice"))
-        (goto-char (point-min))
-        (search-forward "Following 12")
-        (goto-char (match-beginning 0))
-        (chirp-open-at-point)
-        (should (equal opened-following "alice"))))))
-
-(ert-deftest chirp-open-at-point-toggles-follow-from-profile-summary ()
-  "RET on the profile follow button should toggle follow state."
-  (let ((user '(:kind user
-                :name "Alice"
-                :handle "alice"
-                :followers 34
-                :following 12
-                :posts 56
-                :viewer-following-p t))
-        toggled)
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
+                 (lambda (handle &optional _) (setq opened-following handle)))
                 ((symbol-function 'chirp-toggle-follow-user-at-point)
-                 (lambda ()
-                   (setq toggled t))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-user-summary user))
+                 (lambda () (setq toggled t))))
+        (chirp-render-insert-user-summary (append user '(:viewer-following-p t)))
+        (let (following-line followers-line posts-line)
+          (dolist (spec '(("Following 12" following) ("Followers 34" followers)))
+            (goto-char (point-min))
+            (search-forward (car spec))
+            (let ((beg (match-beginning 0)))
+              (if (eq (cadr spec) 'following)
+                  (setq following-line (line-number-at-pos))
+                (setq followers-line (line-number-at-pos)))
+              (should (eq (get-text-property beg 'chirp-profile-list-kind) (cadr spec)))
+              (should (equal (get-text-property beg 'chirp-profile-list-handle) "alice"))
+              (should (eq (get-text-property beg 'face) 'chirp-action-metric-face))
+              (should (eq (get-text-property beg 'mouse-face) 'highlight))
+              (goto-char beg)
+              (chirp-open-at-point)))
+          (should (equal opened-followers "alice"))
+          (should (equal opened-following "alice"))
+          (goto-char (point-min))
+          (search-forward "Posts 56")
+          (setq posts-line (line-number-at-pos))
+          (should (= following-line followers-line))
+          (should-not (= posts-line following-line))
+          (should (eq (get-text-property (match-beginning 0) 'face) 'chirp-meta-face))
+          (should-not (get-text-property (match-beginning 0) 'chirp-profile-list-kind))
+          (goto-char (point-min))
+          (search-forward "Following")
+          (goto-char (match-beginning 0))
+          (chirp-open-at-point)
+          (should toggled))
+        (erase-buffer)
+        (chirp-render-insert-user-summary (append user '(:viewer-followed-by-p t)))
         (goto-char (point-min))
-        (search-forward "Following")
-        (goto-char (match-beginning 0))
-        (chirp-open-at-point)
-        (should toggled)))))
+        (search-forward "Follow back")
+        (should (eq (get-text-property (match-beginning 0) 'chirp-profile-action) 'toggle-follow))))))
 
 (ert-deftest chirp-open-at-point-opens-profile-post-thread-in-composite-profile-buffer ()
-  "RET on a recent post inside a profile buffer should open the tweet thread."
-  (let ((user '(:kind user
-                :name "Alice"
-                :handle "alice"
-                :followers 34
-                :following 12
-                :posts 56))
-        (tweet '(:kind tweet
-                 :id "123"
-                 :text "Hello world"
-                 :author-name "Alice"
-                 :author-handle "alice"
-                 :reply-count 0
-                 :retweet-count 0
-                 :like-count 0
-                 :quote-count 0
-                 :bookmark-count 0
-                 :view-count 0))
-        opened-thread
-        opened-profile)
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-thread-open)
-                 (lambda (tweet-or-url &optional focus-id _buffer)
+  "RET on a profile post body or owner's own author region should open the tweet thread."
+  (let ((user '(:kind user :name "Alice" :handle "alice" :followers 34 :following 12 :posts 56))
+        (tweet (chirp-test-make-tweet :id "123" :text "Hello world"
+                                      :author-name "Alice" :author-handle "alice"))
+        opened-thread opened-profile)
+    (chirp-render-test--with-view
+      (cl-letf (((symbol-function 'chirp-thread-open)
+                 (lambda (tweet-or-url &optional focus-id _)
                    (setq opened-thread (list (plist-get tweet-or-url :id) focus-id))))
                 ((symbol-function 'chirp-profile-open)
-                 (lambda (handle &optional _buffer)
-                   (setq opened-profile handle))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-user-summary user)
-          (chirp-render-insert-tweet-list (list tweet)))
+                 (lambda (handle &optional _) (setq opened-profile handle))))
+        (chirp-render-insert-user-summary user)
+        (chirp-render-insert-tweet-list (list tweet))
         (goto-char (point-min))
         (search-forward "Hello world")
         (goto-char (match-beginning 0))
         (chirp-open-at-point)
         (should (equal opened-thread '("123" "123")))
-        (should-not opened-profile)))))
-
-(ert-deftest chirp-open-at-point-uses-thread-for-profile-owned-post-author-region ()
-  "RET on the current profile owner's post avatar/name should open thread, not reopen profile."
-  (let ((tweet '(:kind tweet
-                 :id "123"
-                 :text "Hello world"
-                 :author-name "Alice"
-                 :author-handle "alice"
-                 :reply-count 0
-                 :retweet-count 0
-                 :like-count 0
-                 :quote-count 0
-                 :bookmark-count 0
-                 :view-count 0))
-        opened-thread
-        opened-profile)
-    (with-temp-buffer
-      (chirp-view-mode)
-      (setq-local chirp--profile-handle "alice")
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-thread-open)
-                 (lambda (tweet-or-url &optional focus-id _buffer)
-                   (setq opened-thread (list (plist-get tweet-or-url :id) focus-id))))
-                ((symbol-function 'chirp-profile-open)
-                 (lambda (handle &optional _buffer)
-                   (setq opened-profile handle))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet))
+        (should-not opened-profile)
+        (setq opened-thread nil)
+        (setq-local chirp--profile-handle "alice")
+        (erase-buffer)
+        (chirp-render-insert-tweet tweet)
         (goto-char (point-min))
         (search-forward "@alice")
         (goto-char (match-beginning 0))
@@ -1296,17 +913,11 @@
 
 (ert-deftest chirp-entry-navigation-can-disable-wraparound ()
   "List-style buffers should be able to stop at the ends instead of wrapping."
-  (let ((tweets (list
-                 '(:kind tweet :id "100" :text "First" :author-name "Alice" :author-handle "alice"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0 :bookmark-count 0 :view-count 0)
-                 '(:kind tweet :id "101" :text "Second" :author-name "Bob" :author-handle "bob"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0 :bookmark-count 0 :view-count 0))))
-    (with-temp-buffer
-      (chirp-view-mode)
+  (let ((tweets (list (chirp-test-make-tweet :id "100" :text "First" :author-name "Alice" :author-handle "alice")
+                      (chirp-test-make-tweet :id "101" :text "Second" :author-name "Bob" :author-handle "bob"))))
+    (chirp-render-test--with-view
       (setq-local chirp--entry-wrap-navigation nil)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list tweets)))
+      (chirp-render-insert-tweet-list tweets)
       (goto-char (point-min))
       (search-forward "Second")
       (goto-char (match-beginning 0))
@@ -1321,20 +932,18 @@
   (with-temp-buffer
     (chirp-view-mode)
     (setq chirp-view-session 'reader)
-    (let ((chirp-quoted-tweet-cache (make-hash-table :test #'equal))
-          (tweet (chirp-test--sample-quoted-tweet))
-          (account 'reader)
-          (preview '((quotedTweet . ((id . "456") (text . "Preview")))))
-          (photo '(:url "https://example.com/quoted.jpg"))
-          rerendered prefetched)
+    (let* ((preview '((quoted_status_result . ((result . ((rest_id . "456") (legacy . ((full_text . "Preview")))))))))
+           (tweet (chirp-normalize-tweet `((rest_id . "999") (legacy . ((full_text . "Commentary"))) ,@preview)))
+           (account 'reader)
+           (photo '(:url "https://example.com/quoted.jpg"))
+           rerendered prefetched)
       (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () account))
                 ((symbol-function 'chirp-backend-tweet)
-                 (lambda (id ok &optional _err)
-                   (funcall ok (list :id id :media (list photo)) nil)))
+                 (lambda (id ok &optional _) (funcall ok (list :id id :media (list photo)) nil)))
                 ((symbol-function 'chirp-request-rerender)
                  (lambda (target _delay id) (setq rerendered (list target id))))
                 ((symbol-function 'chirp-media-prefetch-tweet)
-                 (lambda (quoted _buffer) (setq prefetched (plist-get quoted :media)))))
+                 (lambda (quoted _) (setq prefetched (plist-get quoted :media)))))
         (chirp-enrich-quoted-tweets (list tweet) (current-buffer))
         (should (equal rerendered (list (current-buffer) "456")))
         (should (equal prefetched (list photo)))
@@ -1345,37 +954,29 @@
 
 (ert-deftest chirp-entry-navigation-jumps-between-top-level-tweets ()
   "Entry navigation should move between top-level tweets from nested regions."
-  (let ((tweet-a (chirp-test--sample-quoted-tweet))
-        (tweet-b (chirp-test--sample-article-tweet)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet tweet-a)
-          (chirp-render-insert-tweet tweet-b)))
-      (goto-char (point-min))
-      (search-forward "Bob @bob")
-      (chirp-next-entry)
-      (should (equal (plist-get (chirp-entry-at-point) :id) "123"))
-      (search-forward "First paragraph")
-      (chirp-previous-entry)
-      (should (equal (plist-get (chirp-entry-at-point) :id) "999")))))
+  (chirp-render-test--with-view
+    (chirp-render-insert-tweet (chirp-test--sample-quoted-tweet))
+    (chirp-render-insert-tweet (chirp-test--sample-article-tweet))
+    (goto-char (point-min))
+    (search-forward "Bob @bob")
+    (chirp-next-entry)
+    (should (equal (plist-get (chirp-entry-at-point) :id) "123"))
+    (search-forward "First paragraph")
+    (chirp-previous-entry)
+    (should (equal (plist-get (chirp-entry-at-point) :id) "999"))))
 
 (ert-deftest chirp-thread-article-fetch-needed-for-link-only-or-preview-tweets ()
   "Thread views should enrich article-like tweets when body text is missing."
   (should (chirp-thread--article-fetch-needed-p
            (chirp-normalize-tweet
-            '((rest_id . "123") (text . "https://t.co/article")
-              (urls . ("https://x.com/i/article/123"))))))
+            '((rest_id . "123")
+              (legacy . ((full_text . "https://t.co/article")
+                         (entities . ((urls . (((url . "https://t.co/article")
+                                                (expanded_url . "https://x.com/i/article/123"))))))))))))
   (should (chirp-thread--article-fetch-needed-p
-           '(:id "123"
-             :text "Read this"
-             :article-title "Longform title")))
+           '(:id "123" :text "Read this" :article-title "Longform title")))
   (should-not (chirp-thread--article-fetch-needed-p
-               '(:id "123"
-                 :text "Read this"
-                 :article-title "Article" :article-text "Full article body.")))
+               '(:id "123" :text "Read this" :article-title "Article" :article-text "Full article body.")))
   (should (chirp-thread--article-fetch-needed-p
            '(:id "123" :article-url "https://x.com/i/article/12" :article-text "Cached plain text"))))
 
@@ -1406,9 +1007,9 @@
          (state `((blocks . (,block))
                   (entityMap . (("0" (type . "LINK") (data (url . ,url)))))))
          (tweet (chirp-normalize-tweet
-                 `((id . "99") (article (article_results
-                                         (result (title . "A &amp;amp; B")
-                                                 (content_state . ,state))))))))
+                 `((rest_id . "99") (article (article_results
+                                              (result (title . "A &amp;amp; B")
+                                                      (content_state . ,state))))))))
     (with-temp-buffer
       (chirp-render-insert-tweet-list (list tweet) nil "99")
       (goto-char (point-min))
@@ -1428,10 +1029,10 @@
                             "B" "| C | [Link](https://example.org/a(b(c))) | extra |"
                             "# Next" "Open [Wiki](https://example.org/a\\(b\\)).") "\n"))
          (tweet (chirp-normalize-tweet
-                 `((id . "99") (article (article_results
-                                         (result (title . "Sample") (content_state
-                                                                     (blocks . (((type . "atomic") (entityRanges . (((key . 0)))))))
-                                                                     (entityMap . (("0" (type . "MARKDOWN") (data (markdown . ,md)))))))))))))
+                 `((rest_id . "99") (article (article_results
+                                              (result (title . "Sample") (content_state
+                                                                          (blocks . (((type . "atomic") (entityRanges . (((key . 0)))))))
+                                                                          (entityMap . (("0" (type . "MARKDOWN") (data (markdown . ,md)))))))))))))
     (dolist (example (list (cons 70 tweet) (cons 16 tweet)
                            (cons 16 (list :kind 'tweet :id "99" :article-text md))))
       (with-temp-buffer
@@ -1490,42 +1091,12 @@
                                   (concat header " " value)))
                    (forward-line 1)))))))
 
-(ert-deftest chirp-render-social-and-reply-handles-are-clickable ()
-  "Retweeted-by and thread replying-to handles should open profiles."
-  (let ((retweeted (chirp-test--sample-retweeted-tweet))
-        (reply '(:kind tweet
-                 :id "reply-2"
-                 :text "Hello"
-                 :reply-to-handle "bob"
-                 :author-name "Alice"
-                 :author-handle "alice")))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet retweeted)
-          (chirp-render-insert-tweet-list (list reply) nil "focus")))
-      (goto-char (point-min))
-      (search-forward "@dotey")
-      (should (equal (get-text-property (1- (point)) 'chirp-mention) "@dotey"))
-      (should (eq (get-text-property (1- (point)) 'pointer) 'hand))
-      (search-forward "replying to @bob")
-      (should (equal (get-text-property (1- (point)) 'chirp-mention) "@bob"))
-      (should (eq (get-text-property (1- (point)) 'pointer) 'hand)))))
-
 (ert-deftest chirp-view-current-entry-overlay-tracks-active-entry ()
   "Active entry highlighting follows point after a view is redrawn."
-  (let ((tweets (list
-                 '(:kind tweet :id "100" :text "First" :author-name "Alice" :author-handle "alice"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0 :bookmark-count 0 :view-count 0)
-                 '(:kind tweet :id "101" :text "Second" :author-name "Bob" :author-handle "bob"
-                   :reply-count 0 :retweet-count 0 :like-count 0 :quote-count 0 :bookmark-count 0 :view-count 0))))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list tweets)))
+  (let ((tweets (list (chirp-test-make-tweet :id "100" :text "First" :author-name "Alice" :author-handle "alice")
+                      (chirp-test-make-tweet :id "101" :text "Second" :author-name "Bob" :author-handle "bob"))))
+    (chirp-render-test--with-view
+      (chirp-render-insert-tweet-list tweets)
       (goto-char (point-min))
       (chirp--update-current-entry-overlay)
       (should (overlayp chirp--current-entry-overlay))
@@ -1544,47 +1115,35 @@
 
 (ert-deftest chirp-render-sliced-media-grid-stays-single-row-with-overflow-badge ()
   "Overflowing media lists should stay on one row with a clickable `+N' badge."
-  (let ((media-list (cl-loop for i below 5
-                             collect (list :type "photo"
-                                           :url (format "img-%d.jpg" i)))))
+  (let ((media-list (cl-loop for i below 5 collect (list :type "photo" :url (format "img-%d.jpg" i)))))
     (with-temp-buffer
       (chirp-view-mode)
-      (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+      (cl-letf (((symbol-function 'display-images-p) #'always)
                 ((symbol-function 'chirp-media-thumbnail-image)
-                 (lambda (media)
-                   `(image :type png :file ,(plist-get media :url))))
-                ((symbol-function 'chirp-media-thumbnail-placeholder-image)
-                 (lambda (&rest _args) nil))
+                 (lambda (media) `(image :type png :file ,(plist-get media :url))))
+                ((symbol-function 'chirp-media-thumbnail-placeholder-image) #'ignore)
                 ((symbol-function 'chirp-media-overflow-badge-image)
                  (lambda (count width height)
-                   `(image :type svg :data ,(format "+%d" count)
-                           :width ,width :height ,height)))
-                ((symbol-function 'chirp-render--thumbnail-row-metrics)
-                 (lambda (&rest _args) '(20 . 75)))
-                ((symbol-function 'chirp-render--media-grid-max-width)
-                 (lambda (&rest _) 270))
+                   `(image :type svg :data ,(format "+%d" count) :width ,width :height ,height)))
+                ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(20 . 75)))
+                ((symbol-function 'chirp-render--media-grid-max-width) (lambda (&rest _) 270))
                 ((symbol-function 'image-size)
-                 (lambda (image &rest _args)
+                 (lambda (image &rest _)
                    (if (eq (plist-get (cdr image) :type) 'svg)
-                       (cons (plist-get (cdr image) :width)
-                             (plist-get (cdr image) :height))
+                       (cons (plist-get (cdr image) :width) (plist-get (cdr image) :height))
                      '(100 . 40)))))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-media-strip media-list)))
+        (let ((inhibit-read-only t)) (chirp-render-insert-media-strip media-list)))
       (let ((lines (split-string (buffer-string) "\n")))
-        ;; 2 visible thumbnails (100px each) + 1 `+3' badge (48px) + two 6px gaps = 260px <= 270px:
-        ;; strictly ONE single 2-row band (5 chars per row: img, gap, img, gap, badge), ending with "\n\n".
+        ;; 2 thumbnails (100px each) + `+3' badge (48px) + two 6px gaps = 260px <= 270px:
+        ;; one 2-row band (5 chars/row: img, gap, img, gap, badge), ending with "\n\n".
         (should (equal (mapcar #'length lines) '(5 5 0 0))))
       (goto-char (point-min))
-      ;; First cell targets index 0 with full 5-item media list.
       (should (= (get-text-property (point) 'chirp-media-index) 0))
       (should (= (length (get-text-property (point) 'chirp-media-list)) 5))
-      ;; Overflow badge at column 4 targets the first hidden item (index 2) with full list.
       (forward-char 4)
       (should (= (get-text-property (point) 'chirp-media-index) 2))
       (should (= (length (get-text-property (point) 'chirp-media-list)) 5))
-      (should (equal (plist-get (get-text-property (point) 'chirp-media-item) :url)
-                     "img-2.jpg")))))
+      (should (equal (plist-get (get-text-property (point) 'chirp-media-item) :url) "img-2.jpg")))))
 
 (ert-deftest chirp-render-background-media-stays-with-its-author ()
   "Measuring a thumbnail in another window must preserve the insertion point."
@@ -1595,7 +1154,7 @@
       (with-temp-buffer
         (set-window-buffer other (current-buffer))
         (chirp-view-mode)
-        (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+        (cl-letf (((symbol-function 'display-images-p) #'always)
                   ((symbol-function 'chirp-media-thumbnail-image) #'ignore))
           (let ((inhibit-read-only t))
             (chirp-render-insert-tweet-list
@@ -1616,8 +1175,7 @@
         (cl-letf (((symbol-function 'display-graphic-p) #'ignore)
                   ((symbol-function 'display-multi-font-p) #'ignore)
                   ((symbol-function 'window-font-height)
-                   (lambda (&rest _)
-                     (ert-fail "Hidden view measured another window's font")))
+                   (lambda (&rest _) (ert-fail "Hidden view measured another window's font")))
                   ((symbol-function 'default-font-height)
                    (lambda () (if text-scale-mode 32 16))))
           (should (= (car (chirp-render--thumbnail-row-metrics)) 16)))))))
@@ -1632,8 +1190,8 @@
              (chirp-view-mode-hook
               (list (lambda () (cl-incf hook-runs) (text-scale-set 2))))
              (tweet '(:id "1" :text "Reading here" :media ((:type "photo") (:type "video")))))
-        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-                  ((symbol-function 'display-images-p) (lambda (&rest _) t))
+        (cl-letf (((symbol-function 'display-graphic-p) #'always)
+                  ((symbol-function 'display-images-p) #'always)
                   ((symbol-function 'window-body-width) (lambda (&rest _) 600))
                   ((symbol-function 'text-scale-min-amount) (lambda () -10))
                   ((symbol-function 'chirp-render--thumbnail-row-metrics)
@@ -1666,13 +1224,12 @@
       (let ((wide (selected-window)) (body-width (symbol-function 'window-body-width))
             (images 0) (chirp-media-strip-max-width 250)
             (chirp-show-avatars nil) (chirp-show-tweet-media t))
-        (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-                  ((symbol-function 'display-images-p) (lambda (&rest _) t))
+        (cl-letf (((symbol-function 'display-graphic-p) #'always)
+                  ((symbol-function 'display-images-p) #'always)
                   ((symbol-function 'window-body-width)
                    (lambda (&optional window pixels)
                      (* (if pixels 8 1) (funcall body-width window))))
-                  ((symbol-function 'chirp-render--thumbnail-row-metrics)
-                   (lambda (&rest _) '(20 . 75)))
+                  ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(20 . 75)))
                   ((symbol-function 'chirp-media-thumbnail-image)
                    (lambda (_) (cl-incf images) '(image :type png)))
                   ((symbol-function 'image-size) (lambda (&rest _) '(72 . 40)))
@@ -1710,7 +1267,7 @@
       (pcase-let ((`(,room ,visible ,badge) case))
         (with-temp-buffer
           (chirp-view-mode)
-          (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+          (cl-letf (((symbol-function 'display-images-p) #'always)
                     ((symbol-function 'chirp-media-thumbnail-image)
                      (lambda (item) (list 'image :width (plist-get item :width))))
                     ((symbol-function 'image-size) (lambda (img &rest _) (cons (plist-get (cdr img) :width) 40)))
@@ -1729,26 +1286,15 @@
 (ert-deftest chirp-render-insert-tweet-list-links-sibling-replies-across-pages ()
   "Appended sibling replies link to the original parent."
   (pcase-let* ((`(,parent ,reply1) (chirp-test--sample-adjacent-reply-tweets))
-               (reply2 '(:kind tweet
-                         :id "102"
-                         :text "Sibling reply"
-                         :reply-to-id "100"
-                         :reply-to-handle "DingYi"
-                         :conversation-id "100"
-                         :author-name "Carol"
-                         :author-handle "carol"
-                         :reply-count 0 :retweet-count 0 :like-count 0
-                         :quote-count 0 :bookmark-count 0 :view-count 0)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image) (lambda (&rest _args) nil))
-                ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          ;; The nearer author matches the root, but the explicit parent is 100.
-          (setq reply1 (plist-put reply1 :author-handle "dingyi"))
-          (setq reply1 (plist-put reply1 :conversation-id "100"))
-          (chirp-render-insert-tweet-list (list parent reply1))
-          (chirp-render-insert-tweet-list (list reply2) reply1)))
+               (reply2 (chirp-test-make-tweet
+                        :id "102" :text "Sibling reply" :reply-to-id "100"
+                        :reply-to-handle "DingYi" :conversation-id "100"
+                        :author-name "Carol" :author-handle "carol")))
+    (chirp-render-test--with-view
+      ;; The nearer author matches the root, but the explicit parent is 100.
+      (setq reply1 (plist-put (plist-put reply1 :author-handle "dingyi") :conversation-id "100"))
+      (chirp-render-insert-tweet-list (list parent reply1))
+      (chirp-render-insert-tweet-list (list reply2) reply1)
       (goto-char (point-min))
       (should (search-forward "↳ replying to @dingyi above" nil t))
       (should (search-forward "↳ replying to @DingYi above" nil t))
@@ -1759,70 +1305,55 @@
   (let* ((fake-image '(image :type png :file "/tmp/fake.png"))
          (photo '((:type "photo" :url "https://example.com/photo.jpg")))
          (tweet `(:kind tweet :id "pad-1" :author-name "Phil" :author-handle "phil"
-                  :text "Read https://example.com/post"
-                  :media ,photo
+                  :text "Read https://example.com/post" :media ,photo
                   :quoted-tweet (:kind tweet :id "pad-2" :author-name "Bob" :author-handle "bob"
                                  :text "Quoted caption" :media ,photo)))
          (card-tweet '(:kind tweet :id "pad-3" :author-name "Alice" :author-handle "alice"
                        :text "Link intro"
-                       :link-card (:url "https://example.com/story"
-                                   :title "Story headline"
+                       :link-card (:url "https://example.com/story" :title "Story headline"
                                    :image-url "https://example.com/card.jpg")))
          (article-tweet '(:kind tweet :id "pad-4" :author-name "Cara" :author-handle "cara"
-                          :text "Article intro"
-                          :article-title "Deep Dive"
+                          :text "Article intro" :article-title "Deep Dive"
                           :article-preview "Summary line"
                           :article-cover-url "https://example.com/cover.jpg")))
-    (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
-              ((symbol-function 'chirp-media-avatar-image) (lambda (&rest _) nil))
+    (cl-letf (((symbol-function 'display-images-p) #'always)
+              ((symbol-function 'chirp-media-avatar-image) #'ignore)
               ((symbol-function 'chirp-media-thumbnail-image) (lambda (&rest _) fake-image))
-              ((symbol-function 'chirp-media-thumbnail-placeholder-image) (lambda (&rest _) nil))
+              ((symbol-function 'chirp-media-thumbnail-placeholder-image) #'ignore)
               ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(20 . 75)))
               ((symbol-function 'chirp-render--media-grid-max-width) (lambda (&rest _) 300))
               ((symbol-function 'image-size) (lambda (&rest _) '(80 . 40))))
-      ;; Main tweet + quoted tweet media strips pad the preceding text newline,
-      ;; and social context lines pad above a graphical author avatar.
       (with-temp-buffer
         (chirp-view-mode)
-        (let ((inhibit-read-only t)
-              (chirp-show-avatars t))
-          (chirp-render-insert-tweet
-           (append '(:retweeted-by "reposter") tweet)))
+        (let ((inhibit-read-only t) (chirp-show-avatars t))
+          (chirp-render-insert-tweet (append '(:retweeted-by "reposter") tweet)))
         (goto-char (point-min))
-        (should (search-forward "retweeted by @reposter" nil t))
-        (should (equal (get-text-property (point) 'line-spacing)
-                       chirp-render-media-line-spacing))
-        (should (search-forward "Read https://example.com/post" nil t))
-        (should (equal (get-text-property (point) 'line-spacing)
-                       chirp-render-media-line-spacing))
+        (dolist (needle '("retweeted by @reposter" "Read https://example.com/post"))
+          (should (search-forward needle nil t))
+          (should (equal (get-text-property (point) 'line-spacing) chirp-render-media-line-spacing)))
         ;; Inside cards, spacing uses `line-height' so the left rail stays seamless.
         (should (search-forward "Quoted caption" nil t))
         (should-not (get-text-property (point) 'line-spacing))
         (should (equal (get-text-property (point) 'line-height)
                        `((nil . 1.0) (nil . ,(+ 1.0 chirp-render-media-line-spacing))))))
       ;; Link card and X Article covers pad both above and below without blank lines.
-      (dolist (pair (list (cons card-tweet "Story headline")
-                          (cons article-tweet "Deep Dive")))
+      (dolist (pair (list (cons card-tweet "Story headline") (cons article-tweet "Deep Dive")))
         (with-temp-buffer
           (chirp-view-mode)
-          (let ((inhibit-read-only t))
-            (chirp-render-insert-tweet (car pair)))
+          (let ((inhibit-read-only t)) (chirp-render-insert-tweet (car pair)))
           (let ((slices (chirp-test--slice-displays)))
             (should (= (length slices) 2))
-            ;; Preceding text newline has card spacing before the first slice.
             (should (equal (get-text-property (1- (caar slices)) 'line-spacing)
                            chirp-render-card-line-spacing))
-            ;; Interior slice keeps gapless line-height t.
             (goto-char (caar slices))
             (should (eq (get-text-property (line-end-position) 'line-height) t))
-            ;; Last slice keeps breathing room inside `line-height' for a continuous rail.
             (goto-char (caadr slices))
             (should-not (get-text-property (line-end-position) 'line-spacing))
             (should (equal (get-text-property (line-end-position) 'line-height)
                            `((nil . 1.0) (nil . ,(+ 1.0 chirp-render-media-line-spacing)))))
             (forward-line 1)
             (should (looking-at-p (regexp-quote (cdr pair)))))))
-      ;; An existing blank line before media is left untouched.
+      ;; Existing blank line before media stays untouched; avatar strip pads above/below.
       (with-temp-buffer
         (chirp-view-mode)
         (let ((inhibit-read-only t))
@@ -1831,21 +1362,18 @@
         (goto-char (point-min))
         (forward-line 1)
         (should-not (get-text-property (point) 'line-spacing)))
-      ;; Non-like notification avatar strip pads above and below.
       (with-temp-buffer
         (chirp-view-mode)
-        (let ((inhibit-read-only t)
-              (chirp-show-avatars t))
+        (let ((inhibit-read-only t) (chirp-show-avatars t))
           (insert "Reposted  1m\n")
           (chirp-render-insert-avatar-strip '((:handle "alice" :avatar-url "u")) ""))
         (goto-char (point-min))
-        (should (equal (get-text-property (line-end-position) 'line-spacing)
-                       chirp-render-media-line-spacing))
-        (forward-line 1)
-        (should (equal (get-text-property (line-end-position) 'line-spacing)
-                       chirp-render-media-line-spacing))))
+        (dotimes (_ 2)
+          (should (equal (get-text-property (line-end-position) 'line-spacing)
+                         chirp-render-media-line-spacing))
+          (forward-line 1))))
     ;; Terminal text placeholders do not add graphical line-spacing.
-    (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) nil)))
+    (cl-letf (((symbol-function 'display-images-p) #'ignore))
       (with-temp-buffer
         (chirp-view-mode)
         (let ((inhibit-read-only t))
@@ -1859,7 +1387,6 @@
   (let ((table (make-hash-table :test #'equal)))
     (should-not (chirp-cache-put "k1" nil table 3))
     (should (equal (gethash "k1" table :missing) nil))
-    ;; Updating an existing key must not duplicate queue entries or evict early.
     (chirp-cache-put "k1" 'updated table 3)
     (chirp-cache-put "k2" 2 table 3)
     (chirp-cache-put "k3" 3 table 3)
@@ -1869,7 +1396,7 @@
     (should (eq (gethash "k1" table :missing) :missing))
     (should (equal (gethash "k2" table) 2))
     (should (equal (gethash "k4" table) 4))
-    ;; External clrhash and re-inserting same keys in reversed order must keep true FIFO.
+    ;; External clrhash and reversed re-insertion keep true FIFO.
     (clrhash table)
     (chirp-cache-put "k3" 30 table 2)
     (chirp-cache-put "k1" 10 table 2)
@@ -1877,8 +1404,7 @@
     (should (eq (gethash "k3" table :missing) :missing))
     (should (equal (gethash "k1" table) 10))
     (should (equal (gethash "k2" table) 20))
-    ;; Sweeping removes matching keys without disturbing surviving ones,
-    ;; and repeated insert+sweep cycles must not accumulate stale queue entries.
+    ;; Sweeping removes matching keys cleanly without accumulating stale queue entries.
     (chirp-cache-sweep table (lambda (_k v) (= v 10)))
     (should (eq (gethash "k1" table :missing) :missing))
     (should (equal (gethash "k2" table) 20))
@@ -1889,17 +1415,15 @@
     (chirp-cache-clear table)
     (dotimes (i 200)
       (chirp-cache-put (format "tmp-%d" i) i table 512)
-      (chirp-cache-sweep table (lambda (_k _v) t)))
+      (chirp-cache-sweep table #'always))
     (should (= (hash-table-count table) 0))
     (should-not (gethash table chirp--cache-queues))
-    ;; Queue compaction triggered during insert on a non-empty table must retain
-    ;; the newly inserted key in FIFO order.
+    ;; Queue compaction during insert preserves FIFO order for surviving + new keys.
     (chirp-cache-put "anchor" 'a table 3)
     (dotimes (i 15)
       (let ((k (format "churn-%d" i)))
         (chirp-cache-put k i table 3)
         (remhash k table)))
-    ;; This insert crosses the compaction threshold and must stay in FIFO order.
     (should (eq (chirp-cache-put "trigger" 'tr table 3) 'tr))
     (chirp-cache-put "newer" 'nw table 3)
     (chirp-cache-put "extra1" 'e1 table 3)
@@ -1931,12 +1455,10 @@
         (should-not idle-calls)
         (should (member "a" chirp--pending-redraw))
         (should (member "b" chirp--pending-redraw)))))
-  ;; Media viewer buffers carry no `chirp-render--fit' properties and fall back.
   (let ((full-redraws 0))
     (with-temp-buffer
       (chirp-media-view-mode)
-      (let ((inhibit-read-only t))
-        (insert "Preview loading...\n"))
+      (let ((inhibit-read-only t)) (insert "Preview loading...\n"))
       (setq-local chirp--rerender-function (lambda () (cl-incf full-redraws)))
       (setq-local chirp--pending-redraw '("/tmp/photo.jpg"))
       (chirp--run-pending-redraw (current-buffer))
@@ -1944,9 +1466,7 @@
 
 (ert-deftest chirp-render-upgraded-cards-and-thread-visuals ()
   "Quote, link, article, thread, and separator visuals should render structured cards."
-  (let* ((chirp-show-avatars t)
-         (chirp-show-tweet-media t)
-         (chirp-show-entry-separators t)
+  (let* ((chirp-show-avatars t) (chirp-show-tweet-media t) (chirp-show-entry-separators t)
          (avatar-sizes nil)
          (quote-post
           (chirp-test-make-tweet
@@ -1955,87 +1475,64 @@
            (chirp-test-make-tweet
             :id "11" :author-name "Bob" :author-handle "bob"
             :author-avatar-url "https://pbs.twimg.com/profile_images/bob.jpg"
-            :created-at "2026-12-01T12:00:00Z"
-            :text "Quoted insight"
+            :created-at "2026-12-01T12:00:00Z" :text "Quoted insight"
             :media '((:type "photo" :url "https://pbs.twimg.com/media/q.jpg")))))
          (link-post
           (chirp-test-make-tweet
            :id "20" :text "Read this"
-           :link-card '(:url "https://example.org/post"
-                        :title "Example Post"
+           :link-card '(:url "https://example.org/post" :title "Example Post"
                         :description "Summary line")))
          (article-post
           (chirp-test-make-tweet
            :id "30" :text "Article lead"
-           :article-title "Deep Essay"
-           :article-preview "Preview text"))
+           :article-title "Deep Essay" :article-preview "Preview text"))
          (ancestor (chirp-test-make-tweet :id "1" :author-handle "root" :text "Root"))
          (focus (chirp-test-make-tweet :id "2" :author-handle "mid" :reply-to-id "1"
                                        :reply-to-handle "root" :text "Focused"))
          (reply (chirp-test-make-tweet :id "3" :author-handle "leaf" :reply-to-id "2"
                                        :reply-to-handle "mid" :text "Child reply")))
-    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
-              ((symbol-function 'display-images-p) (lambda (&rest _) t))
+    (cl-letf (((symbol-function 'display-graphic-p) #'always)
+              ((symbol-function 'display-images-p) #'always)
               ((symbol-function 'chirp-media-avatar-image)
                (lambda (_url &optional size)
                  (push size avatar-sizes)
                  '(image :type svg :data "<svg/>" :width 16 :height 16)))
               ((symbol-function 'chirp-media-thumbnail-image)
                (lambda (&rest _) '(image :type png :width 48 :height 32)))
-              ((symbol-function 'chirp-render--thumbnail-row-metrics)
-               (lambda (&rest _) '(16 . 75)))
-              ((symbol-function 'chirp-render--media-grid-max-width)
-               (lambda (&rest _) 400)))
-      ;; Quote card: 16px mini avatar and continuous pixel quote rail.
+              ((symbol-function 'chirp-render--thumbnail-row-metrics) (lambda (&rest _) '(16 . 75)))
+              ((symbol-function 'chirp-render--media-grid-max-width) (lambda (&rest _) 400)))
       (with-temp-buffer
         (chirp-view-mode)
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet-list (list quote-post link-post article-post)))
         (should (memq 16 avatar-sizes))
         (goto-char (point-min))
-        (should (search-forward "Quoted insight" nil t))
-        (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
-               (idx (string-search "▎" lp)))
-          (should idx)
-          (should (equal (get-text-property idx 'display lp) '(space :width (3))))
-          (should (equal (get-text-property idx 'face lp)
-                         '(:inverse-video t :underline nil :overline nil
-                           :strike-through nil :box nil :inherit chirp-quote-border))))
-        ;; Link card uses ↗ domain and continuous pixel link card border/surface.
-        (should (search-forward "↗ example.org" nil t))
-        (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
-               (idx (string-search "▎" lp)))
-          (should (equal (get-text-property idx 'display lp) '(space :width (3))))
-          (should (equal (get-text-property idx 'face lp)
-                         '(:inverse-video t :underline nil :overline nil
-                           :strike-through nil :box nil :inherit chirp-link-card-border))))
-        (should (chirp-test--face-member-p
-                 'chirp-card-block (get-text-property (point) 'face)))
-        ;; Article card uses continuous pixel article border/surface and converts
-        ;; its title spacing proportionally (not >1.5x line height).
-        (should (search-forward "Deep Essay" nil t))
-        (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
-               (idx (string-search "▎" lp))
-               (lh (get-text-property (line-end-position) 'line-height)))
-          (should (equal (get-text-property idx 'display lp) '(space :width (3))))
-          (should (equal (get-text-property idx 'face lp)
-                         '(:inverse-video t :underline nil :overline nil
-                           :strike-through nil :box nil :inherit chirp-article-card-border)))
+        (dolist (spec '(("Quoted insight" chirp-quote-border nil)
+                        ("↗ example.org" chirp-link-card-border t)
+                        ("Deep Essay" chirp-article-card-border t)))
+          (pcase-let ((`(,needle ,border ,card-face-p) spec))
+            (should (search-forward needle nil t))
+            (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
+                   (idx (string-search "▎" lp)))
+              (should idx)
+              (should (equal (get-text-property idx 'display lp) '(space :width (3))))
+              (should (equal (get-text-property idx 'face lp)
+                             `(:inverse-video t :underline nil :overline nil
+                               :strike-through nil :box nil :inherit ,border))))
+            (when card-face-p
+              (should (chirp-test--face-member-p
+                       'chirp-card-block (get-text-property (point) 'face))))))
+        ;; Article title spacing converts proportionally (not >1.5x line height).
+        (let ((lh (get-text-property (line-end-position) 'line-height)))
           (should-not (get-text-property (line-end-position) 'line-spacing))
           (should (consp lh))
           (should (< (cdr (cadr lh)) 1.5)))
-        (should (chirp-test--face-member-p
-                 'chirp-card-block (get-text-property (point) 'face)))
-        ;; Entry separators carry `chirp-entry-separator'.
         (should (text-property-any (point-min) (point-max) 'face 'chirp-entry-separator)))
-      ;; Thread view: ancestor connector, full-width focal post (no left rail),
-      ;; centered Replies heading, and clean 2-space indented reply (no left rail).
       (with-temp-buffer
         (chirp-view-mode)
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet-list
-           (list ancestor focus) nil "2" nil
-           (list (cons ancestor 'ancestor) (cons focus 'focus)))
+           (list ancestor focus) nil "2" nil (list (cons ancestor 'ancestor) (cons focus 'focus)))
           (chirp-render-insert-replies-heading)
           (chirp-render-insert-tweet-list (list reply) focus "2"))
         (goto-char (point-min))

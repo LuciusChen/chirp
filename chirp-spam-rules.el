@@ -284,10 +284,6 @@ Existing `@handle' rules continue to match locally."
           (insert "# chirp-reply+ " line "\n")))
       (point-max))))
 
-(defun chirp-spam-rules--open-form (_button)
-  "Open the public keyword submission form for _BUTTON."
-  (browse-url "https://github.com/LuciusChen/chirp/issues/new?template=spam-rule.yml"))
-
 (defun chirp-spam-rules--saved ()
   "Apply saved rules to loaded Chirp views."
   (setq chirp-spam-rules--cache nil)
@@ -318,8 +314,11 @@ Existing `@handle' rules continue to match locally."
       (goto-char (point-min))
       (let ((replies (chirp-spam-rules--unpack chirp-spam-rules--defaults)))
         (insert (propertize chirp-spam-rules--reply-heading 'face 'bold) "    ")
-        (insert-text-button "Suggest keywords online" 'action #'chirp-spam-rules--open-form
-                            'follow-link t 'help-echo "Open the public GitHub form")
+        (insert-text-button
+         "Suggest keywords online"
+         'action (lambda (_)
+                   (browse-url "https://github.com/LuciusChen/chirp/issues/new?template=spam-rule.yml"))
+         'follow-link t 'help-echo "Open the public GitHub form")
         (insert "\n")
         (dolist (line replies) (insert line "\n"))
         (insert (propertize chirp-spam-rules--mute-heading 'face 'bold) "\n"))
@@ -381,58 +380,40 @@ Existing `@handle' rules continue to match locally."
                 (save-buffer)
                 (message "Added content mute: %s" rule)))))))))
 
-(defun chirp-spam-rules--tweet-urls (tweet)
-  "Return expanded URLs from TWEET and its quoted tweet."
-  (let ((quoted (plist-get tweet :quoted-tweet)))
-    (append (plist-get tweet :urls)
-            (and quoted (plist-get quoted :urls)))))
-
-(defun chirp-spam-rules--url-host (url)
-  "Return the lowercased host of URL, or nil."
-  (when (stringp url)
-    (let* ((parsed (ignore-errors (url-generic-parse-url url)))
-           (host (and parsed (url-host parsed))))
-      (when (and (stringp host) (not (string-empty-p host)))
-        (downcase host)))))
-
-(defun chirp-spam-rules--host-matches-p (host target-host)
-  "Return non-nil when lowercased HOST matches TARGET-HOST or a subdomain."
-  (and host
-       (or (equal host target-host)
-           (string-suffix-p (concat "." target-host) host))))
-
-(defun chirp-spam-rules--tweet-match-content (tweet)
-  "Return normalized searchable text for TWEET, its author, and quoted tweet."
-  (let ((quoted (plist-get tweet :quoted-tweet)))
-    (chirp-spam-rules--normalize-match-text
-     (string-join
-      (cl-remove-if-not
-       #'stringp
-       (append (list (plist-get tweet :text)
-                     (plist-get tweet :author-name)
-                     (plist-get tweet :author-handle)
-                     (plist-get tweet :author-bio)
-                     (and quoted (plist-get quoted :text))
-                     (and quoted (plist-get quoted :author-name))
-                     (and quoted (plist-get quoted :author-handle)))
-               (chirp-spam-rules--tweet-urls tweet)))
-      "\n"))))
-
 (defun chirp-spam-rules--match (tweet compiled)
   "Return the first matching rule label from COMPILED for TWEET, or nil."
-  (let ((case-fold-search t)
-        (handle (plist-get tweet :author-handle)))
+  (let* ((case-fold-search t)
+         (handle (plist-get tweet :author-handle))
+         (quoted (plist-get tweet :quoted-tweet))
+         (urls (append (plist-get tweet :urls) (and quoted (plist-get quoted :urls)))))
     (or (and (stringp handle)
              (gethash (downcase (string-remove-prefix "@" handle))
                       (plist-get compiled :handles)))
         (when-let* ((hosts (plist-get compiled :hosts))
-                    (urls (chirp-spam-rules--tweet-urls tweet))
-                    (parsed-hosts (delq nil (mapcar #'chirp-spam-rules--url-host urls))))
+                    (parsed-hosts
+                     (cl-loop for url in urls
+                              for host = (and (stringp url)
+                                              (when-let* ((p (ignore-errors (url-generic-parse-url url))))
+                                                (url-host p)))
+                              when (and (stringp host) (not (string-empty-p host)))
+                              collect (downcase host))))
           (cl-loop for (target . label) in hosts
-                   when (cl-some (lambda (h) (chirp-spam-rules--host-matches-p h target))
+                   when (cl-some (lambda (h)
+                                   (or (equal h target) (string-suffix-p (concat "." target) h)))
                                  parsed-hosts)
                    return label))
-        (let ((content (chirp-spam-rules--tweet-match-content tweet)))
+        (let ((content
+               (chirp-spam-rules--normalize-match-text
+                (string-join
+                 (cl-remove-if-not
+                  #'stringp
+                  (append (list (plist-get tweet :text) (plist-get tweet :author-name)
+                                (plist-get tweet :author-handle) (plist-get tweet :author-bio)
+                                (and quoted (plist-get quoted :text))
+                                (and quoted (plist-get quoted :author-name))
+                                (and quoted (plist-get quoted :author-handle)))
+                          urls))
+                 "\n"))))
           (when (and content (not (string-empty-p content)))
             (or (when-let* ((lit-re (plist-get compiled :literal-regexp))
                             ((string-match-p lit-re content)))
@@ -443,8 +424,7 @@ Existing `@handle' rules continue to match locally."
                          for kind = (plist-get rule :kind)
                          for value = (plist-get rule :value)
                          when (if (eq kind 'and)
-                                  (cl-every (lambda (frag)
-                                              (string-match-p (regexp-quote frag) content))
+                                  (cl-every (lambda (frag) (string-match-p (regexp-quote frag) content))
                                             value)
                                 (ignore-error invalid-regexp (string-match-p value content)))
                          return (plist-get rule :label))))))))
@@ -472,11 +452,7 @@ VIEWER-HANDLE identifies the signed-in account."
       (chirp-spam-rules--self-post-p tweet viewer-handle)
       (and (not user-only-p)
            (or (plist-get tweet :author-following-p)
-               (and (stringp focus-handle)
-                    (stringp (plist-get tweet :author-handle))
-                    (string-equal-ignore-case
-                     (string-remove-prefix "@" focus-handle)
-                     (string-remove-prefix "@" (plist-get tweet :author-handle))))))))
+               (chirp-same-handle-p focus-handle (plist-get tweet :author-handle))))))
 
 (defun chirp-spam-rules-partition-replies (tweets)
   "Partition TWEETS into `(VISIBLE . HIDDEN-ALIST)' while preserving the focus.

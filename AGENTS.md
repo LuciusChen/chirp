@@ -8,7 +8,7 @@ This file applies to the entire repository. Keep it self-contained: agents shoul
 - `chirp.el` is the public entry point. External users load `(require 'chirp)`.
 - `chirp-backend.el` owns operation selection, response normalization, and read caching.
 - `chirp-core.el` owns shared state, history, buffer lifecycle, and cross-view navigation.
-- `chirp-render.el` renders normalized data. `chirp-media.el` owns cache paths, thumbnail extraction, prefetching, and large-media display.
+- `chirp-render.el` renders normalized data. `chirp-media.el` owns cache paths, thumbnail rendering, prefetching, and large-media display.
 - View modules orchestrate fetching and rendering; they must not duplicate backend, normalization, or media behavior. `chirp-actions.el` owns compose and write actions, which share one backend request path.
 
 ## Change Discipline

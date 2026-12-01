@@ -32,32 +32,18 @@
 
 (add-hook 'chirp--before-render-hook #'chirp-profile--reset-render-state)
 
-(defun chirp-profile--list-title (kind handle)
-  "Return a title for KIND list belonging to HANDLE."
-  (format "%s: @%s"
-          (pcase kind
-            ('followers "Followers")
-            ('following "Following")
-            (_ "Users"))
-          (string-remove-prefix "@" handle)))
-
 (defun chirp-profile--title (handle mode)
   "Return a title for HANDLE profile subview MODE."
   (let ((base (format "@%s" (string-remove-prefix "@" handle))))
-    (if (eq mode 'posts)
-        base
+    (if (eq mode 'posts) base
       (format "%s · %s" base (capitalize (symbol-name mode))))))
-
-(defun chirp-profile--next-mode (current modes)
-  "Return the mode following CURRENT inside MODES."
-  (let* ((modes (or modes '(posts)))
-         (index (or (cl-position current modes) 0)))
-    (nth (mod (1+ index) (length modes)) modes)))
 
 (defun chirp-profile--open-user-list (kind handle &optional buffer)
   "Open KIND user list for HANDLE in BUFFER."
   (let* ((clean-handle (string-remove-prefix "@" handle))
-         (title (chirp-profile--list-title kind clean-handle))
+         (title (format "%s: @%s"
+                        (pcase kind ('followers "Followers") ('following "Following") (_ "Users"))
+                        clean-handle))
          (buffer (or buffer (chirp-buffer)))
          (refresh (lambda ()
                     (chirp-backend-invalidate-user clean-handle)
@@ -94,46 +80,31 @@ starting with the last previously displayed tweet."
        (chirp-render-insert-user-summary user)
        (chirp-render-insert-profile-view-strip current-mode modes)
        (cond
-        (tweets
-         (chirp-render-insert-tweet-list tweets))
-        (status-message
-         (insert (propertize status-message 'face 'shadow))
-         (insert "\n"))
-        (timeline-ready
-         (chirp-render-insert-empty
-          (format "No %s returned."
-                  (symbol-name current-mode))))
-        (t
-         (insert (propertize
-                  (format "Loading %s..."
-                          (symbol-name current-mode))
-                  'face 'shadow))
-         (insert "\n"))))))
+        (tweets (chirp-render-insert-tweet-list tweets))
+        (status-message (insert (propertize status-message 'face 'shadow) "\n"))
+        (timeline-ready (chirp-render-insert-empty (format "No %s returned." (symbol-name current-mode))))
+        (t (insert (propertize (format "Loading %s..." (symbol-name current-mode)) 'face 'shadow) "\n"))))))
   (with-current-buffer buffer
-    (setq-local chirp-profile--user user)
-    (setq-local chirp-profile--tweets tweets)
-    (setq-local chirp--profile-view-mode current-mode)
-    (setq-local chirp-profile--available-modes modes)
-    (setq-local chirp--profile-handle (plist-get user :handle))
-    (setq-local chirp--profile-switch-mode-function
-                (lambda (target)
-                  (chirp-profile--switch-mode (plist-get user :handle) target buffer)))
-    (setq-local chirp--cycle-subview-function
-                (lambda ()
-                  (chirp-profile--switch-mode (plist-get user :handle) :next buffer)))
-    (setq-local chirp--timeline-next-cursor (unless paging-pending next-cursor))
-    (setq-local chirp--timeline-load-more-function
-                (and timeline-ready next-cursor #'chirp-profile--load-more))
-    (setq-local chirp--timeline-exhausted-p (and timeline-ready (not next-cursor)))
-    (setq-local chirp--rerender-function
+    (setq-local chirp-profile--user user
+                chirp-profile--tweets tweets
+                chirp--profile-view-mode current-mode
+                chirp-profile--available-modes modes
+                chirp--profile-handle (plist-get user :handle)
+                chirp--profile-switch-mode-function
+                (lambda (target) (chirp-profile--switch-mode (plist-get user :handle) target buffer))
+                chirp--cycle-subview-function
+                (lambda () (chirp-profile--switch-mode (plist-get user :handle) :next buffer))
+                chirp--timeline-next-cursor (unless paging-pending next-cursor)
+                chirp--timeline-load-more-function (and timeline-ready next-cursor #'chirp-profile--load-more)
+                chirp--timeline-exhausted-p (and timeline-ready (not next-cursor))
+                chirp--rerender-function
                 (lambda ()
                   (chirp-profile--render
                    buffer title refresh user tweets current-mode modes
                    :anchor-id (chirp-capture-point-anchor)
-                   :timeline-ready timeline-ready :next-cursor next-cursor :paging-pending paging-pending
-                   :status-message status-message)))
-    (or (and anchor-id
-             (chirp-restore-point-anchor anchor-id))
+                   :timeline-ready timeline-ready :next-cursor next-cursor
+                   :paging-pending paging-pending :status-message status-message)))
+    (or (and anchor-id (chirp-restore-point-anchor anchor-id))
         (chirp-move-point-to-first-entry))))
 
 (defun chirp-profile--load-more (anchor-id)
@@ -211,11 +182,12 @@ When TARGET is `:next', cycle through the available profile modes."
   (let* ((buffer (or buffer (current-buffer)))
          (mode (with-current-buffer buffer
                  (if (eq target :next)
-                     (chirp-profile--next-mode
-                      chirp--profile-view-mode
-                      chirp-profile--available-modes)
+                     (let ((modes (or chirp-profile--available-modes '(posts))))
+                       (nth (mod (1+ (or (cl-position chirp--profile-view-mode modes) 0))
+                                 (length modes))
+                            modes))
                    target))))
-    (unless (eq mode (with-current-buffer buffer chirp--profile-view-mode))
+    (unless (eq mode (buffer-local-value 'chirp--profile-view-mode buffer))
       (chirp-profile-open handle buffer mode))))
 
 (defun chirp-profile-open (handle &optional buffer mode)
@@ -230,39 +202,25 @@ MODE selects the active profile subview and defaults to `posts'."
          (refresh (lambda ()
                     (chirp-backend-invalidate-user clean-handle)
                     (chirp-profile-open clean-handle buffer mode)))
-         (token nil)
-         (saved-user nil)
-         (saved-tweets nil)
          (available-modes chirp-profile--base-modes)
-         (timeline-next-cursor nil)
-         (user-ready nil)
-         (timeline-ready nil)
-         (whoami-ready nil)
-         (timeline-error-message nil)
-         (content-prefetched nil)
-         (displayed nil))
+         token saved-user saved-tweets timeline-next-cursor
+         user-ready timeline-ready whoami-ready timeline-error-message
+         content-prefetched displayed)
     (cl-labels
         ((fetch-content (requested)
            (chirp-profile--fetch-content
-            requested
-            clean-handle
+            requested clean-handle
             (lambda (tweets timeline-envelope)
               (when (and (eq mode requested) (chirp-request-current-p buffer token))
-                (setq saved-tweets tweets
-                      timeline-ready t
-                      timeline-error-message nil
+                (setq saved-tweets tweets timeline-ready t timeline-error-message nil
                       timeline-next-cursor (chirp-backend-envelope-next-cursor timeline-envelope))
                 (update-status)
                 (present-current)))
             (lambda (message)
               (when (and (eq mode requested) (chirp-request-current-p buffer token))
-                (setq saved-tweets nil
-                      timeline-ready t
-                      timeline-next-cursor nil
-                      timeline-error-message
-                      (format "Unable to load %s.\n\n%s"
-                              (symbol-name mode)
-                              message))
+                (setq saved-tweets nil timeline-ready t timeline-next-cursor nil
+                      timeline-error-message (format "Unable to load %s.\n\n%s"
+                                                     (symbol-name mode) message))
                 (update-status)
                 (present-current)))
             chirp-profile-post-limit))
@@ -271,48 +229,27 @@ MODE selects the active profile subview and defaults to `posts'."
              (with-current-buffer buffer (setq-local chirp--request-token nil)))
            (when user-ready
              (chirp-profile--render
-              buffer
-              title
-              refresh
-              saved-user
-              saved-tweets
-              mode
-              available-modes
-              :anchor-id (and displayed
-                              (with-current-buffer buffer
-                                (chirp-capture-point-anchor)))
-              :timeline-ready timeline-ready
-              :next-cursor timeline-next-cursor
+              buffer title refresh saved-user saved-tweets mode available-modes
+              :anchor-id (and displayed (with-current-buffer buffer (chirp-capture-point-anchor)))
+              :timeline-ready timeline-ready :next-cursor timeline-next-cursor
               :paging-pending (not whoami-ready)
               :status-message (and timeline-ready timeline-error-message))
              (unless displayed
                (setq displayed t)
                (chirp-display-buffer buffer t)))
-           (when (and user-ready
-                      timeline-ready
-                      (not content-prefetched))
+           (when (and user-ready timeline-ready (not content-prefetched))
              (setq content-prefetched t)
-             (when saved-tweets
-               (chirp-render-prepare-tweets saved-tweets buffer))))
+             (when saved-tweets (chirp-render-prepare-tweets saved-tweets buffer))))
          (update-status ()
            (cond
             (timeline-error-message
-             (chirp-set-status
-              buffer
-              (format "%s failed" (capitalize (symbol-name mode)))
-              'error))
-            ((and user-ready timeline-ready)
-             (chirp-clear-status buffer))
+             (chirp-set-status buffer (format "%s failed" (capitalize (symbol-name mode))) 'error))
+            ((and user-ready timeline-ready) (chirp-clear-status buffer))
             (user-ready
-             (chirp-set-status
-              buffer
-              (format "Profile ready · loading %s..."
-                      (symbol-name mode))))
+             (chirp-set-status buffer (format "Profile ready · loading %s..." (symbol-name mode))))
             (timeline-ready
-             (chirp-set-status
-              buffer
-              (format "%s ready · loading profile..."
-                      (capitalize (symbol-name mode))))))))
+             (chirp-set-status buffer (format "%s ready · loading profile..."
+                                              (capitalize (symbol-name mode))))))))
       (let ((known-handle (chirp-backend-viewer-handle)))
         (when known-handle
           (setq available-modes (if (chirp-same-handle-p known-handle clean-handle)
@@ -320,28 +257,24 @@ MODE selects the active profile subview and defaults to `posts'."
                                   chirp-profile--base-modes)
                 whoami-ready t)
           (when (and (eq mode 'likes) (not (memq 'likes available-modes)))
-            (setq mode 'posts
-                  title (chirp-profile--title clean-handle mode))))
+            (setq mode 'posts title (chirp-profile--title clean-handle mode))))
         (setq token (chirp-begin-background-request buffer title))
         (chirp-set-status buffer "Loading profile...")
         (with-current-buffer buffer
           (setq-local chirp--profile-switch-mode-function
-                      (lambda (target)
-                        (chirp-profile--switch-mode clean-handle target buffer))))
+                      (lambda (target) (chirp-profile--switch-mode clean-handle target buffer))))
         (chirp-backend-user
          clean-handle
          (lambda (user _envelope)
            (when (chirp-request-current-p buffer token)
-             (setq saved-user user
-                   user-ready t)
+             (setq saved-user user user-ready t)
              (plist-put saved-user :self-p (memq 'likes available-modes))
              (update-status)
              (present-current)
              (chirp-media-prefetch-user saved-user buffer)))
          (lambda (message)
            (when (chirp-request-current-p buffer token)
-             (with-current-buffer buffer
-               (setq-local chirp--request-token nil))
+             (with-current-buffer buffer (setq-local chirp--request-token nil))
              (chirp-show-error buffer title refresh message))))
         (when (or known-handle (not (eq mode 'likes)))
           (fetch-content mode))
@@ -354,10 +287,8 @@ MODE selects the active profile subview and defaults to `posts'."
                       (modes (if (chirp-same-handle-p (plist-get user :handle) clean-handle)
                                  (append chirp-profile--base-modes '(likes))
                                chirp-profile--base-modes)))
-                 (setq available-modes modes
-                       whoami-ready t)
-                 (when saved-user
-                   (plist-put saved-user :self-p (memq 'likes modes)))
+                 (setq available-modes modes whoami-ready t)
+                 (when saved-user (plist-put saved-user :self-p (memq 'likes modes)))
                  (when was-likes
                    (unless (memq mode modes)
                      (setq mode 'posts title (chirp-profile--title clean-handle mode)))
@@ -366,20 +297,17 @@ MODE selects the active profile subview and defaults to `posts'."
                    (update-status)
                    (if (and displayed (equal previous-modes modes) (not was-likes))
                        (with-current-buffer buffer
-                         (when timeline-ready
-                           (setq-local chirp--request-token nil))
+                         (when timeline-ready (setq-local chirp--request-token nil))
                          (setq-local chirp--timeline-next-cursor timeline-next-cursor
                                      chirp--timeline-exhausted-p (and timeline-ready (not timeline-next-cursor))
                                      chirp--timeline-load-more-function
-                                     (and timeline-ready timeline-next-cursor
-                                          #'chirp-profile--load-more)
+                                     (and timeline-ready timeline-next-cursor #'chirp-profile--load-more)
                                      chirp--rerender-function
                                      (lambda ()
                                        (chirp-profile--render
                                         buffer title refresh saved-user saved-tweets mode modes
                                         :anchor-id (chirp-capture-point-anchor)
-                                        :timeline-ready timeline-ready
-                                        :next-cursor timeline-next-cursor
+                                        :timeline-ready timeline-ready :next-cursor timeline-next-cursor
                                         :paging-pending nil
                                         :status-message (and timeline-ready timeline-error-message)))))
                      (present-current))))))
