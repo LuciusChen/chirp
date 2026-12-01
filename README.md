@@ -102,6 +102,8 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 
 Open timelines keep their position and loaded pages. Press `g` for fresh posts. Paging starts within `chirp-auto-load-distance` characters of the end (`160` by default). Use `0` to wait for the bottom or `nil` for manual paging with `N`.
 
+Threads group recommendations under **Related tweets**, after the conversation and its replies.
+
 Long posts open as previews. Click **Show more** or press `RET` on it to read the full text and its translation inline. Quoted posts expand independently.
 
 Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point. Handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable. To change the color of links in post text, customize `chirp-link-face`.

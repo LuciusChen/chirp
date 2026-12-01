@@ -491,6 +491,33 @@
           (funcall chirp--rerender-function)
           (should (equal-including-properties paged (buffer-string))))))))
 
+(ert-deftest chirp-thread-groups-related-tweets-across-pages ()
+  "Keep later replies before one related section, including after a redraw."
+  (with-temp-buffer
+    (let ((focus '(:kind tweet :id "1" :text "Focus post"))
+          (first '(:kind tweet :id "2" :text "First suggestion" :timeline-context related))
+          (second '(:kind tweet :id "3" :text "Next suggestion" :timeline-context related))
+          (reply '(:kind tweet :id "4" :text "Late reply"))
+          (chirp-thread-spam-keywords nil)
+          success)
+      (cl-letf (((symbol-function 'chirp-backend-thread)
+                 (lambda (_target ok &rest _) (setq success ok)))
+                ((symbol-function 'chirp-display-buffer) #'ignore)
+                ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+        (chirp-thread-open "1" "1" (current-buffer))
+        (funcall success (list focus) '(("pagination" ("nextCursor" . "a"))))
+        (should-not (text-property-any (point-min) (point-max) 'chirp-related-heading t))
+        (dolist (page (list (cons first "b") (cons second "c") (list reply)))
+          (chirp-load-more)
+          (funcall success (list (car page)) `(("pagination" ("nextCursor" . ,(cdr page)))))
+          (should (= 1 (how-many "Related tweets" (point-min) (point-max)))))
+        (goto-char (point-min))
+        (dolist (text '("Focus post" "Late reply" "Related tweets" "First suggestion" "Next suggestion"))
+          (search-forward text))
+        (let ((paged (buffer-string)))
+          (funcall chirp--rerender-function)
+          (should (equal-including-properties paged (buffer-string))))))))
+
 (ert-deftest chirp-thread-hidden-replies-toggle-expands-with-rule-badges ()
   "The filter control follows visible replies, including those on later pages."
   (let ((buffer (generate-new-buffer " *chirp-thread-toggle-test*"))

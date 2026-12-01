@@ -4,6 +4,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Group related tweets under one heading at the end of a thread, including across pages.
+
 - Reuse connections when fetching timeline images. Each preview appears as its download finishes.
 
 - Paste screenshots and other clipboard images into drafts on Windows with `C-c C-v`.

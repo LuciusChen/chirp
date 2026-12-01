@@ -857,30 +857,6 @@
       (should (equal (chirp-entry-url-at-point) "https://x.com/bob/status/456"))
       (should (equal (plist-get (chirp-entry-at-point) :id) "456")))))
 
-(ert-deftest chirp-render-thread-reply-labels-related-tweet ()
-  "Thread replies should visibly distinguish related timeline items."
-  (let ((tweet
-         (chirp-normalize-tweet
-          '(("id" . "related-1")
-            ("text" . "Related body")
-            ("timelineContext" . "related")
-            ("author" . (("screenName" . "alice")
-                          ("name" . "Alice")))))))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (cl-letf (((symbol-function 'chirp-media-avatar-image)
-                 (lambda (&rest _args) nil)))
-        (let ((inhibit-read-only t))
-          (chirp-render-insert-tweet-list (list tweet) nil "focus")))
-      (goto-char (point-min))
-      (search-forward "Related tweet")
-      (let ((label-position (match-beginning 0)))
-        (should (chirp-test--face-member-p
-                 'chirp-thread-related-context
-                 (get-text-property label-position 'face)))
-        (search-forward "Alice @alice")
-        (should (< label-position (match-beginning 0)))))))
-
 (ert-deftest chirp-render-thread-reply-highlights-reply-handle ()
   "Thread reply context should highlight only the target handle."
   (let ((tweet '(:kind tweet

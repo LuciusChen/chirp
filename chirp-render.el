@@ -95,7 +95,7 @@
 
 (defface chirp-thread-related-context
   '((t :inherit (bold font-lock-keyword-face)))
-  "Face used for related-tweet context lines in thread views."
+  "Face used for the related tweets heading in thread views."
   :group 'chirp)
 
 (defconst chirp-render-list-reply-prefix "  "
@@ -1379,11 +1379,6 @@ reply with its matched rule."
                                       'chirp-thread-reply-context-face))
     (when reply-parent
       (chirp-render--insert-list-reply-context tweet reply-parent))
-    (when (and show-reply-context
-               (eq (plist-get tweet :timeline-context) 'related))
-      (insert (propertize "Related tweet"
-                          'face 'chirp-thread-related-context))
-      (insert "\n"))
     (when retweeted-by
       (insert (chirp-render--retweet-icon 'chirp-social-context-face "⇄")
               (propertize " retweeted by " 'face 'chirp-social-context-face))
@@ -1474,6 +1469,15 @@ The first post in TAIL is the last previously displayed post."
       (save-excursion
         (goto-char (point-max))
         (chirp-render-insert-tweet-list (cdr tail) (car tail))))))
+
+(defun chirp-render-insert-related-heading ()
+  "Insert the centered heading for a thread's related tweets."
+  (let* ((rule (propertize "──" 'face 'shadow))
+         (label (concat rule "  " (propertize "Related tweets" 'face 'chirp-thread-related-context)
+                        "  " rule)))
+    (insert (propertize " " 'chirp-related-heading t
+                        'display `(space :align-to (- center (,(/ (string-width label) 2.0) . width))))
+            label "\n")))
 
 (defun chirp-render-insert-filter-toggle (count expanded)
   "Insert the control for COUNT filtered replies, currently shown if EXPANDED."
