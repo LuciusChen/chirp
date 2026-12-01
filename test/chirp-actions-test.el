@@ -1373,6 +1373,24 @@ Return a list of (compose source foreign)."
       (when (buffer-live-p source) (kill-buffer source))
       (when (file-exists-p file) (delete-file file)))))
 
+(ert-deftest chirp-compose-attachments-pad-graphical-thumbnails ()
+  "Compose attachment previews should add vertical spacing on graphical displays."
+  (let ((chirp-compose-attachments '("/tmp/one.png" "/tmp/two.png"))
+        (chirp-compose-temp-attachments nil))
+    (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) t))
+              ((symbol-function 'create-image) (lambda (&rest _) nil)))
+      (let* ((text (chirp-compose--attachments-string))
+             (first-nl (string-match "\n" text))
+             (second-nl (string-match "\n" text (1+ first-nl))))
+        (should (equal (get-text-property first-nl 'line-spacing text)
+                       chirp-render-media-line-spacing))
+        (should (equal (get-text-property second-nl 'line-spacing text)
+                       chirp-render-media-line-spacing))))
+    (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) nil)))
+      (let* ((text (chirp-compose--attachments-string))
+             (first-nl (string-match "\n" text)))
+        (should-not (get-text-property first-nl 'line-spacing text))))))
+
 (ert-deftest chirp-compose-cancel-confirms-only-for-nonempty-drafts ()
   "Cancelling an empty draft should not prompt, while non-empty drafts should confirm."
   (pcase-let ((`(,empty . ,source-a) (chirp-test--make-compose-buffer "   "))

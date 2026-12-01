@@ -672,29 +672,32 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 (defun chirp-compose--attachments-string ()
   "Return the read-only attachment section, or nil when none are attached."
   (when chirp-compose-attachments
-    (concat
-     (propertize (format "Images (%d/4)" (length chirp-compose-attachments))
-                 'face 'bold)
-     (propertize "  ·  C-c C-d remove" 'face 'shadow)
-     "\n"
-     (mapconcat
-      #'identity
-      (cl-loop for path in chirp-compose-attachments
-               for index from 1
-               for temp-p = (member path chirp-compose-temp-attachments)
-               for label = (if temp-p
-                               (format "Clipboard image (%s)"
-                                       (upcase (or (file-name-extension path) "img")))
-                             (file-name-nondirectory path))
-               collect
-               (concat (when (display-images-p)
-                         (when-let* ((image (ignore-errors
-                                              (create-image path nil nil :max-width 80 :max-height 48))))
-                           (propertize " " 'display image)))
-                       (propertize (format "  [%d] %s" index label)
-                                   'help-echo (abbreviate-file-name path))))
-      "\n")
-     "\n")))
+    (let ((newline (if (display-images-p)
+                       (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
+                     "\n")))
+      (concat
+       (propertize (format "Images (%d/4)" (length chirp-compose-attachments))
+                   'face 'bold)
+       (propertize "  ·  C-c C-d remove" 'face 'shadow)
+       newline
+       (mapconcat
+        #'identity
+        (cl-loop for path in chirp-compose-attachments
+                 for index from 1
+                 for temp-p = (member path chirp-compose-temp-attachments)
+                 for label = (if temp-p
+                                 (format "Clipboard image (%s)"
+                                         (upcase (or (file-name-extension path) "img")))
+                               (file-name-nondirectory path))
+                 collect
+                 (concat (when (display-images-p)
+                           (when-let* ((image (ignore-errors
+                                                (create-image path nil nil :max-width 80 :max-height 48))))
+                             (propertize " " 'display image)))
+                         (propertize (format "  [%d] %s" index label)
+                                     'help-echo (abbreviate-file-name path))))
+        newline)
+       "\n"))))
 
 (defun chirp-compose--footer-string ()
   "Return the read-only footer shown after the compose body."

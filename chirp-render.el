@@ -101,6 +101,20 @@
 (defconst chirp-render-list-reply-prefix "  "
   "Indentation used for direct replies to the previous visible tweet.")
 
+(defconst chirp-render-media-line-spacing 0.25
+  "Vertical spacing around graphical media rows, relative to default line height.")
+
+(defun chirp-render--pad-before-media ()
+  "Add vertical spacing on the preceding text line before graphical media."
+  (let ((prev (1- (point))))
+    (when (and (> prev (point-min))
+               (eq (char-after prev) ?\n)
+               (not (eq (char-after (1- prev)) ?\n))
+               (not (get-text-property prev 'line-spacing))
+               (not (eq (get-text-property prev 'line-height) t)))
+      (put-text-property prev (point) 'line-spacing
+                         chirp-render-media-line-spacing))))
+
 (defface chirp-social-context-face
   '((t :inherit shadow))
   "Face used for home/following social context lines."
@@ -546,9 +560,7 @@ A QUOTED card opens its post so the parent remains in view."
                (when-let* ((url (plist-get tweet :article-cover-url)))
                  (chirp-render--insert-card-image
                   url prefix (min width (max 1 chirp-media-strip-max-width)))))
-          (progn
-            (insert (propertize "\n" 'line-height 0.45))
-            (setq text-start (point)))
+          (setq text-start (point))
         (chirp-render--insert-face-text "X Article" 'chirp-meta-face))
       (when (and title (not (equal title (plist-get tweet :text))))
         (chirp-render--insert-face-text (chirp-render--article-card-text title columns)
@@ -807,11 +819,17 @@ COVER-WIDTH sizes an article cover to the window at its 5:2 aspect ratio."
                         (when-let* ((room (chirp-render--media-grid-max-width prefix limit)))
                           (min limit room))))
              (left (and width (< width natural) (/ (- natural width) 2))))
-        (dolist (slice (plist-get cell :rows))
-          (when left
-            (pcase-let ((`((slice ,_ ,y ,_ ,h) ,image) (get-text-property 0 'display slice)))
-              (put-text-property 0 1 'display `((slice ,left ,y ,width ,h) ,image) slice)))
-          (insert slice (propertize "\n" 'line-height t)))
+        (chirp-render--pad-before-media)
+        (cl-loop for tail on (plist-get cell :rows)
+                 for slice = (car tail)
+                 do (when left
+                      (pcase-let ((`((slice ,_ ,y ,_ ,h) ,image)
+                                   (get-text-property 0 'display slice)))
+                        (put-text-property 0 1 'display `((slice ,left ,y ,width ,h) ,image) slice)))
+                 do (insert slice
+                            (if (cdr tail)
+                                (propertize "\n" 'line-height t)
+                              (propertize "\n" 'line-spacing chirp-render-media-line-spacing))))
         t))))
 
 (defun chirp-render--truncate-link-card-text (text max-length)
@@ -973,6 +991,7 @@ Use an avatar-sized heart on graphical displays and a text heart in terminals."
   "Insert an author header with NAME, HANDLE, AVATAR-URL and BLUE-VERIFIED-P."
   (let ((start (point)))
     (when-let* ((size (chirp-render--author-avatar-size)))
+      (chirp-render--pad-before-media)
       (chirp-render--insert-avatar avatar-url size)
       (insert " "))
     (insert (chirp-render-account-label (or name handle "Unknown") 'chirp-author-face
@@ -1232,6 +1251,8 @@ With INLINE, omit the final newline.  Return non-nil if anything was inserted."
                      prefix (- (* (length actors) (+ size gap)) gap))))
            (capacity (if images (if width (/ (+ width gap) (+ size gap)) 0) (length actors)))
            (space (if images (propertize " " 'display `(space :width (,gap))) " ")))
+      (when (and images (not inline) (> capacity 0))
+        (chirp-render--pad-before-media))
       (cl-loop for actor in actors repeat capacity
                for handle = (plist-get actor :handle)
                unless (= (point) start) do (insert space)
@@ -1243,7 +1264,10 @@ With INLINE, omit the final newline.  Return non-nil if anything was inserted."
                                'chirp-handle-face (plist-get actor :blue-verified-p))))
                     (chirp-render--mark-author-region from (point) handle)))
       (when (> (point) start)
-        (unless inline (insert "\n"))
+        (unless inline
+          (insert (if images
+                      (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
+                    "\n")))
         (chirp-render-indent start (point) prefix)
         t))))
 
@@ -1330,7 +1354,9 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
        (let ((start (point))
              (prefix (if (and prefix prefix-face) (propertize prefix 'face prefix-face) prefix)))
          (if (and chirp-show-tweet-media (display-images-p))
-             (chirp-render--insert-media-grid media-list prefix)
+             (progn
+               (chirp-render--pad-before-media)
+               (chirp-render--insert-media-grid media-list prefix))
            (cl-loop for media in media-list for index from 0
                     do (unless (zerop index) (insert "\n"))
                     do (let ((from (point)))
@@ -1393,7 +1419,9 @@ reply with its matched rule."
     (when-let* ((view-count (plist-get tweet :view-count)))
       (insert (propertize (if created-at " · " "  ") 'face 'chirp-meta-face))
       (insert (chirp-render--metric-string 'view view-count)))
-    (insert (if avatar-size (propertize "\n" 'line-spacing 4) "\n"))
+    (insert (if avatar-size
+                (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
+              "\n"))
     (when (and show-reply-context (not reply-parent))
       (if-let* ((target (plist-get tweet :reply-to-handle)))
           (progn
@@ -1497,10 +1525,13 @@ The first post in TAIL is the last previously displayed post."
 (defun chirp-render--insert-user-summary (user)
   "Draw the summary for USER."
   (let* ((start (point))
-         (prefix (chirp-render--author-prefix (chirp-render--author-avatar-size))))
+         (avatar-size (chirp-render--author-avatar-size))
+         (prefix (chirp-render--author-prefix avatar-size)))
     (chirp-render-insert-author (plist-get user :name) (plist-get user :handle)
                                 (plist-get user :avatar-url) (plist-get user :blue-verified-p))
-    (insert "\n")
+    (insert (if avatar-size
+                (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
+              "\n"))
     (when-let* ((bio (plist-get user :bio)))
       (unless (string-empty-p bio)
         (chirp-render--insert-filled-text bio)))
