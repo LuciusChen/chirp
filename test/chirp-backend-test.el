@@ -12,6 +12,9 @@
 (require 'ert)
 (require 'hex-util)
 (require 'cl-lib)
+(require 'chirp-test-helpers
+         (expand-file-name "chirp-test-helpers"
+                           (file-name-directory (or load-file-name byte-compile-current-file buffer-file-name))))
 (require 'chirp-backend)
 (require 'chirp-x-cookies)
 (require 'chirp)
@@ -1811,5 +1814,346 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
             (should (eq uploaded (not (null operation))))
             (should (eq (stringp failure) (null operation)))))
       (delete-file file))))
+
+(ert-deftest chirp-backend-tweet-weighted-length-avoids-redos-and-decimals ()
+  "URL length counting should stay linear on long text and ignore decimals."
+  (let ((t0 (float-time)))
+    (should (= (chirp-backend-tweet-weighted-length (make-string 25000 ?a)) 25000))
+    (should (= (chirp-backend-tweet-weighted-length
+                (apply #'concat (make-list 5000 "a-")))
+               10000))
+    (should (< (- (float-time) t0) 0.5)))
+  (should (= (chirp-backend-tweet-weighted-length "3.14") 4))
+  (should (= (chirp-backend-tweet-weighted-length "Emacs 29.1") 10))
+  (should (= (chirp-backend-tweet-weighted-length "init.el") 7))
+  (should (= (chirp-backend-tweet-weighted-length "30.x的新特性") 12))
+  (should (= (chirp-backend-tweet-weighted-length "foo@bar.com") 11))
+  (should (= (chirp-backend-tweet-weighted-length "first.last@example.com") 22))
+  (should (= (chirp-backend-tweet-weighted-length "name.al+lastname@foo.com") 24))
+  (should (= (chirp-backend-tweet-weighted-length "#test.com @test.com $TVI.CA") 27))
+  (should (= (chirp-backend-tweet-weighted-length "foo.bar123") 10))
+  (should (= (chirp-backend-tweet-weighted-length "foo.中国123") 11))
+  (should (= (chirp-backend-tweet-weighted-length "visit example.com/foo") 29))
+  (should (= (chirp-backend-tweet-weighted-length "example.com/@alice") 23))
+  (should (= (chirp-backend-tweet-weighted-length "example.com的文章") 29))
+  (should (= (chirp-backend-tweet-weighted-length "看example.com的文章") 31))
+  (should (= (chirp-backend-tweet-weighted-length "example.xn--fiqs8s") 23))
+  (should (= (chirp-backend-tweet-weighted-length "example.xn--fiqs8s的文章") 29))
+  (should (= (chirp-backend-tweet-weighted-length "example.xn--vermgensberatung-pwb/path") 23))
+  (should (= (chirp-backend-tweet-weighted-length "example.中国") 23))
+  (should (= (chirp-backend-tweet-weighted-length "example.中国的文章") 29))
+  (should (= (chirp-backend-tweet-weighted-length "sub.example.中国") 23))
+  ;; Official twitter-text conformance cases: CJK adjacency, Unicode paths,
+  ;; accented/underscore/symbol hosts, newlines, TLD validation, and t.co rules.
+  (cl-flet ((extract (text)
+              (mapcar (lambda (span) (substring text (car span) (cdr span)))
+                      (chirp-backend--tweet-url-spans text))))
+    (should (equal (extract "http://twitter.com/これは日本語です。example.com中国語http://t.co/abcde한국twitter.comテストexample2.comテストhttp://twitter.com/abcde")
+                   '("http://twitter.com/" "example.com" "http://t.co/abcde"
+                     "twitter.com" "example2.com" "http://twitter.com/abcde")))
+    (should (equal (extract "test http://example.comだよね.comtest/hogehoge")
+                   '("http://example.com")))
+    (should (equal (extract "foo.baz foo.co.jp www.xxxxxxx.baz www.foo.co.uk init.el foo.jp")
+                   '("foo.co.jp" "www.foo.co.uk" "foo.jp")))
+    (should (equal (extract "example.comてすとですtwitter.みんなです")
+                   '("example.com" "twitter.みんな")))
+    (should (equal (extract "Go to https://en.m.wikipedia.org/wiki/Hatfield–McCoy_feud please")
+                   '("https://en.m.wikipedia.org/wiki/Hatfield–McCoy_feud")))
+    (should (equal (extract "Go to http://twitter.com/Русские_слова")
+                   '("http://twitter.com/Русские_слова")))
+    (should (equal (extract "test ELPAÍS.com http://sub_domain-dash.twitter.com http://✪df.ws/ejp")
+                   '("ELPAÍS.com" "http://sub_domain-dash.twitter.com" "http://✪df.ws/ejp")))
+    (should (equal (extract "http://example.com/path\nexample.com/path\nit.so")
+                   '("http://example.com/path" "example.com/path" "it.so")))
+    (should (equal (extract "http://t.co/pbY2NfTZ's http://t.co/FNkPfmii- http://t.co/8t7G3ddS#a https://t.co/UqIyJAJTfo?amp=1 https://t.co/asdfdf?a=b#123 http://t.co/abcdefghijklmnopqrstuvwxyz012345678901234")
+                   '("http://t.co/pbY2NfTZ" "http://t.co/FNkPfmii"
+                     "http://t.co/8t7G3ddS" "https://t.co/UqIyJAJTfo?amp=1"
+                     "https://t.co/asdfdf?a=b#123")))
+    (should-not (extract "http://xn--はじめよう.com/index.html http://twitter-.com http://trailingunderscore.twitter_.com http://127.0.0.1:8080/index.html")))
+  ;; Compose routing across 280 for IDN/CJK, Wikipedia en-dash, t.co params,
+  ;; non-TLD filenames (init.el), bare query strings, IPv4, fullwidth stops,
+  ;; and Punycode > 63-byte host labels.
+  (let* ((jp-prefix (apply #'concat (make-list 12 "あいうえおかきくけこ")))
+         (jp-host-5 (apply #'concat (make-list 5 "あいうえおかきくけこ")))
+         (short-draft (concat (make-string 255 ?a) " example.xn--fiqs8s"))
+         (limit-draft (concat (make-string 256 ?a) " example.xn--fiqs8s"))
+         (tco-param-draft (concat (make-string 256 ?a) " https://t.co/UqIyJAJTfo?amp=1"))
+         (filename-draft (concat (make-string 269 ?a) " init.el"))
+         (wiki-short-draft (concat (make-string 255 ?a) " https://en.m.wikipedia.org/wiki/Hatfield–McCoy_feud"))
+         (puny-valid-draft (concat jp-prefix " http://" jp-host-5 "あい.com"))
+         (puny-over-draft (concat jp-prefix " http://" jp-host-5 "あいう.com"))
+         (bare-query-draft (concat (make-string 256 ?a) " www.example.com?foo=bar"))
+         (ipv4-draft (concat (make-string 256 ?a) " http://127.0.0.1:8080/index.html"))
+         (fullwidth-stop-draft (concat (make-string 252 ?a) " https://例子.com。版本2.0"))
+         (idn-long-draft (concat (make-string 259 ?a) " example.中国"))
+         (idn-cjk-long-draft (concat (make-string 254 ?a) " example.中国的文章"))
+         (cjk-long-draft (concat (make-string 254 ?a) " example.com的文章"))
+         operations)
+    (should (= (chirp-backend-tweet-weighted-length short-draft) 279))
+    (should (= (chirp-backend-tweet-weighted-length limit-draft) 280))
+    (should (= (chirp-backend-tweet-weighted-length tco-param-draft) 280))
+    (should (= (chirp-backend-tweet-weighted-length filename-draft) 277))
+    (should (= (chirp-backend-tweet-weighted-length wiki-short-draft) 279))
+    (should (= (chirp-backend-tweet-weighted-length puny-valid-draft) 264))
+    (should (= (chirp-backend-tweet-weighted-length puny-over-draft) 358))
+    (should (= (chirp-backend-tweet-weighted-length bare-query-draft) 288))
+    (should (= (chirp-backend-tweet-weighted-length ipv4-draft) 289))
+    (should (= (chirp-backend-tweet-weighted-length fullwidth-stop-draft) 285))
+    (should (= (chirp-backend-tweet-weighted-length idn-long-draft) 283))
+    (should (= (chirp-backend-tweet-weighted-length idn-cjk-long-draft) 284))
+    (should (= (chirp-backend-tweet-weighted-length cjk-long-draft) 284))
+    (cl-letf (((symbol-function 'chirp-x-graphql-request)
+               (lambda (op _vars _ok &rest _) (push (plist-get op :name) operations))))
+      (dolist (text (list short-draft tco-param-draft filename-draft
+                          wiki-short-draft puny-valid-draft
+                          puny-over-draft bare-query-draft ipv4-draft
+                          fullwidth-stop-draft idn-long-draft
+                          idn-cjk-long-draft cjk-long-draft))
+        (chirp-backend-compose :kind 'post :text text :callback #'ignore))
+      (should (equal (nreverse operations)
+                     '("CreateTweet" "CreateTweet" "CreateTweet"
+                       "CreateTweet" "CreateTweet"
+                       "CreateNoteTweet" "CreateNoteTweet" "CreateNoteTweet"
+                       "CreateNoteTweet" "CreateNoteTweet"
+                       "CreateNoteTweet" "CreateNoteTweet"))))))
+
+(ert-deftest chirp-x-redacts-all-error-paths-and-formats-percent-safely ()
+  "HTTP errors from url.el should redact inline tokens and survive literal %."
+  (let (reported)
+    (cl-letf (((symbol-function 'chirp-x-credentials)
+               (lambda () '(:auth-token "secret-tok" :ct0 "secret-ct0" :bearer-token "pub")))
+              ((symbol-function 'message)
+               (lambda (fmt &rest args) (setq reported (apply #'format fmt args))))
+              ((symbol-function 'url-retrieve)
+               (lambda (_url cb &rest _)
+                 (with-current-buffer (generate-new-buffer " *chirp err*")
+                   (funcall cb '(:error (error "Failed %20 auth_token=secret-tok; ct0=secret-ct0 Bearer tok123")))))))
+      (chirp-x--request "https://x.com/i/api/graphql/id/HomeTimeline" 'get #'ert-fail))
+    (should (string-match-p "%20" reported))
+    (should-not (string-match-p "secret-tok\\|secret-ct0\\|tok123" reported)))
+  (should (equal (chirp-redact-http-error
+                  "X request failed: Multibyte text in HTTP request: Cookie: auth_token=abc")
+                 "X request encoding error")))
+
+(ert-deftest chirp-x-transaction-clear-cache-and-coalesced-waiters ()
+  "Coalesced transaction waiters should survive one failing listener and clear-cache."
+  (let* ((html (chirp-backend-test--transaction-html))
+         (script "parseInt(k[1], 16); parseInt(k[2], 16); parseInt(k[3], 16); parseInt(k[4], 16);")
+         (creds '(:auth-token "tok" :ct0 "csrf" :bearer-token "pub"))
+         second-got
+         pending-cb)
+    (cl-letf (((symbol-function 'display-warning) #'ignore)
+              ((symbol-function 'url-retrieve)
+               (lambda (url cb &rest _)
+                 (let ((buf (generate-new-buffer " *chirp tx-race*")))
+                   (with-current-buffer buf
+                     (setq-local url-http-response-status 200)
+                     (insert "\n")
+                     (setq-local url-http-end-of-headers (copy-marker (1- (point))))
+                     (insert (if (string-prefix-p "https://x.com/" url) html script)))
+                   (if (string-prefix-p "https://x.com/" url)
+                       (with-current-buffer buf (funcall cb nil))
+                     (setq pending-cb (lambda () (with-current-buffer buf (funcall cb nil)))))))))
+      (chirp-x-transaction-prepare creds "UA" (lambda (_m) (error "boom")) #'ert-fail)
+      (chirp-x-transaction-prepare creds "UA" (lambda (m) (setq second-got m)) #'ert-fail)
+      ;; Clear cache mid-flight: in-flight settle must not repopulate cache.
+      (chirp-x-transaction-clear-cache)
+      (funcall pending-cb)
+      (should second-got)
+      (should-not chirp-x-transaction--cache))))
+
+(ert-deftest chirp-x-feature-overrides-preserve-json-false ()
+  "Feature overrides should merge `t' and `:json-false' into GraphQL features."
+  (let ((chirp-x-feature-overrides '(("existing" . :json-false) ("added" . t))))
+    (should (equal (chirp-x--operation-features
+                    '(:features (("existing" . t) ("kept" . t) ("omitted" . nil))))
+                   '(("kept" . t) ("existing" . :json-false) ("added" . t))))))
+
+(ert-deftest chirp-x-upload-media-polls-processing-info ()
+  "Media upload should poll async processing_info and settle cleanly."
+  (let* ((file (make-temp-file "chirp-gif-" nil ".gif"))
+         (statuses '("pending" "succeeded"))
+         (material (list :key (make-string 48 ?a) :animation "1234abcd"))
+         done)
+    (unwind-protect
+        (progn
+          (write-region "GIF89a" nil file nil 'silent)
+          (cl-letf (((symbol-function 'chirp-x-credentials)
+                     (lambda () '(:auth-token "a" :ct0 "c" :bearer-token "b")))
+                    ((symbol-function 'chirp-x-transaction-prepare)
+                     (lambda (_c _u cb _e) (funcall cb material)))
+                    ((symbol-function 'run-at-time)
+                     (lambda (_delay _rep fn &rest args) (apply fn args)))
+                    ((symbol-function 'chirp-x--request)
+                     (lambda (url method cb &rest opts)
+                       (let ((data (or (plist-get opts :data) "")))
+                         (cond
+                          ((eq method 'get)
+                           (should (string-match-p "command=STATUS" url))
+                           (funcall cb `((processing_info . ((state . ,(pop statuses))
+                                                             (check_after_secs . 1))))))
+                          ((string-prefix-p "command=INIT" data)
+                           (should (string-match-p "media_category=tweet_gif" data))
+                           (funcall cb '((media_id_string . "99"))))
+                          ((string-prefix-p "command=FINALIZE" data)
+                           (funcall cb '((processing_info . ((state . "in_progress")
+                                                             (check_after_secs . 1))))))
+                          (t (funcall cb nil)))))))
+            (chirp-x-upload-media file (lambda (id) (setq done id)) :errback #'ert-fail)
+            (should (equal done "99"))))
+      (delete-file file))))
+
+(ert-deftest chirp-x-cookies-keychain-and-derived-key-caching ()
+  "Chromium decryption should derive PBKDF2-SHA1 once per profile and support Linux keychains."
+  (let ((system-type 'gnu/linux)
+        calls)
+    (cl-letf (((symbol-function 'executable-find)
+               (lambda (name) (and (equal name "kwallet-query") "/usr/bin/kwallet-query")))
+              ((symbol-function 'chirp-x-cookies--process-output)
+               (lambda (prog &rest args) (push (cons prog args) calls) "kw-secret")))
+      (should (equal (chirp-x-cookies--chromium-secret
+                      '(:label "Chrome" :secret-app "chrome"
+                        :kwallet-folder "Chrome Keys" :kwallet-entry "Chrome Safe Storage")
+                      "v11")
+                     '("kw-secret" . 1)))
+      (should (equal (chirp-x-cookies--chromium-secret '(:label "Chrome") "v10")
+                     '("peanuts" . 1)))))
+  (let ((system-type 'darwin))
+    (cl-letf (((symbol-function 'chirp-x-cookies--process-output)
+               (lambda (prog &rest args)
+                 (and (equal prog "/usr/bin/security")
+                      (member "Dia Storage" args)
+                      "mac-secret"))))
+      (should (equal (chirp-x-cookies--chromium-secret
+                      '(:label "Dia" :keychain-services ("Dia Safe Storage" "Dia Storage"))
+                      "v10")
+                     '("mac-secret" . 1003)))))
+  (skip-unless (and (fboundp 'gnutls-ciphers) (assq 'AES-128-CBC (gnutls-ciphers))))
+  (let ((pbkdf2-calls 0)
+        (orig-pbkdf2 (symbol-function 'chirp-x-cookies--pbkdf2-sha1))
+        (secret-cache (list nil))
+        (blob (concat "v10" (decode-hex-string "c9c67cb09644de24b5e44e493895db8b"))))
+    (cl-letf (((symbol-function 'chirp-x-cookies--chromium-secret)
+               (lambda (&rest _) '("peanuts" . 1)))
+              ((symbol-function 'chirp-x-cookies--pbkdf2-sha1)
+               (lambda (&rest args) (cl-incf pbkdf2-calls) (apply orig-pbkdf2 args))))
+      (should (equal (chirp-x-cookies--resolve-chromium-row
+                      (list ".x.com" "auth_token" "" blob 0) '(:label "Chrome") secret-cache)
+                     "tok-legacy-123"))
+      (should (equal (chirp-x-cookies--resolve-chromium-row
+                      (list ".x.com" "ct0" "" blob 0) '(:label "Chrome") secret-cache)
+                     "tok-legacy-123"))
+      (should (= pbkdf2-calls 1)))))
+
+(ert-deftest chirp-backend-invalidation-prevents-stale-inflight-caching ()
+  "Invalidating a key mid-flight should notify waiters without caching stale data."
+  (let ((chirp-backend-read-cache-ttl 60)
+        deliver received (fetches 0))
+    (cl-letf (((symbol-function 'chirp-x-session-key) (lambda (&optional _) "s1")))
+      (chirp-backend--cached-read
+       '(:article "42")
+       (lambda (ok _err) (cl-incf fetches) (setq deliver ok))
+       (lambda (val _env) (push val received)))
+      (chirp-backend-invalidate-article "42")
+      (funcall deliver "stale" nil)
+      (should (equal received '("stale")))
+      (chirp-backend--cached-read
+       '(:article "42")
+       (lambda (ok _err) (cl-incf fetches) (funcall ok "fresh" nil))
+       (lambda (val _env) (push val received)))
+      (should (= fetches 2))
+      (should (equal received '("fresh" "stale"))))))
+
+(ert-deftest chirp-backend-invalidation-detaches-inflight-read-for-manual-refresh ()
+  "Refreshing after invalidation must start a fresh fetch instead of coalescing."
+  (let ((chirp-backend-read-cache-ttl 60)
+        deliver-old deliver-new first-result second-result third-result (fetches 0))
+    (cl-letf (((symbol-function 'chirp-x-session-key) (lambda (&optional _) "s1")))
+      (chirp-backend--cached-read
+       '(:thread "123" 20 nil)
+       (lambda (ok _err) (cl-incf fetches) (setq deliver-old ok))
+       (lambda (val _env) (setq first-result val)))
+      (chirp-backend-invalidate-thread "123")
+      (chirp-backend--cached-read
+       '(:thread "123" 20 nil)
+       (lambda (ok _err) (cl-incf fetches) (setq deliver-new ok))
+       (lambda (val _env) (setq second-result val)))
+      (should (= fetches 2))
+      ;; Old in-flight read returns first: must not serve refresh caller or cache.
+      (funcall deliver-old "stale" nil)
+      (should (equal first-result "stale"))
+      (should-not second-result)
+      (should-not (gethash '(:thread "123" 20 nil) chirp-backend--read-cache))
+      ;; New refresh read returns and populates cache for subsequent readers.
+      (funcall deliver-new "fresh" nil)
+      (should (equal second-result "fresh"))
+      (chirp-backend--cached-read
+       '(:thread "123" 20 nil)
+       (lambda (_ok _err) (cl-incf fetches))
+       (lambda (val _env) (setq third-result val)))
+      (should (= fetches 2))
+      (should (equal third-result "fresh"))
+      ;; Session change discards in-flight callbacks completely.
+      (let (stale-session-result deliver-session)
+        (chirp-backend-invalidate-thread "123")
+        (chirp-backend--cached-read
+         '(:thread "123" 20 nil)
+         (lambda (ok _err) (setq deliver-session ok))
+         (lambda (val _env) (setq stale-session-result val)))
+        (chirp-backend-clear-cache t)
+        (funcall deliver-session "wrong-account" nil)
+        (should-not stale-session-result)))))
+
+(ert-deftest chirp-backend-invalidation-preserves-cache-for-unrelated-inflight-read ()
+  "Refreshing thread A must not stop an unrelated in-flight thread B from caching."
+  (let ((chirp-backend-read-cache-ttl 60)
+        deliver-b first-b second-b (fetches-b 0))
+    (cl-letf (((symbol-function 'chirp-x-session-key) (lambda (&optional _) "s1")))
+      (chirp-backend--cached-read
+       '(:thread "B" 20 nil)
+       (lambda (ok _err) (cl-incf fetches-b) (setq deliver-b ok))
+       (lambda (val _env) (setq first-b val)))
+      (chirp-backend-invalidate-thread "A")
+      (funcall deliver-b "thread-b" nil)
+      (should (equal first-b "thread-b"))
+      (chirp-backend--cached-read
+       '(:thread "B" 20 nil)
+       (lambda (_ok _err) (cl-incf fetches-b))
+       (lambda (val _env) (setq second-b val)))
+      (should (= fetches-b 1))
+      (should (equal second-b "thread-b")))))
+
+(ert-deftest chirp-test-helpers-isolate-only-chirp-and-test-timers ()
+  "Test isolation must clean Chirp normal/idle timers without touching other timers."
+  (let (unrelated-trigger unrelated-normal unrelated-idle chirp-normal chirp-idle)
+    (unwind-protect
+        (progn
+          (setq unrelated-trigger
+                (run-at-time
+                 0 nil
+                 (lambda ()
+                   (setq unrelated-normal (run-at-time 60 nil #'ignore))
+                   (setq unrelated-idle (run-with-idle-timer 60 nil #'ignore)))))
+          (let ((inner
+                 (make-ert-test
+                  :name 'chirp-test-helpers--inner-timer-probe
+                  :body
+                  (lambda ()
+                    (setq chirp-normal (run-at-time 60 nil #'ignore))
+                    (setq chirp-idle (run-with-idle-timer 60 nil #'ignore))
+                    (let ((deadline (+ (float-time) 2)))
+                      (while (and (not unrelated-idle) (< (float-time) deadline))
+                        (accept-process-output nil 0.01)))))))
+            (ert-run-test inner))
+          (should (timerp unrelated-normal))
+          (should (timerp unrelated-idle))
+          (should (memq unrelated-normal timer-list))
+          (should (memq unrelated-idle timer-idle-list))
+          (should-not (memq chirp-normal timer-list))
+          (should-not (memq chirp-idle timer-idle-list)))
+      (dolist (tm (list unrelated-trigger unrelated-normal unrelated-idle
+                        chirp-normal chirp-idle))
+        (when (timerp tm)
+          (ignore-errors (cancel-timer tm)))))))
 
 ;;; chirp-backend-test.el ends here

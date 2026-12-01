@@ -1,4 +1,4 @@
-;;; chirp-actions.el --- Transient write actions for chirp -*- lexical-binding: t; -*-
+;;; chirp-actions.el --- Compose and interactive actions for chirp -*- lexical-binding: t; -*-
 
 ;; Copyright (C) 2026 Lucius Chen
 ;; SPDX-License-Identifier: MIT
@@ -20,7 +20,6 @@
 (require 'chirp-spam-rules)
 (require 'chirp-timeline)
 (require 'chirp-thread)
-(declare-function chirp "chirp" ())
 (declare-function chirp-me "chirp" ())
 (declare-function chirp-profile "chirp" (handle))
 (declare-function chirp-logout "chirp" ())
@@ -423,6 +422,14 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 (defvar chirp-actions--block-states (make-hash-table :test #'equal)
   "Confirmed or pending changes keyed by view session and author handle.")
 
+(defvar chirp-actions--last-sent nil
+  "Cons of (SESSION . TWEET-ID) for the most recent confirmed post.")
+
+(defun chirp-actions-reset-session ()
+  "Clear per-session action state and cached block overrides."
+  (clrhash chirp-actions--block-states)
+  (setq chirp-actions--last-sent nil))
+
 (defun chirp-actions--block-state (key)
   "Return the most recent block state for the author at point with KEY."
   (gethash key chirp-actions--block-states (plist-get (chirp-entry-at-point) :block-state)))
@@ -446,7 +453,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
         (message "Updating block for @%s…" handle)
       (cl-labels
           ((restore ()
-             (if previous (puthash key previous chirp-actions--block-states)
+             (if previous
+                 (chirp-cache-put key previous chirp-actions--block-states)
                (remhash key chirp-actions--block-states)))
            (fail (reason)
              (restore)
@@ -454,11 +462,12 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
            (submit (unblock)
              (if (not (equal session (chirp-x-session-key)))
                  (progn (fail "X account changed") nil)
-               (puthash key 'pending chirp-actions--block-states)
+               (chirp-cache-put key 'pending chirp-actions--block-states)
                (chirp-actions--perform
                 (list (if unblock "unblock" "block") handle)
                 (lambda (_data _envelope)
-                  (puthash key (if unblock 'unblocked 'blocked) chirp-actions--block-states)
+                  (chirp-cache-put key (if unblock 'unblocked 'blocked)
+                                   chirp-actions--block-states)
                   (chirp-timeline-reload-primary)
                   (when (and (eq buffer (window-buffer (selected-window)))
                              (not (chirp--persistent-timeline-buffer-p buffer)))
@@ -482,7 +491,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
         (condition-case err
             (if state
                 (confirm-and-submit state)
-              (puthash key 'pending chirp-actions--block-states)
+              (chirp-cache-put key 'pending chirp-actions--block-states)
               (chirp-backend-block-state
                handle
                (lambda (current) (confirm-and-submit current t))
@@ -840,7 +849,7 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))
         (coding-system-for-write 'binary))
     (with-temp-buffer
       (set-buffer-multibyte nil)
-      (let ((status (apply #'process-file program nil (current-buffer) nil args)))
+      (let ((status (apply #'process-file program nil (list (current-buffer) nil) nil args)))
         (when (and (numberp status)
                    (zerop status)
                    (> (buffer-size) 0))
@@ -960,9 +969,6 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
 (defun chirp-compose--body-text ()
   "Return the current compose body."
   (string-trim (chirp-compose--current-body)))
-
-(defvar chirp-actions--last-sent nil
-  "Session and ID of the most recently confirmed post.")
 
 ;;;###autoload
 (defun chirp-open-last-sent ()

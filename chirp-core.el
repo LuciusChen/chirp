@@ -820,27 +820,53 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
    (chirp--timeline-exhausted-p (message "No older posts."))
    (t (user-error "Current view does not support loading more posts"))))
 
+(defvar-local chirp--scroll-timer nil
+  "Coalesced timer checking whether scrolled windows reached the load zone.")
+
+(defvar-local chirp--scroll-windows nil
+  "Pending `(CURSOR . WINDOWS)' awaiting a deferred scroll load check.")
+
 (defun chirp--observe-scroll (window _start)
   "Check WINDOW for older entries after redisplay computes its visible end."
   (when (and chirp-auto-load-distance chirp--timeline-load-more-function
              chirp--timeline-next-cursor
              (not (equal chirp--timeline-next-cursor (car chirp--auto-page-attempt))))
-    (run-at-time 0 nil #'chirp--load-visible-page window (current-buffer)
-                 chirp--timeline-next-cursor)))
+    (let ((cursor chirp--timeline-next-cursor))
+      (if (and (timerp chirp--scroll-timer)
+               (equal cursor (car chirp--scroll-windows)))
+          (cl-pushnew window (cdr chirp--scroll-windows) :test #'eq)
+        (when (timerp chirp--scroll-timer)
+          (cancel-timer chirp--scroll-timer))
+        (setq chirp--scroll-windows (list cursor window)
+              chirp--scroll-timer
+              (run-at-time 0 nil #'chirp--load-visible-page nil (current-buffer)
+                           cursor))))))
 
 (defun chirp--load-visible-page (window buffer cursor)
-  "Load CURSOR if WINDOW still shows BUFFER near its end."
-  (when (and (window-live-p window) (eq (window-buffer window) buffer))
+  "Load CURSOR if WINDOW or any coalesced scrolled window in BUFFER is near end."
+  (when (buffer-live-p buffer)
     (with-current-buffer buffer
-      (when (and chirp-auto-load-distance chirp--timeline-load-more-function
-                 (equal cursor chirp--timeline-next-cursor)
-                 (not chirp--timeline-exhausted-p)
-                 (not (memq chirp--status-kind '(loading error)))
-                 (not (equal cursor (car chirp--auto-page-attempt)))
-                 (not (eq (point-max) (cdr chirp--auto-page-attempt)))
-                 (when-let* ((end (window-end window t)))
-                   (<= (- (point-max) end) chirp-auto-load-distance)))
-        (chirp-load-more :scroll)))))
+      (let ((windows (if window
+                         (list window)
+                       (and (equal cursor (car chirp--scroll-windows))
+                            (cdr chirp--scroll-windows)))))
+        (unless window
+          (setq chirp--scroll-timer nil
+                chirp--scroll-windows nil))
+        (when (and chirp-auto-load-distance chirp--timeline-load-more-function
+                   (equal cursor chirp--timeline-next-cursor)
+                   (not chirp--timeline-exhausted-p)
+                   (not (memq chirp--status-kind '(loading error)))
+                   (not (equal cursor (car chirp--auto-page-attempt)))
+                   (not (eq (point-max) (cdr chirp--auto-page-attempt)))
+                   (cl-some
+                    (lambda (candidate)
+                      (and (window-live-p candidate)
+                           (eq (window-buffer candidate) buffer)
+                           (when-let* ((end (window-end candidate t)))
+                             (<= (- (point-max) end) chirp-auto-load-distance))))
+                    windows))
+          (chirp-load-more :scroll))))))
 
 (defun chirp-page-anchor (buffer anchor)
   "Resolve ANCHOR for a page about to be rendered in BUFFER.
@@ -1157,7 +1183,7 @@ view, cycle that view's subview tab instead."
    ((stringp value)
     (not (null (member (downcase value) '("1" "true" "yes" "on")))))
    ((symbolp value)
-    (not (string= (symbol-name value) "chirp-json-false")))
+    (not (eq value :json-false)))
    (t t)))
 
 (defun chirp-first-nonblank (&rest values)
@@ -1196,18 +1222,30 @@ view, cycle that view's subview tab instead."
               entity)))))
    text t t))
 
+(defun chirp--message-error (text)
+  "Display error TEXT safely in the echo area without format expansion."
+  (message "%s" text))
+
 (defun chirp-redact-http-error (message &optional request)
   "Redact credentials from an HTTP error MESSAGE.
 REQUEST describes the operation in generic error messages."
   (if (not (stringp message))
       (concat (or request "X request") " failed")
     (let ((case-fold-search t))
-      (if (string-match-p "\\`Multibyte text in HTTP request:" message)
+      (if (string-match-p "Multibyte text in HTTP request:" message)
           (concat (or request "X request") " encoding error")
-        (replace-regexp-in-string
-         "^\\(Authorization\\|Cookie\\|X-Csrf-Token\\):[^\r\n]*"
-         "\\1: <redacted>"
-         message)))))
+        (let ((redacted (replace-regexp-in-string
+                         "^\\(Authorization\\|Cookie\\|X-Csrf-Token\\):[^\r\n]*"
+                         "\\1: <redacted>"
+                         message)))
+          (setq redacted (replace-regexp-in-string
+                          "\\b\\(auth_token\\|ct0\\)=[^[:space:];,\"']+"
+                          "\\1=<redacted>"
+                          redacted))
+          (replace-regexp-in-string
+           "\\bBearer[[:space:]]+[[:graph:]]+"
+           "Bearer <redacted>"
+           redacted))))))
 
 (defun chirp-clean-text (value)
   "Normalize VALUE into a human-readable string."
@@ -2031,10 +2069,11 @@ When RERENDER is non-nil, request a lightweight rerender afterwards."
      "src" "uri")
    (lambda (candidate)
      (let ((url (downcase candidate)))
-       (or (string-prefix-p "https://pbs.twimg.com/" url)
-           (string-match-p
-            "\\.\\(?:jpe?g\\|png\\|gif\\|webp\\)\\(?:[?#].*\\)?\\'"
-            url))))))
+       (and (string-match-p "\\`https?://" url)
+            (or (string-prefix-p "https://pbs.twimg.com/" url)
+                (string-match-p
+                 "\\.\\(?:jpe?g\\|png\\|gif\\|webp\\)\\(?:[?#].*\\)?\\'"
+                 url)))))))
 
 (defun chirp--article-entity-map (content-state)
   "Return CONTENT-STATE's Draft.js entity map as a string-keyed alist."

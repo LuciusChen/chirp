@@ -8,6 +8,9 @@
 (require 'ert)
 (require 'cl-lib)
 (require 'transient)
+(require 'chirp-test-helpers
+         (expand-file-name "chirp-test-helpers"
+                           (file-name-directory (or load-file-name byte-compile-current-file buffer-file-name))))
 (require 'chirp-actions)
 (require 'chirp-render)
 
@@ -224,7 +227,9 @@ Return a list of (compose source foreign)."
                       ((symbol-function 'process-file)
                        (lambda (program _in out _display &rest _args)
                          (should (equal program "powershell.exe"))
-                         (with-current-buffer out (insert png))
+                         (should (consp out))
+                         (should-not (cadr out))
+                         (with-current-buffer (car out) (insert png))
                          0)))
               (with-current-buffer compose
                 (call-interactively (key-binding (kbd "C-c C-v")))

@@ -60,6 +60,7 @@
   "Clear Chirp's in-memory caches and optimistic state."
   (chirp-backend-clear-cache t)
   (chirp-notifications-reset)
+  (chirp-actions-reset-session)
   (clrhash chirp-quoted-tweet-cache)
   (clrhash chirp-tweet-state-overrides)
   (setq chirp-pending-tweet-states (make-hash-table :test #'equal)))

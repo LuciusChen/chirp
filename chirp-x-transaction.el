@@ -7,8 +7,8 @@
 
 ;; Pure Emacs Lisp implementation of X's web client transaction protocol,
 ;; adapted from emacs-apps/chirp.  Retrieves verification and animation
-;; metadata through `url.el' with a cookie-scoped in-memory cache so GraphQL
-;; writes include valid `X-Client-Transaction-Id' headers without external
+;; metadata through `url.el' with a cookie-scoped in-memory cache so X API
+;; requests include valid `X-Client-Transaction-Id' headers without external
 ;; dependencies.
 
 ;;; Code:
@@ -39,8 +39,9 @@
   "In-flight preparation entry (COOKIE-HASH . LISTENERS), or nil.")
 
 (defun chirp-x-transaction-clear-cache ()
-  "Clear cached transaction material."
-  (setq chirp-x-transaction--cache nil))
+  "Clear cached and in-flight transaction material."
+  (setq chirp-x-transaction--cache nil
+        chirp-x-transaction--pending nil))
 
 (defun chirp-x-transaction--fail (message)
   "Signal a readable transaction preparation error with MESSAGE."
@@ -407,16 +408,24 @@ error string.  Fresh cookie-scoped cache hits invoke CALLBACK synchronously."
                  (when (eq chirp-x-transaction--pending entry)
                    (setq chirp-x-transaction--pending nil))
                  (dolist (listener listeners)
-                   (funcall (if ok (car listener) (cdr listener)) value))))
+                   (condition-case err
+                       (funcall (if ok (car listener) (cdr listener)) value)
+                     (error
+                      (display-warning
+                       'chirp-x-transaction
+                       (format "Transaction listener failed: %s"
+                               (error-message-string err))
+                       :warning))))))
              (fail (message)
                (settle nil (chirp-redact-http-error message "X transaction request")))
              (handle-script (bootstrap script-body)
                (condition-case err
                    (let ((material (chirp-x-transaction-material bootstrap script-body)))
-                     (setq chirp-x-transaction--cache
-                           (list cookie-hash
-                                 (+ (float-time) chirp-x-transaction--cache-lifetime)
-                                 material))
+                     (when (eq chirp-x-transaction--pending entry)
+                       (setq chirp-x-transaction--cache
+                             (list cookie-hash
+                                   (+ (float-time) chirp-x-transaction--cache-lifetime)
+                                   material)))
                      (settle t material))
                  (error (fail (error-message-string err)))))
              (handle-home (html)

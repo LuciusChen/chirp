@@ -7,8 +7,8 @@
 
 ;; Read X's `auth_token' and `ct0' cookies from local Firefox and Chromium
 ;; browser profiles using Emacs's built-in SQLite support plus standard OS
-;; keychain utilities (macOS `security' or Linux `secret-tool').  Encrypted
-;; Chromium cookies require Emacs with GnuTLS AES-128-CBC support.
+;; keychain utilities (macOS `security' or Linux `secret-tool'/`kwallet-query').
+;; Encrypted Chromium cookies require Emacs with GnuTLS AES-128-CBC support.
 
 ;;; Code:
 
@@ -36,7 +36,7 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
                  (const :tag "Firefox" firefox)
                  (const :tag "Zen" zen)
                  (const :tag "LibreWolf" librewolf))
-  :group 'chirp-x)
+  :group 'chirp)
 
 (defconst chirp-x-cookies--chromium-epoch-offset 11644473600000000
   "Microseconds between Windows FILETIME (1601) and Unix (1970) epochs.")
@@ -215,7 +215,8 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
     (when (and (> (length ciphertext) 0) (zerop (% (length ciphertext) 16)))
       (when-let* ((plain (car (ignore-errors
                                 (gnutls-symmetric-decrypt
-                                 'AES-128-CBC key-bytes (make-string 16 32) ciphertext))))
+                                 'AES-128-CBC (copy-sequence key-bytes)
+                                 (make-string 16 32) ciphertext))))
                   ((> (length plain) 0))
                   (pad (aref plain (1- (length plain))))
                   ((<= 1 pad 16))
@@ -233,18 +234,26 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
       (substring plaintext 32)
     plaintext))
 
+(defun chirp-x-cookies--decrypt-chromium-with-key (encrypted host-key key)
+  "Decrypt Chromium ENCRYPTED blob for HOST-KEY using derived AES-128 KEY."
+  (when (and (stringp encrypted)
+             (> (length encrypted) 3)
+             (member (substring encrypted 0 3) '("v10" "v11")))
+    (when-let* ((raw (chirp-x-cookies--aes-128-cbc-decrypt
+                      (substring encrypted 3) key)))
+      (let ((trimmed (chirp-x-cookies--strip-host-prefix raw host-key)))
+        (when (and (> (length trimmed) 0)
+                   (not (string-match-p "[^[:ascii:]]\\|[[:cntrl:];]" trimmed)))
+          (decode-coding-string trimmed 'us-ascii))))))
+
 (defun chirp-x-cookies--decrypt-chromium-value (encrypted host-key password iterations)
   "Decrypt Chromium ENCRYPTED blob for HOST-KEY with PASSWORD and ITERATIONS."
   (when (and (stringp encrypted)
              (> (length encrypted) 3)
              (member (substring encrypted 0 3) '("v10" "v11")))
-    (let* ((key (chirp-x-cookies--pbkdf2-sha1 password "saltysalt" iterations 16))
-           (raw (chirp-x-cookies--aes-128-cbc-decrypt (substring encrypted 3) key)))
-      (when raw
-        (let ((trimmed (chirp-x-cookies--strip-host-prefix raw host-key)))
-          (when (and (> (length trimmed) 0)
-                     (not (string-match-p "[^[:ascii:]]\\|[[:cntrl:];]" trimmed)))
-            (decode-coding-string trimmed 'us-ascii)))))))
+    (chirp-x-cookies--decrypt-chromium-with-key
+     encrypted host-key
+     (chirp-x-cookies--pbkdf2-sha1 password "saltysalt" iterations 16))))
 
 (defun chirp-x-cookies--process-output (program &rest args)
   "Return trimmed stdout of PROGRAM with ARGS, or nil on failure."
@@ -261,9 +270,7 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
   (let ((label (plist-get spec :label)))
     (cond
      ((eq system-type 'darwin)
-      (let* ((services (or (plist-get spec :keychain-services)
-                           (when-let* ((service (plist-get spec :keychain-service)))
-                             (list service))))
+      (let* ((services (plist-get spec :keychain-services))
              (password
               (cl-some
                (lambda (service)
@@ -353,9 +360,7 @@ Optional LABEL identifies the browser for permission-error reporting."
 
 (defun chirp-x-cookies--profile-db-files (spec)
   "Return existing cookie SQLite paths for browser SPEC, newest first."
-  (let* ((dirs (or (plist-get spec :dirs)
-                   (when-let* ((dir (plist-get spec :dir)))
-                     (list dir))))
+  (let* ((dirs (plist-get spec :dirs))
          (engine (plist-get spec :engine))
          (label (plist-get spec :label))
          files)
@@ -465,21 +470,24 @@ Optional LABEL identifies the browser for permission-error reporting."
 
 (defun chirp-x-cookies--resolve-chromium-row (row spec secret-cache)
   "Extract plaintext cookie value from Chromium ROW using SPEC and SECRET-CACHE."
-  (pcase-let ((`(,host-key _name ,value ,encrypted _accessed) row))
+  (pcase-let ((`(,host-key ,_name ,value ,encrypted ,_accessed) row))
     (cond
      ((and (stringp value) (not (string-blank-p value)))
       value)
      ((and (stringp encrypted) (> (length encrypted) 3))
       (let* ((prefix (substring encrypted 0 3))
              (cached (assoc prefix (cdr secret-cache)))
-             (secret (if cached
-                         (cdr cached)
-                       (let ((resolved (chirp-x-cookies--chromium-secret spec prefix)))
-                         (push (cons prefix resolved) (cdr secret-cache))
-                         resolved))))
-        (when secret
-          (chirp-x-cookies--decrypt-chromium-value
-           encrypted host-key (car secret) (cdr secret))))))))
+             (key (if cached
+                      (cdr cached)
+                    (let* ((secret (chirp-x-cookies--chromium-secret spec prefix))
+                           (derived
+                            (and secret
+                                 (chirp-x-cookies--pbkdf2-sha1
+                                  (car secret) "saltysalt" (cdr secret) 16))))
+                      (push (cons prefix derived) (cdr secret-cache))
+                      derived))))
+        (when key
+          (chirp-x-cookies--decrypt-chromium-with-key encrypted host-key key)))))))
 
 (defun chirp-x-cookies--specs ()
   "Return browser specs supported on the current operating system."

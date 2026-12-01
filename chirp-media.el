@@ -406,12 +406,18 @@ Use FALLBACK-EXT when URL has no recognizable extension."
            (thumbnail-file (plist-get job :path))
            (process-buffer (generate-new-buffer " *chirp-thumb*")))
       (setq chirp-media--thumbnail-active (1+ chirp-media--thumbnail-active))
-      (make-process
-       :name "chirp-thumb"
-       :buffer process-buffer
-      :command (plist-get job :command)
-       :noquery t
-       :sentinel (chirp-media--thumbnail-sentinel thumbnail-file)))))
+      (condition-case err
+          (make-process
+           :name "chirp-thumb"
+           :buffer process-buffer
+           :command (plist-get job :command)
+           :noquery t
+           :sentinel (chirp-media--thumbnail-sentinel thumbnail-file))
+        (error
+         (when (buffer-live-p process-buffer)
+           (kill-buffer process-buffer))
+         (display-warning 'chirp-media (error-message-string err) :warning)
+         (chirp-media--thumbnail-finish thumbnail-file nil))))))
 
 (defun chirp-media--queue-thumbnail-extraction (thumbnail-file command callback)
   "Queue COMMAND to build THUMBNAIL-FILE and run CALLBACK on completion."
@@ -460,22 +466,28 @@ Use FALLBACK-EXT when URL has no recognizable extension."
 
 (defun chirp-media--start-next-prefetch ()
   "Download queued previews, sharing curl's connection pool within a batch."
-  (while (and chirp-media--prefetch-queue
-              (< chirp-media--prefetch-active chirp-media-prefetch-concurrency))
-    (let* ((command chirp-media-prefetch-command)
-           (free (- chirp-media-prefetch-concurrency chirp-media--prefetch-active))
-           ;; A requeued job already owns a temporary file.  Retry it alone.
-           (limit (if (or (nth 2 (car chirp-media--prefetch-queue))
-                          (equal command chirp-media--single-transfer-command))
-                      1 (min 16 (* 4 free))))
-           (jobs (vconcat (cl-loop repeat limit while chirp-media--prefetch-queue
-                                   for job = (chirp-media--prepare-prefetch
-                                              (pop chirp-media--prefetch-queue))
-                                   when job collect job)))
-           (slots (min free (length jobs))))
-      (when (> slots 0)
-        (cl-incf chirp-media--prefetch-active slots)
-        (chirp-media--download-batch command jobs slots)))))
+  (if (not (stringp chirp-media-prefetch-command))
+      (while chirp-media--prefetch-queue
+        (let ((job (pop chirp-media--prefetch-queue)))
+          (when (nth 2 job)
+            (ignore-error file-error (delete-file (nth 2 job))))
+          (chirp-media--prefetch-finish (nth 1 job) nil)))
+    (while (and chirp-media--prefetch-queue
+                (< chirp-media--prefetch-active chirp-media-prefetch-concurrency))
+      (let* ((command chirp-media-prefetch-command)
+             (free (- chirp-media-prefetch-concurrency chirp-media--prefetch-active))
+             ;; A requeued job already owns a temporary file.  Retry it alone.
+             (limit (if (or (nth 2 (car chirp-media--prefetch-queue))
+                            (equal command chirp-media--single-transfer-command))
+                        1 (min 16 (* 4 free))))
+             (jobs (vconcat (cl-loop repeat limit while chirp-media--prefetch-queue
+                                     for job = (chirp-media--prepare-prefetch
+                                                (pop chirp-media--prefetch-queue))
+                                     when job collect job)))
+             (slots (min free (length jobs))))
+        (when (> slots 0)
+          (cl-incf chirp-media--prefetch-active slots)
+          (chirp-media--download-batch command jobs slots))))))
 
 (defun chirp-media--transfer-status (jobs line)
   "Publish a finished transfer in JOBS from curl's status LINE."
@@ -496,7 +508,8 @@ Use FALLBACK-EXT when URL has no recognizable extension."
         (make-process
          :name "chirp-prefetch" :connection-type 'pipe :noquery t
          :command
-         (append (list command "-Lfsg" "--max-time" "30" "-A" chirp-media--user-agent)
+         (append (list command "-Lfsg" "--max-time" "30" "-A" chirp-media--user-agent
+                       "--proto" "=http,https" "--proto-redir" "=http,https")
                  (when batch
                    ;; stderr streams each status even when stdout is buffered.
                    (list "--parallel" "--no-fail-early" "--parallel-max"
@@ -511,7 +524,10 @@ Use FALLBACK-EXT when URL has no recognizable extension."
              (let ((line (substring tail 0 (match-beginning 0))))
                (setq tail (substring tail (match-end 0)))
                (if (string-match-p
-                    "unknown .*variable.*\\(?:exitcode\\|urlnum\\)\\|--parallel.*unknown" line)
+                    (concat "unknown .*variable.*\\(?:exitcode\\|urlnum\\|stderr\\)"
+                            "\\|--\\(?:parallel\\|no-fail-early\\).*unknown"
+                            "\\|option --\\(?:parallel\\|no-fail-early\\): is unknown")
+                    line)
                    (setq unsupported t)
                  (chirp-media--transfer-status jobs line))))
            ;; Once curl has fewer transfers left than slots, another batch can
@@ -527,7 +543,9 @@ Use FALLBACK-EXT when URL has no recognizable extension."
              (let ((remaining (delq nil (append jobs nil))))
                (cond
                 ((and batch remaining (eq (process-status process) 'exit))
-                 (when unsupported
+                 (when (or unsupported
+                           (and (= (process-exit-status process) 2)
+                                (= (length remaining) (length jobs))))
                    (setq chirp-media--single-transfer-command command))
                  (setq chirp-media--prefetch-queue
                        (nconc remaining chirp-media--prefetch-queue)))
@@ -549,7 +567,9 @@ Use FALLBACK-EXT when URL has no recognizable extension."
   "Prefetch URL of KIND and run CALLBACK when newly available.
 
 Use FALLBACK-EXT when URL has no recognizable extension."
-  (when (chirp-media--prefetch-enabled-p)
+  (when (and (chirp-media--prefetch-enabled-p)
+             (stringp url)
+             (string-match-p "\\`https?://" url))
     (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
       (cond
        ((chirp-media--nonempty-file-p path)
@@ -597,8 +617,12 @@ Use FALLBACK-EXT when URL has no recognizable extension."
 
 (defun chirp-media--thumbnail-args (input output)
   "Return ffmpeg arguments to extract one frame from INPUT into OUTPUT."
-  (list "-y" "-loglevel" "error" "-ss" (number-to-string chirp-video-thumbnail-offset)
-        "-i" input "-frames:v" "1" output))
+  (append (list "-y" "-loglevel" "error")
+          (when (string-match-p "\\`https?://" input)
+            '("-protocol_whitelist" "http,https,tcp,tls,crypto"
+              "-rw_timeout" "15000000"))
+          (list "-ss" (number-to-string chirp-video-thumbnail-offset)
+                "-i" input "-frames:v" "1" output)))
 
 (defun chirp-media--prefetch-video-thumbnail-from-file (media video-file buffer)
   "Extract a thumbnail for MEDIA from VIDEO-FILE and rerender BUFFER on success."
@@ -621,7 +645,7 @@ When FALLBACK is non-nil, call it if remote extraction fails."
     (when (and chirp-video-thumbnail-command
                chirp-media-prefetch-video-remote-thumbnail
                (stringp url)
-               (not (string-empty-p url)))
+               (string-match-p "\\`https?://" url))
       (chirp-media--queue-thumbnail-extraction
        thumbnail-file
        (cons chirp-video-thumbnail-command (chirp-media--thumbnail-args url thumbnail-file))
@@ -1052,14 +1076,17 @@ For an article cover, COVER-SIZE gives its displayed width and height."
             (_ "bin"))))
     (chirp-media-cached-file url kind fallback-ext)))
 
-(defun chirp-media--download-sentinel (target)
-  "Return a process sentinel that finalizes download into TARGET."
+(defun chirp-media--download-sentinel (target partial)
+  "Return a process sentinel that publishes PARTIAL into TARGET."
   (lambda (process _event)
     (when (memq (process-status process) '(exit signal))
       (let ((ok (and (zerop (process-exit-status process))
-                     (file-exists-p target))))
+                     (chirp-media--nonempty-file-p partial)
+                     (condition-case nil
+                         (progn (rename-file partial target t) t)
+                       (file-error nil)))))
         (unless ok
-          (ignore-error file-error (delete-file target)))
+          (ignore-error file-error (delete-file partial)))
         (when (buffer-live-p (process-buffer process))
           (kill-buffer (process-buffer process)))
         (message "%s"
@@ -1080,6 +1107,15 @@ function run(argv) {
 }"
   "JXA script used on macOS to copy an image file to the system clipboard.")
 
+(defconst chirp-media--windows-copy-image-script
+  "$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+$img = [System.Drawing.Image]::FromFile($env:CHIRP_IMAGE_FILE)
+try { [System.Windows.Forms.Clipboard]::SetImage($img) }
+finally { $img.Dispose() }"
+  "PowerShell script used on Windows to copy an image file to the clipboard.")
+
 (defun chirp-media--copy-image-file (file)
   "Copy local image FILE to the system clipboard."
   (let ((expanded (expand-file-name file))
@@ -1094,6 +1130,17 @@ function run(argv) {
                                   "--" expanded)))
         (unless (and (numberp status) (zerop status))
           (user-error "Failed to copy image to macOS clipboard"))))
+     ((eq system-type 'windows-nt)
+      (unless (setq program (executable-find "powershell.exe"))
+        (user-error "No supported image clipboard tool found (requires powershell.exe)"))
+      (let* ((process-environment
+              (cons (concat "CHIRP_IMAGE_FILE=" expanded)
+                    process-environment))
+             (status (call-process program nil nil nil
+                                   "-NoProfile" "-NonInteractive" "-STA"
+                                   "-Command" chirp-media--windows-copy-image-script)))
+        (unless (and (numberp status) (zerop status))
+          (user-error "Failed to copy image to Windows clipboard"))))
      ((setq program (and (getenv "WAYLAND_DISPLAY") (executable-find "wl-copy")))
       (let ((status (call-process program expanded nil nil
                                   "--type" (chirp-media--mime-type expanded))))
@@ -1107,7 +1154,7 @@ function run(argv) {
         (unless (and (numberp status) (zerop status))
           (user-error "Failed to copy image with xclip"))))
      (t
-      (user-error "No supported image clipboard tool found (requires macOS, wl-copy, or xclip)")))))
+      (user-error "No supported image clipboard tool found (requires macOS, Windows PowerShell, wl-copy, or xclip)")))))
 
 (defun chirp-media-copy-image ()
   "Copy the current photo media item to the system clipboard."
@@ -1133,7 +1180,7 @@ function run(argv) {
          (target (chirp-media--read-download-target media))
          (cached-file (chirp-media--cached-download-file media)))
     (unless (and (stringp url)
-                 (not (string-empty-p url)))
+                 (string-match-p "\\`https?://" url))
       (user-error "No downloadable media URL available"))
     (make-directory (file-name-directory target) t)
     (when (and (file-exists-p target)
@@ -1145,25 +1192,37 @@ function run(argv) {
       (copy-file cached-file target t)
       (message "Downloaded %s" (abbreviate-file-name target)))
      (chirp-media-prefetch-command
-      (let ((buffer (generate-new-buffer " *chirp-download*")))
-        (make-process
-         :name "chirp-download"
-         :buffer buffer
-         :command (list chirp-media-prefetch-command
-                        "-L" "-f" "-sS"
-                        "-o" target
-                        url)
-         :noquery t
-         :sentinel (chirp-media--download-sentinel target))
-        (message "Downloading %s..." (file-name-nondirectory target))))
+      (let ((buffer (generate-new-buffer " *chirp-download*"))
+            (partial (make-temp-file (concat target ".part-"))))
+        (condition-case err
+            (progn
+              (make-process
+               :name "chirp-download"
+               :buffer buffer
+               :command (list chirp-media-prefetch-command
+                              "-L" "-f" "-sS"
+                              "--proto" "=http,https"
+                              "--proto-redir" "=http,https"
+                              "-o" partial
+                              "--url" url)
+               :noquery t
+               :sentinel (chirp-media--download-sentinel target partial))
+              (message "Downloading %s..." (file-name-nondirectory target)))
+          (error
+           (when (buffer-live-p buffer)
+             (kill-buffer buffer))
+           (ignore-error file-error (delete-file partial))
+           (user-error "Download failed: %s" (error-message-string err))))))
      (t
-      (condition-case err
-          (progn
-            (url-copy-file url target t)
-            (message "Downloaded %s" (abbreviate-file-name target)))
-        (error
-         (ignore-error file-error (delete-file target))
-         (user-error "Download failed: %s" (error-message-string err))))))))
+      (let ((partial (make-temp-file (concat target ".part-"))))
+        (condition-case err
+            (progn
+              (url-copy-file url partial t)
+              (rename-file partial target t)
+              (message "Downloaded %s" (abbreviate-file-name target)))
+          (error
+           (ignore-error file-error (delete-file partial))
+           (user-error "Download failed: %s" (error-message-string err)))))))))
 
 (defun chirp-media--variant-bitrate (variant)
   "Return numeric bitrate from media VARIANT, or 0."
@@ -1201,7 +1260,8 @@ function run(argv) {
 (defun chirp-media--play-external (media)
   "Open video-like MEDIA in the configured external player."
   (if-let* (((chirp-media-video-like-p media))
-            (url (chirp-media-playback-url media)))
+            (url (chirp-media-playback-url media))
+            ((and (stringp url) (string-match-p "\\`https?://" url))))
       (if chirp-video-player-command
           (let* ((program chirp-video-player-command)
                  (mpv-p (string-match-p
@@ -1218,13 +1278,14 @@ function run(argv) {
                             (car chirp-video-player-window-size)
                             (cdr chirp-video-player-window-size))))
                  (process-connection-type nil)
-                process)
+                 process)
             (setq process
                   (make-process
                    :name "chirp-video"
                    :buffer nil
                    :command (append (list program)
                                     (and geometry (list geometry))
+                                    (and mpv-p '("--"))
                                     (list url))
                    :connection-type 'pipe
                    :noquery t))

@@ -58,7 +58,7 @@
   (locate-user-emacs-file "chirp/auth.json")
   "Private file storing Chirp's X session cookies.
 
-`chirp-login' creates this file with owner-only permissions."
+`chirp-login' creates this file with owner-only permissions on macOS and Linux."
   :type 'file
   :group 'chirp-x)
 
@@ -86,6 +86,16 @@ Each entry has the form `(OPERATION-NAME . QUERY-ID)', for example
 `((\"CreateTweet\" . \"...\"))'."
   :type '(alist :key-type (string :tag "Operation")
                 :value-type (string :tag "Query ID"))
+  :group 'chirp-x)
+
+(defcustom chirp-x-feature-overrides nil
+  "GraphQL feature-flag overrides merged into every operation's feature set.
+
+Each entry has the form `(FLAG-NAME . VALUE)', where VALUE is t or
+`:json-false', for example `((\"some_new_flag\" . t))'."
+  :type '(alist :key-type (string :tag "Feature flag")
+                :value-type (choice (const :tag "Enabled" t)
+                                    (const :tag "Disabled" :json-false)))
   :group 'chirp-x)
 
 (defun chirp-x--make-uuid ()
@@ -256,18 +266,26 @@ Return nil when signed out.  Rotating the CSRF token preserves the key."
     (method (error "X GraphQL method is invalid: %S" method))))
 
 (defun chirp-x--operation-features (operation)
-  "Return OPERATION's feature alist after omitting false defaults."
+  "Return OPERATION's feature alist merged with `chirp-x-feature-overrides'."
   (let ((features (plist-get operation :features)))
     (unless (or (null features) (listp features))
       (error "X GraphQL features are invalid: %S" features))
-    (delq nil
-          (mapcar (lambda (entry)
-                    (unless (and (consp entry)
-                                 (stringp (car entry)))
-                      (error "X GraphQL feature is invalid: %S" entry))
-                    (unless (memq (cdr entry) '(nil :json-false))
-                      entry))
-                  features))))
+    (let ((merged
+           (delq nil
+                 (mapcar (lambda (entry)
+                           (unless (and (consp entry)
+                                        (stringp (car entry)))
+                             (error "X GraphQL feature is invalid: %S" entry))
+                           (unless (null (cdr entry))
+                             entry))
+                         features))))
+      (dolist (override chirp-x-feature-overrides)
+        (unless (and (consp override) (stringp (car override)))
+          (error "X GraphQL feature override is invalid: %S" override))
+        (setq merged (cl-remove (car override) merged :key #'car :test #'equal))
+        (unless (null (cdr override))
+          (setq merged (append merged (list override)))))
+      merged)))
 
 (defun chirp-x--operation-field-toggles (operation)
   "Return the optional field-toggle alist selected by OPERATION."
@@ -625,7 +643,8 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
                                 (if (eq (car result) :success)
                                     (let ((chirp-response-session (chirp-x-session-key creds)))
                                       (funcall callback (cadr result)))
-                                  (funcall (or errback #'message) (cadr result)))))))
+                                  (funcall (or errback #'chirp--message-error)
+                                           (chirp-redact-http-error (cadr result))))))))
                     ;; INHIBIT-COOKIES skips url.el's cookie jar for both request and response.
                     nil t t)))
       (when (and (not finished) (buffer-live-p buffer))
@@ -634,14 +653,15 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
               (run-at-time
                65 nil
                (lambda ()
-                 (setq finished t)
-                 (when (buffer-live-p buffer)
-                   (when-let* ((process (get-buffer-process buffer))) (delete-process process))
-                   (kill-buffer buffer))
-                 (funcall (or errback #'message)
-                          (if (and (eq method 'post) (not query-p))
-                              (chirp-x-unknown-write-outcome "X request timed out")
-                            "X request timed out"))))))
+                 (unless finished
+                   (setq finished t)
+                   (when (buffer-live-p buffer)
+                     (when-let* ((process (get-buffer-process buffer))) (delete-process process))
+                     (kill-buffer buffer))
+                   (funcall (or errback #'chirp--message-error)
+                            (if (and (eq method 'post) (not query-p))
+                                (chirp-x-unknown-write-outcome "X request timed out")
+                              "X request timed out")))))))
       buffer)))
 
 (cl-defun chirp-x--signed-request
@@ -659,31 +679,40 @@ read requests without a transaction header if preparation fails."
                  ('post "POST")
                  (_ (error "X HTTP method is invalid: %S" method))))
          (path (car (url-path-and-query (url-generic-parse-url url))))
-         (error-fn (or errback #'message))
+         (error-fn (or errback #'chirp--message-error))
          (send (lambda (tx-id)
-                 (chirp-x--request url method callback
-                                   :data data
-                                   :content-type content-type
-                                   :transaction-id tx-id
-                                   :errback error-fn
-                                   :allow-empty allow-empty
-                                   :query-p query-p
-                                   :credentials creds))))
+                 (condition-case req-err
+                     (chirp-x--request url method callback
+                                       :data data
+                                       :content-type content-type
+                                       :transaction-id tx-id
+                                       :errback error-fn
+                                       :allow-empty allow-empty
+                                       :query-p query-p
+                                       :credentials creds)
+                   (error
+                    (funcall error-fn (chirp-redact-http-error
+                                       (error-message-string req-err))))))))
     (unless creds
       (user-error "Sign in with M-x chirp-login or configure X session credentials"))
     (chirp-x-transaction-prepare
      creds chirp-x-user-agent
      (lambda (material)
-       (condition-case sign-err
-           (funcall send (chirp-x-transaction-id material verb path))
-         (error
-          (if required
-              (funcall error-fn (chirp-redact-http-error
-                                 (error-message-string sign-err)))
-            (funcall send nil)))))
+       (let ((tx-id
+              (condition-case sign-err
+                  (chirp-x-transaction-id material verb path)
+                (error
+                 (if required
+                     (progn
+                       (funcall error-fn (chirp-redact-http-error
+                                          (error-message-string sign-err)))
+                       :aborted)
+                   nil)))))
+         (unless (eq tx-id :aborted)
+           (funcall send tx-id))))
      (lambda (reason)
        (if required
-           (funcall error-fn reason)
+           (funcall error-fn (chirp-redact-http-error reason))
          (funcall send nil))))))
 
 (cl-defun chirp-x-graphql-request (operation variables callback &key errback credentials)
@@ -692,7 +721,7 @@ read requests without a transaction header if preparation fails."
 ERRBACK receives a single error message.  Optional CREDENTIALS overrides
 `chirp-x-credentials'.  Every GraphQL request prepares and attaches a fresh
 `X-Client-Transaction-Id' header; write mutations require signing while reads
-fall back gracefully if transaction preparation fails."
+fall back to unsigned requests if transaction preparation fails."
   (condition-case err
       (let* ((variables (or variables (make-hash-table :test #'equal)))
              (method (chirp-x--operation-method operation))
@@ -706,7 +735,7 @@ fall back gracefully if transaction preparation fails."
              (content-type (and (eq method 'post) "application/json"))
              (body (and (eq method 'post)
                         (chirp-x--graphql-post-body id variables features fields)))
-             (error-fn (or errback #'message)))
+             (error-fn (or errback #'chirp--message-error)))
         (chirp-x--signed-request url method callback
                                  :errback error-fn
                                  :query-p query-p
@@ -714,7 +743,7 @@ fall back gracefully if transaction preparation fails."
                                  :data body
                                  :credentials credentials
                                  :required write-p))
-    (error (funcall (or errback #'message)
+    (error (funcall (or errback #'chirp--message-error)
                     (chirp-redact-http-error (error-message-string err))))))
 
 (cl-defun chirp-x-api-request
@@ -874,17 +903,19 @@ mutation is retried automatically."
                        (funcall callback media-id)))
                    (check-status
                      (media-id attempt)
-                     (if (>= attempt chirp-x--upload-status-limit)
-                         (fail "X media processing did not finish in time")
-                       (chirp-x--signed-request
-                        (chirp-x--rest-url
-                         'upload "upload.json"
-                         `(("command" . "STATUS")
-                           ("media_id" . ,media-id)))
-                        'get
-                        (lambda (payload)
-                          (handle-processing media-id payload (1+ attempt)))
-                        :credentials credentials :errback #'fail)))
+                     (condition-case err
+                         (if (>= attempt chirp-x--upload-status-limit)
+                             (fail "X media processing did not finish in time")
+                           (chirp-x--signed-request
+                            (chirp-x--rest-url
+                             'upload "upload.json"
+                             `(("command" . "STATUS")
+                               ("media_id" . ,media-id)))
+                            'get
+                            (lambda (payload)
+                              (handle-processing media-id payload (1+ attempt)))
+                            :credentials credentials :errback #'fail))
+                       (error (fail (chirp-redact-http-error (error-message-string err))))))
                    (schedule-status
                      (media-id attempt delay)
                      (run-at-time delay nil (lambda () (check-status media-id attempt))))
