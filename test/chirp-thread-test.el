@@ -250,9 +250,9 @@
       (cl-letf (((symbol-function 'read-string)
                  (lambda (_prompt initial &rest _) (push initial prompts) "@alice")))
         (goto-char (point-min))
-        (should-error (call-interactively (key-binding "S")) :type 'user-error)
+        (should-error (call-interactively #'chirp-thread-add-spam-rule) :type 'user-error)
         (goto-char (point-max))
-        (should-error (call-interactively (key-binding "S")) :type 'user-error)
+        (should-error (call-interactively #'chirp-thread-add-spam-rule) :type 'user-error)
         (should (equal prompts '("host:example.com" nil)))))))
 
 (ert-deftest chirp-thread-add-spam-rule-rejects-comments ()

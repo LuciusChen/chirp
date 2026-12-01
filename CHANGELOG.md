@@ -4,8 +4,9 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
-- Group related tweets under one heading at the end of a thread, including across pages.
+- Reorganize single-key shortcuts and the `x` / `?` actions menu: bind `TAB` to expand/collapse **Show more** (instead of switching timelines, which uses `x h`), add `S-TAB` / `x TAB` to cycle Profile, Notifications, and Top/Latest Search tabs unconditionally, bind `t` to translate, `a` to open the author profile, `f` to toggle follow, and `?` alongside `x` for the menu; move list management (`x +`, `x e`), content mute creation (`x S`), and blocking (`x k`, now with confirmation) into the menu, and add media, author, profile lookup (`x @`), and sign-out (`x O`) entries with context-aware enabling.
 
+- Group related tweets under one heading at the end of a thread, including across pages.
 - Reuse connections when fetching timeline images. Each preview appears as its download finishes.
 
 - Paste screenshots and other clipboard images into drafts on Windows with `C-c C-v`.

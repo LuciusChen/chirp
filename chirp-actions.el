@@ -22,6 +22,8 @@
 (require 'chirp-thread)
 (declare-function chirp "chirp" ())
 (declare-function chirp-me "chirp" ())
+(declare-function chirp-profile "chirp" (handle))
+(declare-function chirp-logout "chirp" ())
 
 (defcustom chirp-compose-temporary-directory
   (expand-file-name "compose/" (locate-user-emacs-file "chirp/"))
@@ -432,7 +434,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 
 ;;;###autoload
 (defun chirp-toggle-block-at-point ()
-  "Toggle the block on the author at point using the signed-in X account."
+  "Toggle the block on the author at point after confirmation."
   (interactive)
   (let* ((key (or (chirp-actions--block-key) (user-error "No author at point")))
          (handle (cdr key))
@@ -442,28 +444,49 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
          (state (chirp-actions--block-state key)))
     (if (eq state 'pending)
         (message "Updating block for @%s…" handle)
-      (puthash key 'pending chirp-actions--block-states)
       (cl-labels
-          ((fail (reason)
+          ((restore ()
              (if previous (puthash key previous chirp-actions--block-states)
-               (remhash key chirp-actions--block-states))
+               (remhash key chirp-actions--block-states)))
+           (fail (reason)
+             (restore)
              (chirp-actions--show-error reason))
-           (toggle (current)
-             (let ((unblock (eq current 'blocked)))
-               (if (not (equal session (chirp-x-session-key)))
-                   (fail "X account changed")
-                 (chirp-actions--perform
-                  (list (if unblock "unblock" "block") handle)
-                  (lambda (_data _envelope)
-                    (puthash key (if unblock 'unblocked 'blocked) chirp-actions--block-states)
-                    (chirp-timeline-reload-primary)
-                    (when (and (eq buffer (window-buffer (selected-window)))
-                               (not (chirp--persistent-timeline-buffer-p buffer)))
-                      (chirp-actions--refresh-buffer buffer))
-                    (message "%s @%s on X." (if unblock "Unblocked" "Blocked") handle))
-                  #'fail session)))))
+           (submit (unblock)
+             (if (not (equal session (chirp-x-session-key)))
+                 (progn (fail "X account changed") nil)
+               (puthash key 'pending chirp-actions--block-states)
+               (chirp-actions--perform
+                (list (if unblock "unblock" "block") handle)
+                (lambda (_data _envelope)
+                  (puthash key (if unblock 'unblocked 'blocked) chirp-actions--block-states)
+                  (chirp-timeline-reload-primary)
+                  (when (and (eq buffer (window-buffer (selected-window)))
+                             (not (chirp--persistent-timeline-buffer-p buffer)))
+                    (chirp-actions--refresh-buffer buffer))
+                  (message "%s @%s on X." (if unblock "Unblocked" "Blocked") handle))
+                #'fail session)
+               t))
+           (confirm-and-submit (current &optional async)
+             (let ((unblock (eq current 'blocked))
+                   submitted)
+               (unwind-protect
+                   (cond
+                    ((not (equal session (chirp-x-session-key)))
+                     (chirp-actions--show-error "X account changed"))
+                    ((and async (active-minibuffer-window))
+                     (message "Confirm %s @%s from the Chirp view."
+                              (if unblock "unblocking" "blocking") handle))
+                    ((y-or-n-p (format "%s @%s on X? " (if unblock "Unblock" "Block") handle))
+                     (setq submitted (submit unblock))))
+                 (unless submitted (restore))))))
         (condition-case err
-            (if state (toggle state) (chirp-backend-block-state handle #'toggle #'fail))
+            (if state
+                (confirm-and-submit state)
+              (puthash key 'pending chirp-actions--block-states)
+              (chirp-backend-block-state
+               handle
+               (lambda (current) (confirm-and-submit current t))
+               #'fail))
           (error (fail (error-message-string err))))))))
 
 (defun chirp-actions--post-owner (tweet &optional viewer)
@@ -1125,16 +1148,21 @@ When TWEET is non-nil, use it as the reply or quote target."
         (message "Copied %s" url))
     (user-error "Current tweet has no canonical URL")))
 
+(defun chirp-actions--list-target-handle ()
+  "Return the target handle at point for list membership, or nil."
+  (when-let* ((handle (or (chirp--text-property-at-point 'chirp-mention)
+                          (chirp-author-handle-at-point)
+                          (chirp-actions--handle-at-point t)
+                          chirp--profile-handle)))
+    (string-remove-prefix "@" handle)))
+
 ;;;###autoload
 (defun chirp-add-to-list-at-point (&optional remove)
   "Add the mention or author at point to an owned X list.
 With a prefix argument, REMOVE that user from the selected list."
   (interactive "P")
-  (let ((handle (string-remove-prefix
-                 "@" (or (chirp--text-property-at-point 'chirp-mention)
-                         (chirp-author-handle-at-point) (chirp-actions--handle-at-point t)
-                         chirp--profile-handle
-                         (user-error "No author at point"))))
+  (let ((handle (or (chirp-actions--list-target-handle)
+                    (user-error "No author at point")))
         (session (chirp-actions--write-session t)))
     (chirp-timeline-select-list
      (lambda (item)
@@ -1275,59 +1303,127 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
 
 (add-hook 'chirp-view-mode-hook #'chirp-actions--watch-translations)
 
+(defun chirp-actions--tweet-entry-p (&optional listed)
+  "Return non-nil when point is on a tweet entry.
+When LISTED is non-nil, check the enclosing entry instead of a quote."
+  (let ((entry (if listed (chirp--text-property-at-point 'chirp-entry-item)
+                 (chirp-entry-at-point))))
+    (eq (plist-get entry :kind) 'tweet)))
+
+(defun chirp-actions--self-author-p (entry)
+  "Return non-nil when ENTRY belongs to the signed-in account."
+  (or (plist-get entry :self-p)
+      (plist-get entry :author-self-p)
+      (when-let* ((target (or (plist-get entry :author-handle)
+                              (plist-get entry :handle)))
+                  (viewer (chirp-backend-viewer-handle)))
+        (string-equal-ignore-case viewer target))))
+
+(defun chirp-actions--media-available-p ()
+  "Return non-nil when media can be opened or downloaded at point."
+  (let ((entry (chirp-entry-at-point)))
+    (not (null (or (chirp-media-at-point)
+                   (plist-get entry :media)
+                   (chirp-tweet-article-images entry))))))
+
+(defun chirp-actions--browse-url-available-p ()
+  "Return non-nil when point has an external URL to browse."
+  (let ((media (chirp-media-at-point))
+        (entry (chirp-entry-at-point)))
+    (not (null (or (and media (chirp-media-playback-url media))
+                   (chirp--text-property-at-point 'chirp-author-profile-url)
+                   (chirp-entry-url-at-point)
+                   (plist-get entry :url)
+                   (plist-get entry :profile-url))))))
+
+(defun chirp-actions--copy-url-available-p ()
+  "Return non-nil when point is on a tweet with a canonical URL."
+  (let ((entry (chirp-entry-at-point)))
+    (and (eq (plist-get entry :kind) 'tweet)
+         (not (null (car (chirp-tweet-candidate-urls entry)))))))
+
 (transient-define-prefix chirp-dispatch ()
-  "Show Chirp write actions."
-  [["Timeline"
+  "Show Chirp views, compose, and entry actions."
+  [["Views"
     ("h" "Switch timeline" chirp-switch-timeline)
     ("s" "Add timeline" chirp-add-timeline)
-    ("M" "My lists" chirp-list)
-    ("u" "Me" chirp-me)
-    ("b" "Bookmarks" chirp-bookmarks)
-    ("L" "Liked" chirp-likes)
-    ("e" "Edit list" chirp-edit-list)
-    ("/" "Search" chirp-search)
     ("i" "Notifications" chirp-notifications)
-    ("I" "Sign in" chirp-login)]
-   ["Compose"
-    ("c" "Post" chirp-compose-post)
-    ("v" "View last sent" chirp-open-last-sent)
+    ("b" "Bookmarks" chirp-bookmarks)
+    ("L" "Likes" chirp-likes)
+    ("u" "Me" chirp-me)
+    ("@" "Open profile" chirp-profile)
+    ("M" "My lists" chirp-list)
+    ("/" "Search" chirp-search)
+    ("TAB" chirp-cycle-subview
+     :inapt-if (lambda () (not (chirp-subview-tab-p)))
+     :description (lambda ()
+                    (pcase chirp--timeline-kind
+                      (`(search ,_ "Latest") "Top search results")
+                      (`(search . ,_) "Latest search results")
+                      (`(notifications . ,_) "Next notifications tab")
+                      (_ "Next view tab"))))]
+   ["Post"
+    ("c" "New post" chirp-compose-post)
     ("r" "Reply" chirp-reply-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'reply))))
     ("Q" "Quote" chirp-quote-at-point
-     :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'quote))))]
-   ["Actions"
+     :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'quote))))
+    ("v" "View last sent" chirp-open-last-sent
+     :inapt-if (lambda () (not (and (cdr chirp-actions--last-sent)
+                                    (equal (car chirp-actions--last-sent)
+                                           (or chirp-view-session (chirp-x-session-key)))))))
+    ("l" chirp-toggle-like-at-point
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p (chirp-actions--listed-state-p :liked-p))))
+     :description (lambda () (if (or (chirp-actions--listed-state-p :liked-p)
+                                     (plist-get (chirp-entry-at-point) :liked-p))
+                                 "Unlike" "Like")))
     ("R" chirp-toggle-retweet-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'retweet)))
      :description (lambda () (if (plist-get (chirp-entry-at-point) :retweeted-p)
                                  "Undo retweet" "Retweet")))
-    ("+" chirp-toggle-follow-user-at-point
+    ("B" chirp-toggle-bookmark-at-point
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p (chirp-actions--listed-state-p :bookmarked-p))))
+     :description (lambda () (if (or (chirp-actions--listed-state-p :bookmarked-p)
+                                     (plist-get (chirp-entry-at-point) :bookmarked-p))
+                                 "Remove bookmark" "Bookmark")))
+    ("t" "Translate" chirp-translate-at-point
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p))))]
+   ["User & Lists"
+    ("a" "Author profile" chirp-open-author-at-point
+     :inapt-if (lambda () (not (chirp-actions--handle-at-point t))))
+    ("f" chirp-toggle-follow-user-at-point
+     :inapt-if (lambda () (or (not (chirp-actions--handle-at-point t))
+                              (chirp-actions--self-author-p (chirp-entry-at-point))))
      :description (lambda ()
                     (pcase (chirp-actions--follow-state (chirp-entry-at-point))
                       ('following "Unfollow") ('requested "Cancel follow request") (_ "Follow"))))
-    ("a" "List member (C-u removes)" chirp-add-to-list-at-point)
+    ("+" "List member (C-u removes)" chirp-add-to-list-at-point
+     :inapt-if (lambda () (not (chirp-actions--list-target-handle))))
+    ("e" "Edit list" chirp-edit-list)
     ("k" chirp-toggle-block-at-point
+     :inapt-if (lambda () (or (not (chirp-actions--block-key))
+                              (chirp-actions--self-author-p (chirp-entry-at-point))))
      :description (lambda ()
                     (pcase (chirp-actions--block-state (chirp-actions--block-key))
                       ('blocked "Unblock on X") ('unblocked "Block on X")
-                      ('pending "Updating block…") (_ "Block / Unblock on X"))))
-    ("l" chirp-toggle-like-at-point
-     :description (lambda () (if (or (chirp-actions--listed-state-p :liked-p)
-                                     (plist-get (chirp-entry-at-point) :liked-p))
-                                 "Unlike" "Like")))
-    ("B" chirp-toggle-bookmark-at-point
-     :description (lambda () (if (or (chirp-actions--listed-state-p :bookmarked-p)
-                                     (plist-get (chirp-entry-at-point) :bookmarked-p))
-                                 "Remove bookmark" "Bookmark")))]
-   ["Other"
-    ("S" "Add content rule" chirp-thread-add-spam-rule)
+                      ('pending "Updating block…") (_ "Block / Unblock on X"))))]
+   ["More"
+    ("m" "Open media" chirp-open-primary-media
+     :inapt-if (lambda () (not (chirp-actions--media-available-p))))
+    ("D" "Download media" chirp-media-download-at-point
+     :inapt-if (lambda () (not (chirp-actions--media-available-p))))
+    ("y" "Copy URL" chirp-copy-url-at-point
+     :inapt-if (lambda () (not (chirp-actions--copy-url-available-p))))
+    ("o" "Open in browser" chirp-browse-at-point
+     :inapt-if (lambda () (not (chirp-actions--browse-url-available-p))))
+    ("S" "Add mute rule" chirp-thread-add-spam-rule)
     ("F" "Edit content rules" chirp-thread-edit-spam-rules)
-    ("d" "Delete" chirp-delete-at-point
+    ("d" "Delete post" chirp-delete-at-point
      :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
                             (or (not (eq (plist-get entry :kind) 'tweet))
                                 (eq (chirp-actions--post-owner entry) 'other)))))
-    ("T" "Translate" chirp-translate-at-point)
-    ("y" "Copy URL" chirp-copy-url-at-point)
-    ("o" "Browser" chirp-browse-at-point)]])
+    ("I" "Sign in" chirp-login)
+    ("O" "Sign out" chirp-logout)]])
 
 (provide 'chirp-actions)
 
