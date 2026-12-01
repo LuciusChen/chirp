@@ -19,6 +19,8 @@
 (require 'warnings)
 (require 'chirp-core)
 
+(declare-function image-size "image.c" (spec &optional pixels frame))
+
 (defcustom chirp-cache-directory
   (locate-user-emacs-file "chirp/")
   "Directory used for cached Chirp media files."
@@ -214,10 +216,10 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 (defun chirp-media-clear-memory-caches ()
   "Clear Chirp's in-memory image, dimension, SVG, and subdir caches."
   (clrhash chirp-media--created-subdirs)
-  (clrhash chirp-media--image-size-cache)
-  (clrhash chirp-media--avatar-cache)
-  (clrhash chirp-media--thumbnail-cache)
-  (clrhash chirp-media--svg-ui-cache))
+  (chirp-cache-clear chirp-media--image-size-cache)
+  (chirp-cache-clear chirp-media--avatar-cache)
+  (chirp-cache-clear chirp-media--thumbnail-cache)
+  (chirp-cache-clear chirp-media--svg-ui-cache))
 
 (defun chirp-media-cached-svg (key builder)
   "Return cached SVG/UI object for KEY, invoking BUILDER on cache miss."
@@ -235,7 +237,8 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 
 (defun chirp-media--file-dimensions (file)
   "Return cached `(WIDTH . HEIGHT)' in pixels for image FILE, or nil."
-  (when-let* ((sig (chirp-media--file-signature file)))
+  (when-let* (((fboundp 'image-size))
+              (sig (chirp-media--file-signature file)))
     (or (gethash sig chirp-media--image-size-cache)
         (when-let* ((image (ignore-errors (create-image file)))
                     (dims (ignore-errors (image-size image t))))
@@ -857,7 +860,8 @@ When FALLBACK is non-nil, call it if remote extraction fails."
 (defun chirp-media--scaled-image (file max-width max-height)
   "Create a FILE image descriptor constrained by MAX-WIDTH and MAX-HEIGHT."
   (when (and file
-             (display-images-p))
+             (display-images-p)
+             (fboundp 'image-size))
     (condition-case nil
         (let ((image (create-image file nil nil :scale 1.0)))
           (when image

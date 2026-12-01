@@ -446,7 +446,7 @@ When zero or negative, the in-memory read cache is disabled."
   (when session-change
     (cl-incf chirp-backend--read-session-generation)
     (setq chirp-backend--viewer-identity nil))
-  (clrhash chirp-backend--read-cache)
+  (chirp-cache-clear chirp-backend--read-cache)
   (clrhash chirp-backend--pending-read-requests))
 
 (defun chirp-backend--normalize-handle (handle)
