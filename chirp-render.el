@@ -343,11 +343,21 @@ Preserve the more specific indentation of nested cards."
             (add-text-properties start next props))
           (setq start next))))))
 
+(defvar chirp-render--icon-cache (make-hash-table :test #'equal)
+  "Cached icon glyphs keyed by `(NAME . FACE)'.")
+
+(defun chirp-render--icon (fn name face fallback)
+  "Return a cached Nerd Icon from FN for NAME in FACE, or propertized FALLBACK."
+  (if (fboundp fn)
+      (let ((key (list fn name face)))
+        (or (gethash key chirp-render--icon-cache)
+            (chirp-cache-put key (funcall fn name :face face)
+                             chirp-render--icon-cache 128)))
+    (propertize fallback 'face face)))
+
 (defun chirp-render--retweet-icon (face fallback)
   "Return the repost icon in FACE, using FALLBACK when Nerd Icons is absent."
-  (if (fboundp 'nerd-icons-faicon)
-      (nerd-icons-faicon "nf-fa-retweet" :face face)
-    (propertize fallback 'face face)))
+  (chirp-render--icon 'nerd-icons-faicon "nf-fa-retweet" face fallback))
 
 (defun chirp-render--metric-string (label value &optional active)
   "Return a metric string for LABEL and VALUE.
@@ -357,27 +367,19 @@ When ACTIVE is non-nil, emphasize the metric."
          (prefix
           (pcase label
             ('reply
-             (if (fboundp 'nerd-icons-faicon)
-                 (nerd-icons-faicon "nf-fa-reply" :face face)
-               "Replies"))
+             (chirp-render--icon 'nerd-icons-faicon "nf-fa-reply" face "Replies"))
             ('retweet
              (chirp-render--retweet-icon face (if active "RTed" "RT")))
             ('like
-             (if (fboundp 'nerd-icons-faicon)
-                 (nerd-icons-faicon "nf-fa-heart" :face face)
-               (if active "Liked" "Likes")))
+             (chirp-render--icon 'nerd-icons-faicon "nf-fa-heart" face
+                                 (if active "Liked" "Likes")))
             ('quote
-             (if (fboundp 'nerd-icons-mdicon)
-                 (nerd-icons-mdicon "nf-md-format_quote_open" :face face)
-               "Quotes"))
+             (chirp-render--icon 'nerd-icons-mdicon "nf-md-format_quote_open" face "Quotes"))
             ('bookmark
-             (if (fboundp 'nerd-icons-mdicon)
-                 (nerd-icons-mdicon "nf-md-bookmark" :face face)
-               (if active "Saved" "Bookmarks")))
+             (chirp-render--icon 'nerd-icons-mdicon "nf-md-bookmark" face
+                                 (if active "Saved" "Bookmarks")))
             ('view
-             (if (fboundp 'nerd-icons-mdicon)
-                 (nerd-icons-mdicon "nf-md-eye" :face face)
-               "Views"))
+             (chirp-render--icon 'nerd-icons-mdicon "nf-md-eye" face "Views"))
             (_
              (format "%s" label)))))
     (propertize (format "%s %s" prefix (chirp-format-count value))
@@ -869,16 +871,23 @@ COVER-WIDTH sizes an article cover to the window at its 5:2 aspect ratio."
   (let ((badge (propertize "✪" 'face 'chirp-premium-badge-face)))
     (when (and (display-images-p) (image-type-available-p 'svg))
       (let* ((size (max 1 (round (* 0.8 (default-font-height)))))
-             (svg (svg-create size size :viewBox "0 0 24 24")))
-        (svg-node svg 'path
-                  :d (concat "M12 3 Q15 0 17 4 Q21 3 21 8 Q25 10 22 13 "
-                             "Q24 17 19.5 18.5 Q19.5 23 15 21.5 Q12 25 9 21.5 "
-                             "Q4.5 23 4.5 18.5 Q0 17 2 13 Q-1 10 3 8 "
-                             "Q3 3 7 4 Q9 0 12 3Z")
-                  :fill (face-foreground 'chirp-premium-badge-face nil t))
-        (svg-node svg 'path :d "M7.5 12l3 3 6-6" :fill "none" :stroke "white"
-                  :stroke-width 2.2 :stroke-linecap "round" :stroke-linejoin "round")
-        (put-text-property 0 1 'display (svg-image svg :scale 1.0 :ascent 'center) badge)))
+             (fg (face-foreground 'chirp-premium-badge-face nil t))
+             (image
+              (chirp-media-cached-svg
+               (list 'verified-badge size fg)
+               (lambda ()
+                 (let ((svg (svg-create size size :viewBox "0 0 24 24")))
+                   (svg-node svg 'path
+                             :d (concat "M12 3 Q15 0 17 4 Q21 3 21 8 Q25 10 22 13 "
+                                        "Q24 17 19.5 18.5 Q19.5 23 15 21.5 Q12 25 9 21.5 "
+                                        "Q4.5 23 4.5 18.5 Q0 17 2 13 Q-1 10 3 8 "
+                                        "Q3 3 7 4 Q9 0 12 3Z")
+                             :fill fg)
+                   (svg-node svg 'path :d "M7.5 12l3 3 6-6" :fill "none" :stroke "white"
+                             :stroke-width 2.2 :stroke-linecap "round" :stroke-linejoin "round")
+                   (svg-image svg :scale 1.0 :ascent 'center))))))
+        (when image
+          (put-text-property 0 1 'display image badge))))
     badge))
 
 (defun chirp-render-account-label (label face blue-verified-p)
@@ -976,12 +985,17 @@ A nil AVATAR-SIZE leaves PREFIX unchanged."
 Use an avatar-sized heart on graphical displays and a text heart in terminals."
   (if (and (display-images-p) (image-type-available-p 'svg))
       (let* ((size (max 1 chirp-avatar-size))
-             (svg (svg-create size size :viewBox "0 0 24 24")))
-        (svg-node svg 'path
-                  :d "M12 21 C10 19 2 14 2 8 C2 2 9 1 12 6 C15 1 22 2 22 8 C22 14 14 19 12 21 Z"
-                  :fill (face-foreground 'chirp-liked-metric-face nil t))
-        (insert-image (svg-image svg :scale 1.0 :ascent 'center)
-                      (propertize "♥" 'face 'chirp-liked-metric-face))
+             (fg (face-foreground 'chirp-liked-metric-face nil t))
+             (image
+              (chirp-media-cached-svg
+               (list 'like-icon size fg)
+               (lambda ()
+                 (let ((svg (svg-create size size :viewBox "0 0 24 24")))
+                   (svg-node svg 'path
+                             :d "M12 21 C10 19 2 14 2 8 C2 2 9 1 12 6 C15 1 22 2 22 8 C22 14 14 19 12 21 Z"
+                             :fill fg)
+                   (svg-image svg :scale 1.0 :ascent 'center))))))
+        (insert-image image (propertize "♥" 'face 'chirp-liked-metric-face))
         (insert " ")
         (chirp-render--author-prefix size prefix))
     (insert (propertize "♥ " 'face 'chirp-liked-metric-face))
@@ -1035,26 +1049,53 @@ Use an avatar-sized heart on graphical displays and a text heart in terminals."
                                      (* 100 (/ (float ascent) height)))))))
               (cons height ascent-percent))))))))
 
+(defvar-local chirp-render--metrics-cache nil
+  "Buffer-local cache of measured row metrics and prefix pixel widths.")
+
+(defvar-local chirp-render--refit-timer nil
+  "Debounce timer for interactive window resize refits.")
+
+(defun chirp-render--metrics-table ()
+  "Return the current buffer's display-metrics cache hash table."
+  (or chirp-render--metrics-cache
+      (setq-local chirp-render--metrics-cache (make-hash-table :test #'equal))))
+
 (defun chirp-render--thumbnail-row-metrics (&optional prefix)
   "Return metrics for one thumbnail row using PREFIX.
 
 The result is (HEIGHT . ASCENT).  HEIGHT is in pixels and ASCENT is an image
 ascent percentage, or nil when final-layout measurement is unavailable."
   (let* ((window (get-buffer-window (current-buffer) t))
+         (measure-window (or window (selected-window)))
          ;; Measuring a displayed buffer's font can move its insertion point.
          (height (if window (save-excursion (window-font-height window))
                    (default-font-height)))
-         (minimum-height (max 1 (ceiling height))))
-    (or (chirp-render--rendered-thumbnail-row-metrics
-         (or prefix "") minimum-height (or window (selected-window)))
-        (cons minimum-height nil))))
+         (minimum-height (max 1 (ceiling height)))
+         (text (or prefix ""))
+         (key (list 'row-metrics text minimum-height
+                    (and measure-window (display-graphic-p (window-frame measure-window)))
+                    face-remapping-alist))
+         (table (chirp-render--metrics-table)))
+    (or (gethash key table)
+        (let ((result
+               (or (chirp-render--rendered-thumbnail-row-metrics
+                    text minimum-height measure-window)
+                   (cons minimum-height nil))))
+          (chirp-cache-put key result table 64)))))
 
 (defun chirp-render--thumbnail-cell (image row-metrics)
   "Return a cell of sliced rows for IMAGE using ROW-METRICS.
 
 The cell records its rendered pixel width and matching padding.  Its slices
 use one-to-one integer pixel coordinates on a copy of IMAGE."
-  (pcase-let* ((`(,display-width . ,display-height) (image-size image t))
+  (pcase-let* ((spec (and (consp image) (cdr image)))
+               (spec-w (plist-get spec :width))
+               (spec-h (plist-get spec :height))
+               (`(,display-width . ,display-height)
+                (if (and (integerp spec-w) (> spec-w 0)
+                         (integerp spec-h) (> spec-h 0))
+                    (cons spec-w spec-h)
+                  (image-size image t)))
                (display-width (max 1 (ceiling display-width)))
                (display-height (max 1 (ceiling display-height)))
                (row-height (car row-metrics))
@@ -1203,10 +1244,13 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
 
 (defun chirp-render--refit-window ()
   "Refit entries when window width or buffer text scale changes."
+  (setq chirp-render--refit-timer nil)
   (let* ((windows (get-buffer-window-list (current-buffer) nil 'visible))
          (width (chirp-render--narrowest-window-width windows))
          (scale (chirp-buffer-text-scale))
          (reslice (not (equal scale chirp-render--layout-scale))))
+    (when reslice
+      (setq-local chirp-render--metrics-cache nil))
     (when (and width (or reslice (not (equal width chirp-render--layout-width))))
       (setq chirp-render--layout-width width chirp-render--layout-scale scale)
       (chirp-render--refit-entries
@@ -1214,26 +1258,50 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
          (if reslice (or (> low 0) (< high most-positive-fixnum))
            (not (<= low width high))))))))
 
+(defun chirp-render--schedule-refit ()
+  "Schedule `chirp-render--refit-window', debouncing interactive resizes."
+  (if noninteractive
+      (chirp-render--refit-window)
+    (let ((buffer (current-buffer)))
+      (when (timerp chirp-render--refit-timer)
+        (cancel-timer chirp-render--refit-timer))
+      (setq chirp-render--refit-timer
+            (run-at-time 0.05 nil
+                         (lambda ()
+                           (when (buffer-live-p buffer)
+                             (with-current-buffer buffer
+                               (chirp-render--refit-window)))))))))
+
+(defun chirp-render--prefix-pixel-width (prefix window)
+  "Return the cached pixel width of PREFIX plus a space in WINDOW."
+  (let* ((remapping face-remapping-alist)
+         (font (frame-parameter (window-frame window) 'font))
+         (key (list 'prefix-width (or prefix "") font remapping))
+         (table (chirp-render--metrics-table)))
+    (or (gethash key table)
+        (let ((px (with-temp-buffer
+                    (setq-local face-remapping-alist remapping truncate-lines t)
+                    ;; Leave a trailing space so the last slice cannot wrap.
+                    (insert (or prefix "") " ")
+                    (car (buffer-text-pixel-size nil window t)))))
+          (chirp-cache-put key px table 64)))))
+
 (defun chirp-render--media-grid-max-width (prefix &optional natural-width terminal)
   "Measure space after PREFIX for graphical content.
 For continuously sized content, NATURAL-WIDTH is the width where it stops
 growing.  TERMINAL supplies the corresponding limit in character columns."
   (let* ((windows (or (get-buffer-window-list (current-buffer) nil 'visible)
                       (list (selected-window))))
-         (remapping face-remapping-alist)
          (available
-          (with-temp-buffer
-            (setq-local face-remapping-alist remapping truncate-lines t)
-            ;; Leave a trailing space so the last slice cannot wrap.
-            (insert (or prefix "") " ")
-            (cl-loop for window in windows when (display-graphic-p (window-frame window))
-                     minimize (max 1 (- (window-body-width window t)
-                                        (car (buffer-text-pixel-size nil window t))))))))
+          (cl-loop for window in windows
+                   when (display-graphic-p (window-frame window))
+                   minimize (max 1 (- (window-body-width window t)
+                                      (chirp-render--prefix-pixel-width prefix window))))))
     (unless chirp-render--layout-width
       (setq chirp-render--layout-width (chirp-render--narrowest-window-width windows)
             chirp-render--layout-scale (chirp-buffer-text-scale))
       (add-hook 'text-scale-mode-hook #'chirp-render--refit-window nil t)
-      (add-hook 'window-configuration-change-hook #'chirp-render--refit-window nil t))
+      (add-hook 'window-configuration-change-hook #'chirp-render--schedule-refit nil t))
     (let ((space (or available chirp-render--layout-width))
           (limit (if available natural-width (and terminal (+ terminal (string-width (or prefix "")))))))
       (when limit
@@ -1473,10 +1541,14 @@ Indent the card with PREFIX."
 
 (defun chirp-render--reset-render-state ()
   "Reset per-render layout and reply-chain locals before a full redraw."
+  (when (timerp chirp-render--refit-timer)
+    (cancel-timer chirp-render--refit-timer))
   (setq-local chirp-render--reply-parents nil
               chirp-render--last-tweet nil
               chirp-render--layout-width nil
-              chirp-render--layout-scale 0))
+              chirp-render--layout-scale 0
+              chirp-render--metrics-cache nil
+              chirp-render--refit-timer nil))
 
 (add-hook 'chirp--before-render-hook #'chirp-render--reset-render-state)
 

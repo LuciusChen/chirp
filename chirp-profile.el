@@ -331,34 +331,48 @@ MODE selects the active profile subview and defaults to `posts'."
              (setq-local chirp--request-token nil))
            (chirp-show-error buffer title refresh message))))
       (unless (eq mode 'likes) (fetch-content mode))
-      (chirp-backend-whoami
-       (lambda (user _envelope)
-         (when (chirp-request-current-p buffer token)
-           (let* ((self-handle (plist-get user :handle))
-                  (modes (if (and self-handle
-                                  (string-equal
-                                   (downcase (string-remove-prefix "@" self-handle))
-                                   (downcase clean-handle)))
-                             (append chirp-profile--base-modes '(likes))
-                           chirp-profile--base-modes)))
-             (setq available-modes modes
-                   whoami-ready t)
-             (when saved-user
-               (plist-put saved-user :self-p (memq 'likes modes)))
-             (when (eq mode 'likes)
-               (unless (memq mode modes)
-                 (setq mode 'posts title (chirp-profile--title clean-handle mode)))
-               (fetch-content mode))
-             (when user-ready
-               (update-status)
-               (present-current)))))
-       (lambda (_message)
-         (when (chirp-request-current-p buffer token)
-           (setq whoami-ready t)
-           (when (eq mode 'likes)
-             (setq mode 'posts title (chirp-profile--title clean-handle mode))
-             (fetch-content mode))
-           (present-current)))))))
+      (cl-flet ((apply-viewer-handle (self-handle)
+                  (let* ((previous-modes available-modes)
+                         (modes (if (and self-handle
+                                         (string-equal
+                                          (downcase (string-remove-prefix "@" self-handle))
+                                          (downcase clean-handle)))
+                                    (append chirp-profile--base-modes '(likes))
+                                  chirp-profile--base-modes)))
+                    (setq available-modes modes
+                          whoami-ready t)
+                    (when saved-user
+                      (plist-put saved-user :self-p (memq 'likes modes)))
+                    (when (eq mode 'likes)
+                      (unless (memq mode modes)
+                        (setq mode 'posts title (chirp-profile--title clean-handle mode)))
+                      (fetch-content mode))
+                    (when user-ready
+                      (update-status)
+                      (if (and displayed (equal previous-modes modes)
+                               (not (eq mode 'likes)))
+                          (with-current-buffer buffer
+                            (when timeline-ready
+                              (setq-local chirp--request-token nil))
+                            (setq-local chirp--timeline-next-cursor timeline-next-cursor
+                                        chirp--timeline-exhausted-p (and timeline-ready (not timeline-next-cursor))
+                                        chirp--timeline-load-more-function
+                                        (and timeline-ready timeline-next-cursor
+                                             #'chirp-profile--load-more)))
+                        (present-current))))))
+        (if-let* ((known-handle (chirp-backend-viewer-handle)))
+            (apply-viewer-handle known-handle)
+          (chirp-backend-whoami
+           (lambda (user _envelope)
+             (when (chirp-request-current-p buffer token)
+               (apply-viewer-handle (plist-get user :handle))))
+           (lambda (_message)
+             (when (chirp-request-current-p buffer token)
+               (setq whoami-ready t)
+               (when (eq mode 'likes)
+                 (setq mode 'posts title (chirp-profile--title clean-handle mode))
+                 (fetch-content mode))
+               (present-current)))))))))
 
 (defun chirp-profile-open-followers (handle &optional buffer)
   "Open followers for HANDLE in BUFFER."

@@ -327,7 +327,8 @@ rerender and creates a CPU loop."
                (lambda (url &rest _) (push url files))))
       (chirp-media-prefetch-tweet tweet (current-buffer))
       (should (equal (nreverse files)
-                     (list "https://pbs.twimg.com/media/1" "https://example.org/cover.jpg" image)))
+                     (list "https://pbs.twimg.com/media/1?name=small"
+                           "https://example.org/cover.jpg" image)))
       (setq files nil)
       (cl-letf (((symbol-function 'chirp-media--prefetch-enabled-p) (lambda () t)))
         (chirp-media-prefetch-article-body tweet (current-buffer)))

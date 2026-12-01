@@ -176,10 +176,9 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
       (encode-coding-string string 'utf-8)
     string))
 
-(defun chirp-x-cookies--hmac-sha1 (key message)
-  "Return the 20-byte unibyte HMAC-SHA1 of MESSAGE under KEY."
+(defun chirp-x-cookies--hmac-sha1-pads (key)
+  "Return `(IPAD . OPAD)' 64-byte unibyte pads derived from KEY."
   (let* ((raw-key (chirp-x-cookies--to-unibyte key))
-         (raw-msg (chirp-x-cookies--to-unibyte message))
          (sized-key (if (> (length raw-key) 64)
                         (secure-hash 'sha1 raw-key nil nil t)
                       raw-key))
@@ -190,18 +189,29 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
       (let ((byte (aref padded i)))
         (aset ipad i (logxor byte #x36))
         (aset opad i (logxor byte #x5c))))
+    (cons ipad opad)))
+
+(defun chirp-x-cookies--hmac-sha1 (key message)
+  "Return the 20-byte unibyte HMAC-SHA1 of MESSAGE under KEY."
+  (pcase-let ((`(,ipad . ,opad) (chirp-x-cookies--hmac-sha1-pads key))
+              (raw-msg (chirp-x-cookies--to-unibyte message)))
     (secure-hash 'sha1
                  (concat opad (secure-hash 'sha1 (concat ipad raw-msg) nil nil t))
                  nil nil t)))
 
 (defun chirp-x-cookies--pbkdf2-sha1 (password salt iterations dk-len)
   "Derive DK-LEN bytes from PASSWORD and SALT using ITERATIONS of PBKDF2-SHA1."
-  (let* ((u (chirp-x-cookies--hmac-sha1
-             password (concat (chirp-x-cookies--to-unibyte salt)
-                              (unibyte-string 0 0 0 1))))
-         (acc (copy-sequence u)))
+  (pcase-let* ((`(,ipad . ,opad) (chirp-x-cookies--hmac-sha1-pads password))
+               (initial (concat (chirp-x-cookies--to-unibyte salt)
+                                (unibyte-string 0 0 0 1)))
+               (u (secure-hash 'sha1
+                               (concat opad (secure-hash 'sha1 (concat ipad initial) nil nil t))
+                               nil nil t))
+               (acc (copy-sequence u)))
     (dotimes (_ (1- iterations))
-      (setq u (chirp-x-cookies--hmac-sha1 password u))
+      (setq u (secure-hash 'sha1
+                           (concat opad (secure-hash 'sha1 (concat ipad u) nil nil t))
+                           nil nil t))
       (dotimes (i (length acc))
         (aset acc i (logxor (aref acc i) (aref u i)))))
     (substring acc 0 dk-len)))

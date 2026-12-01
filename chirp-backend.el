@@ -595,9 +595,14 @@ FETCHER is called with success and error callbacks."
 
 (defun chirp-backend--codepoint-in-ranges-p (codepoint ranges)
   "Return non-nil when CODEPOINT belongs to one of RANGES."
-  (cl-some (lambda (range)
-             (<= (car range) codepoint (cdr range)))
-           ranges))
+  (let ((found nil))
+    (while (and ranges (not found))
+      (let ((range (car ranges)))
+        (when (and (>= codepoint (car range))
+                   (<= codepoint (cdr range)))
+          (setq found t)))
+      (setq ranges (cdr ranges)))
+    found))
 
 (defun chirp-backend--emoji-base-p (codepoint)
   "Return non-nil when CODEPOINT can start an emoji sequence."
@@ -667,14 +672,19 @@ FETCHER is called with success and error callbacks."
   (let ((index start)
         (weight 0))
     (while (< index end)
-      (if-let* ((emoji-end
-                 (chirp-backend--emoji-sequence-end text index end)))
-          (setq weight (+ weight 2)
-                index emoji-end)
-        (setq weight
-              (+ weight
-                 (chirp-backend--tweet-character-weight (aref text index)))
-              index (1+ index))))
+      (let ((cp (aref text index)))
+        (if (and (< cp 128)
+                 (not (or (= cp 35) (= cp 42) (<= 48 cp 57))))
+            (setq weight (1+ weight)
+                  index (1+ index))
+          (if-let* ((emoji-end
+                     (chirp-backend--emoji-sequence-end text index end)))
+              (setq weight (+ weight 2)
+                    index emoji-end)
+            (setq weight
+                  (+ weight
+                     (chirp-backend--tweet-character-weight cp))
+                  index (1+ index))))))
     weight))
 
 (defun chirp-backend--trim-tweet-url-end (text start end)
@@ -1653,15 +1663,8 @@ CURSOR continues a previously fetched thread."
      callback
      errback)))
 
-(defun chirp-backend-tweet (tweet-id callback &optional errback)
-  "Fetch TWEET-ID and call CALLBACK, or ERRBACK on failure."
-  (chirp-backend-thread
-   tweet-id
-   (lambda (tweets envelope) (funcall callback (car tweets) envelope))
-   errback))
-
-(defun chirp-backend-article (tweet-id callback &optional errback)
-  "Fetch article content for TWEET-ID and call CALLBACK, or ERRBACK on failure."
+(defun chirp-backend--fetch-tweet-result (tweet-id callback &optional errback)
+  "Fetch single post TWEET-ID via `TweetResultByRestId'."
   (chirp-backend--cached-read
    (chirp-backend--article-cache-key tweet-id)
    (lambda (success error)
@@ -1675,12 +1678,38 @@ CURSOR continues a previously fetched thread."
         (let ((tweet (chirp-normalize-tweet
                       (chirp-get-in
                        payload '("data" "tweetResult" "result")))))
-          (if (chirp-tweet-article-body tweet)
+          (if (plist-get tweet :id)
               (funcall success tweet nil)
-            (funcall error "X did not return article content"))))
+            (funcall error "X did not return tweet details"))))
       :errback error))
    callback
    errback))
+
+(defun chirp-backend-tweet (tweet-id callback &optional errback)
+  "Fetch TWEET-ID and call CALLBACK, or ERRBACK on failure.
+Coalesces onto an active or cached thread fetch for TWEET-ID when present;
+otherwise uses the lightweight single-tweet operation."
+  (let* ((id (chirp-backend--tweet-id-from-target tweet-id))
+         (thread-key (and id (list :thread id chirp-thread-max-results))))
+    (if (and thread-key
+             (or (chirp-backend--cached-result thread-key)
+                 (gethash thread-key chirp-backend--pending-read-requests)))
+        (chirp-backend-thread
+         tweet-id
+         (lambda (tweets envelope) (funcall callback (car tweets) envelope))
+         errback)
+      (chirp-backend--fetch-tweet-result (or id tweet-id) callback errback))))
+
+(defun chirp-backend-article (tweet-id callback &optional errback)
+  "Fetch article content for TWEET-ID and call CALLBACK, or ERRBACK on failure."
+  (let ((error-fn (or errback (lambda (reason) (message "%s" reason)))))
+    (chirp-backend--fetch-tweet-result
+     tweet-id
+     (lambda (tweet envelope)
+       (if (chirp-tweet-article-body tweet)
+           (funcall callback tweet envelope)
+         (funcall error-fn "X did not return article content")))
+     error-fn)))
 
 (defun chirp-backend-user (handle callback &optional errback)
   "Fetch profile data for HANDLE and call CALLBACK, or ERRBACK on failure."

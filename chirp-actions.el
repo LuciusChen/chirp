@@ -580,6 +580,22 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (chirp-browse-externally chirp-compose-target-url)
     (user-error "No target URL for this draft")))
 
+(defconst chirp-compose--header-shortcuts
+  (concat
+   " "
+   (mapconcat
+    (lambda (pair)
+      (concat (propertize (car pair) 'face 'help-key-binding)
+              " "
+              (propertize (cdr pair) 'face 'shadow)))
+    '(("C-c C-c" . "send")
+      ("C-c C-k" . "cancel")
+      ("C-c C-a" . "attach")
+      ("C-c C-v" . "paste")
+      ("M-TAB" . "mention"))
+    "  "))
+  "Pre-rendered shortcut hint shown in the compose buffer header line.")
+
 (defun chirp-compose--header-line ()
   "Return the header-line string for the current compose buffer."
   (cond
@@ -587,20 +603,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
     (propertize " Sending draft…" 'face 'mode-line-emphasis))
    (chirp-compose--notice
     (concat " " (propertize chirp-compose--notice 'face 'warning)))
-   (t
-    (concat
-     " "
-     (mapconcat
-      (lambda (pair)
-        (concat (propertize (car pair) 'face 'help-key-binding)
-                " "
-                (propertize (cdr pair) 'face 'shadow)))
-      '(("C-c C-c" . "send")
-        ("C-c C-k" . "cancel")
-        ("C-c C-a" . "attach")
-        ("C-c C-v" . "paste")
-        ("M-TAB" . "mention"))
-      "  ")))))
+   (t chirp-compose--header-shortcuts)))
 
 (defun chirp-compose--format-target-preview (text)
   "Normalize and bound target tweet TEXT for a compose context card."

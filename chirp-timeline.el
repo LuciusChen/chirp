@@ -240,7 +240,7 @@ keeps the selected window."
                                (mapcar #'chirp-capture-window-state
                                        (get-buffer-window-list buffer nil t))))
                   (first-new (and home (plist-get (car fresh) :id))))
-              (setq to-prepare visible)
+              (setq to-prepare fresh)
               (chirp-timeline--render
                buffer title refresh visible :unfiltered all :kind kind :limit limit
                :anchor-id (if fresh first-new anchor-id)
