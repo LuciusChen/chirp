@@ -82,32 +82,9 @@ Missing files are prefetched in the background instead of blocking first paint."
   :type 'integer
   :group 'chirp)
 
-(defcustom chirp-media-thumbnail-concurrency 1
-  "Maximum number of concurrent video/GIF thumbnail extraction jobs."
-  :type 'integer
-  :group 'chirp)
-
 (defcustom chirp-link-card-max-per-tweet 1
   "Show the website card supplied by X when positive, or hide it when zero."
   :type 'integer
-  :group 'chirp)
-
-(defcustom chirp-media-prefetch-video-remote-thumbnail t
-  "When non-nil, try extracting video/GIF thumbnails directly from media URLs.
-
-This restores list thumbnails for video-like media without immediately caching
-the full file locally.  When remote extraction fails, Chirp can still fall back
-to downloading the whole media file if
-`chirp-media-prefetch-video-fallback-download' is non-nil."
-  :type 'boolean
-  :group 'chirp)
-
-(defcustom chirp-media-prefetch-video-fallback-download nil
-  "When non-nil, download full video/GIF files to synthesize list thumbnails.
-
-This can consume substantial bandwidth when upstream data does not include a
-lightweight preview image.  When nil, Chirp keeps the text placeholder instead."
-  :type 'boolean
   :group 'chirp)
 
 (defcustom chirp-media-prefetch-command
@@ -144,18 +121,6 @@ variant to keep playback responsive."
   :type '(choice (const :tag "Highest available" nil) integer)
   :group 'chirp)
 
-(defcustom chirp-video-thumbnail-command
-  (executable-find "ffmpeg")
-  "Command used to extract video and animated GIF thumbnails.
-When nil, Chirp falls back to a text placeholder for video-like media."
-  :type '(choice (const :tag "Disabled" nil) string)
-  :group 'chirp)
-
-(defcustom chirp-video-thumbnail-offset 0.0
-  "Seconds into a video-like media item used for thumbnail extraction."
-  :type 'number
-  :group 'chirp)
-
 (defvar-local chirp--media-list nil
   "Media list displayed by the current Chirp media buffer.")
 
@@ -185,15 +150,6 @@ When nil, Chirp falls back to a text placeholder for video-like media."
 
 (defvar chirp-media--prefetch-pending (make-hash-table :test #'equal)
   "Map cache file paths to pending prefetch callbacks.")
-
-(defvar chirp-media--thumbnail-pending (make-hash-table :test #'equal)
-  "Map video thumbnail paths to pending extraction callbacks.")
-
-(defvar chirp-media--thumbnail-queue nil
-  "Queued background thumbnail extraction jobs.")
-
-(defvar chirp-media--thumbnail-active 0
-  "Number of active background thumbnail extraction jobs.")
 
 (defvar chirp-media--image-size-cache (make-hash-table :test #'equal)
   "Map `(FILE MTIME SIZE)' to cached pixel dimensions `(WIDTH . HEIGHT)'.")
@@ -230,15 +186,6 @@ When nil, Chirp falls back to a text placeholder for video-like media."
               (size (file-attribute-size attrs))
               ((> size 0)))
     (list file (file-attribute-modification-time attrs) size)))
-
-(defun chirp-media--file-dimensions (file)
-  "Return cached `(WIDTH . HEIGHT)' in pixels for image FILE, or nil."
-  (when-let* (((fboundp 'image-size))
-              (sig (chirp-media--file-signature file)))
-    (or (gethash sig chirp-media--image-size-cache)
-        (when-let* ((image (ignore-errors (create-image file)))
-                    (dims (ignore-errors (image-size image t))))
-          (chirp-cache-put sig dims chirp-media--image-size-cache 512)))))
 
 ;;;###autoload
 (defun chirp-media-prune-cache (&optional max-bytes)
@@ -277,18 +224,6 @@ Return the number of removed cache files."
     (when (called-interactively-p 'interactive)
       (message "Pruned %d cached media file%s." removed (if (= removed 1) "" "s")))
     removed))
-
-(defun chirp-media--maybe-schedule-prune ()
-  "Schedule an idle disk-cache prune at most once per hour per cache directory."
-  (when (and (not noninteractive)
-             chirp-media-cache-max-bytes
-             (stringp chirp-cache-directory))
-    (let ((now (float-time)))
-      (when (or (not (equal (car-safe chirp-media--pruned-cache-dir)
-                            chirp-cache-directory))
-                (> (- now (or (cdr-safe chirp-media--pruned-cache-dir) 0)) 3600))
-        (setq chirp-media--pruned-cache-dir (cons chirp-cache-directory now))
-        (run-with-idle-timer 15 nil #'chirp-media-prune-cache)))))
 
 (defconst chirp-media--user-agent
   (concat "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -343,23 +278,22 @@ Return the number of removed cache files."
   "Return non-nil when MEDIA is video-like."
   (member (plist-get media :type) '("video" "animated_gif")))
 
+(defun chirp-media--prop-at-point (prop)
+  "Return media text property PROP at point or the preceding character."
+  (or (get-text-property (point) prop)
+      (and (not (bobp)) (get-text-property (1- (point)) prop))))
+
 (defun chirp-media-at-point ()
   "Return the media item stored at point, or nil."
-  (or (get-text-property (point) 'chirp-media-item)
-      (and (not (bobp))
-           (get-text-property (1- (point)) 'chirp-media-item))))
+  (chirp-media--prop-at-point 'chirp-media-item))
 
 (defun chirp-media-index-at-point ()
   "Return the media index stored at point, or nil."
-  (or (get-text-property (point) 'chirp-media-index)
-      (and (not (bobp))
-           (get-text-property (1- (point)) 'chirp-media-index))))
+  (chirp-media--prop-at-point 'chirp-media-index))
 
 (defun chirp-media-list-at-point ()
   "Return the media list stored at point, or nil."
-  (or (get-text-property (point) 'chirp-media-list)
-      (and (not (bobp))
-           (get-text-property (1- (point)) 'chirp-media-list))))
+  (chirp-media--prop-at-point 'chirp-media-list))
 
 (defun chirp-media--cache-subdir (kind)
   "Return the cache subdirectory for KIND."
@@ -388,10 +322,7 @@ Return the number of removed cache files."
 
 (defun chirp-media--nonempty-file-p (path)
   "Return non-nil when PATH exists and is non-empty."
-  (when-let* (((stringp path))
-              (attrs (file-attributes path))
-              (size (file-attribute-size attrs)))
-    (> size 0)))
+  (chirp-media--file-signature path))
 
 (defun chirp-media--image-type-from-header (file)
   "Return the image type symbol detected from FILE's header bytes, or nil."
@@ -462,41 +393,30 @@ When MEDIA-ONLY is non-nil, only rewrite `/media/' photo URLs."
 (defvar chirp-media-missing-files :ignore
   "Dynamically bind to nil while drawing to collect missing preview paths.")
 
-(defun chirp-media--cached-preview (path)
-  "Return nonempty PATH, recording a cache miss for the entry being drawn."
-  (if (chirp-media--nonempty-file-p path)
-      path
-    (unless (eq chirp-media-missing-files :ignore)
-      (push path chirp-media-missing-files))
-    nil))
-
 (defun chirp-media-cached-file (url kind &optional fallback-ext)
   "Return the cached local file for URL of KIND, or nil when absent.
 
 Use FALLBACK-EXT when URL has no recognizable extension."
   (when (and (stringp url)
              (not (string-empty-p url)))
-    (chirp-media--cached-preview (chirp-media--cache-file url kind (or fallback-ext "bin")))))
-
-(defun chirp-media--download-file (url path)
-  "Download URL to PATH if needed."
-  (unless (chirp-media--nonempty-file-p path)
-    (condition-case nil
-        (let ((inhibit-message t))
-          (url-copy-file url path t))
-      (error nil)))
-  (when (chirp-media--nonempty-file-p path)
-    path))
+    (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
+      (if (chirp-media--nonempty-file-p path)
+          path
+        (unless (eq chirp-media-missing-files :ignore)
+          (push path chirp-media-missing-files))
+        nil))))
 
 (defun chirp-media-local-file (url kind &optional fallback-ext)
   "Return a local cached file for URL of KIND.
 
 Use FALLBACK-EXT when URL has no recognizable extension."
-  (when (and (stringp url)
-             (not (string-empty-p url)))
-    (chirp-media--download-file
-     url
-     (chirp-media--cache-file url kind (or fallback-ext "bin")))))
+  (when (and (stringp url) (not (string-empty-p url)))
+    (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
+      (unless (chirp-media--nonempty-file-p path)
+        (condition-case nil
+            (let ((inhibit-message t)) (url-copy-file url path t))
+          (error nil)))
+      (when (chirp-media--nonempty-file-p path) path))))
 
 (defun chirp-media--prefetch-enabled-p ()
   "Return non-nil when background prefetching can run."
@@ -505,80 +425,20 @@ Use FALLBACK-EXT when URL has no recognizable extension."
        chirp-media-prefetch-command
        (> chirp-media-prefetch-concurrency 0)))
 
-(defun chirp-media--add-pending-callback (key callback table)
-  "Add CALLBACK for KEY to pending callback TABLE."
-  (puthash key (cons callback (gethash key table)) table))
-
-(defun chirp-media--dispatch-callback (kind key callback &rest args)
-  "Run media CALLBACK for KIND and KEY, reporting recoverable errors."
-  (condition-case err
-      (apply callback args)
-    (error
-     (display-warning
-      'chirp-media
-      (format "Chirp media %s callback failed for %s: %s"
-              kind key (error-message-string err))
-      :warning))))
-
 (defun chirp-media--prefetch-finish (path success)
   "Finish a background prefetch for PATH with SUCCESS."
   (let ((callbacks (prog1 (gethash path chirp-media--prefetch-pending)
-                      (remhash path chirp-media--prefetch-pending))))
+                     (remhash path chirp-media--prefetch-pending))))
     (dolist (callback callbacks)
       (when callback
-        (chirp-media--dispatch-callback 'prefetch path callback success path)))))
-
-(defun chirp-media--thumbnail-finish (path success)
-  "Finish a background thumbnail extraction for PATH with SUCCESS."
-  (let ((callbacks (prog1 (gethash path chirp-media--thumbnail-pending)
-                     (remhash path chirp-media--thumbnail-pending))))
-    (setq chirp-media--thumbnail-active (max 0 (1- chirp-media--thumbnail-active)))
-    (dolist (callback callbacks)
-      (when callback
-        (chirp-media--dispatch-callback 'thumbnail path callback success path)))
-    (chirp-media--start-next-thumbnail)))
-
-(defun chirp-media--start-next-thumbnail ()
-  "Start queued thumbnail jobs while capacity is available."
-  (while (and chirp-media--thumbnail-queue
-              (< chirp-media--thumbnail-active chirp-media-thumbnail-concurrency))
-    (let* ((job (pop chirp-media--thumbnail-queue))
-           (thumbnail-file (plist-get job :path))
-           (process-buffer (generate-new-buffer " *chirp-thumb*")))
-      (setq chirp-media--thumbnail-active (1+ chirp-media--thumbnail-active))
-      (condition-case err
-          (make-process
-           :name "chirp-thumb"
-           :buffer process-buffer
-           :command (plist-get job :command)
-           :noquery t
-           :sentinel (chirp-media--thumbnail-sentinel thumbnail-file))
-        (error
-         (when (buffer-live-p process-buffer)
-           (kill-buffer process-buffer))
-         (display-warning 'chirp-media (error-message-string err) :warning)
-         (chirp-media--thumbnail-finish thumbnail-file nil))))))
-
-(defun chirp-media--queue-thumbnail-extraction (thumbnail-file command callback)
-  "Queue COMMAND to build THUMBNAIL-FILE and run CALLBACK on completion."
-  (cond
-   ((file-exists-p thumbnail-file)
-    thumbnail-file)
-   ((or (not (listp command))
-        (<= chirp-media-thumbnail-concurrency 0))
-    nil)
-   ((gethash thumbnail-file chirp-media--thumbnail-pending)
-    (chirp-media--add-pending-callback
-     thumbnail-file callback chirp-media--thumbnail-pending)
-    thumbnail-file)
-   (t
-    (chirp-media--add-pending-callback
-     thumbnail-file callback chirp-media--thumbnail-pending)
-    (setq chirp-media--thumbnail-queue
-          (nconc chirp-media--thumbnail-queue
-                 (list (list :path thumbnail-file :command command))))
-    (chirp-media--start-next-thumbnail)
-    thumbnail-file)))
+        (condition-case err
+            (funcall callback success path)
+          (error
+           (display-warning
+            'chirp-media
+            (format "Chirp media prefetch callback failed for %s: %s"
+                    path (error-message-string err))
+            :warning)))))))
 
 (defun chirp-media--publish-prefetch (job success)
   "Publish JOB's temporary file on SUCCESS and notify its subscribers."
@@ -591,18 +451,6 @@ Use FALLBACK-EXT when URL has no recognizable extension."
                           nil))))
     (unless success (ignore-errors (delete-file partial)))
     (chirp-media--prefetch-finish path success)))
-
-(defun chirp-media--prepare-prefetch (job)
-  "Allocate a temporary file for JOB when dispatched, including on a retry."
-  (pcase-let ((`(,_ ,path ,partial) job))
-    (condition-case err
-        (progn
-          (unless partial (setf (nth 2 job) (make-temp-file (concat path ".part-"))))
-          job)
-      (file-error
-       (display-warning 'chirp-media (error-message-string err))
-       (chirp-media--prefetch-finish path nil)
-       nil))))
 
 (defun chirp-media--start-next-prefetch ()
   "Download queued previews, sharing curl's connection pool within a batch."
@@ -620,24 +468,24 @@ Use FALLBACK-EXT when URL has no recognizable extension."
              (limit (if (or (nth 2 (car chirp-media--prefetch-queue))
                             (equal command chirp-media--single-transfer-command))
                         1 (min 16 (* 4 free))))
-             (jobs (vconcat (cl-loop repeat limit while chirp-media--prefetch-queue
-                                     for job = (chirp-media--prepare-prefetch
-                                                (pop chirp-media--prefetch-queue))
-                                     when job collect job)))
+             (jobs (vconcat
+                    (cl-loop repeat limit while chirp-media--prefetch-queue
+                             for job = (pop chirp-media--prefetch-queue)
+                             when (pcase-let ((`(,_ ,path ,partial) job))
+                                    (condition-case err
+                                        (progn
+                                          (unless partial
+                                            (setf (nth 2 job) (make-temp-file (concat path ".part-"))))
+                                          t)
+                                      (file-error
+                                       (display-warning 'chirp-media (error-message-string err))
+                                       (chirp-media--prefetch-finish path nil)
+                                       nil)))
+                             collect job)))
              (slots (min free (length jobs))))
         (when (> slots 0)
           (cl-incf chirp-media--prefetch-active slots)
           (chirp-media--download-batch command jobs slots))))))
-
-(defun chirp-media--transfer-status (jobs line)
-  "Publish a finished transfer in JOBS from curl's status LINE."
-  (when (string-match "\\`\\([0-9]+\\) \\([0-9]+\\)\r?\\'" line)
-    (let* ((index (string-to-number (match-string 1 line)))
-           (ok (equal (match-string 2 line) "0"))
-           (job (and (< index (length jobs)) (aref jobs index))))
-      (when job
-        (aset jobs index nil)
-        (chirp-media--publish-prefetch job ok)))))
 
 (defun chirp-media--download-batch (command jobs slots)
   "Run curl COMMAND for JOBS using SLOTS simultaneous transfers."
@@ -663,13 +511,20 @@ Use FALLBACK-EXT when URL has no recognizable extension."
            (while (string-match "\n" tail)
              (let ((line (substring tail 0 (match-beginning 0))))
                (setq tail (substring tail (match-end 0)))
-               (if (string-match-p
-                    (concat "unknown .*variable.*\\(?:exitcode\\|urlnum\\|stderr\\)"
-                            "\\|--\\(?:parallel\\|no-fail-early\\).*unknown"
-                            "\\|option --\\(?:parallel\\|no-fail-early\\): is unknown")
-                    line)
-                   (setq unsupported t)
-                 (chirp-media--transfer-status jobs line))))
+               (cond
+                ((string-match-p
+                  (concat "unknown .*variable.*\\(?:exitcode\\|urlnum\\|stderr\\)"
+                          "\\|--\\(?:parallel\\|no-fail-early\\).*unknown"
+                          "\\|option --\\(?:parallel\\|no-fail-early\\): is unknown")
+                  line)
+                 (setq unsupported t))
+                ((string-match "\\`\\([0-9]+\\) \\([0-9]+\\)\r?\\'" line)
+                 (let* ((index (string-to-number (match-string 1 line)))
+                        (ok (equal (match-string 2 line) "0"))
+                        (job (and (< index (length jobs)) (aref jobs index))))
+                   (when job
+                     (aset jobs index nil)
+                     (chirp-media--publish-prefetch job ok)))))))
            ;; Once curl has fewer transfers left than slots, another batch can
            ;; use the spare capacity while a slow transfer is still running.
            (let ((needed (min slots (seq-count #'identity jobs))))
@@ -710,23 +565,26 @@ Use FALLBACK-EXT when URL has no recognizable extension."
   (when (and (chirp-media--prefetch-enabled-p)
              (stringp url)
              (string-match-p "\\`https?://" url))
-    (chirp-media--maybe-schedule-prune)
+    (when (and (not noninteractive) chirp-media-cache-max-bytes (stringp chirp-cache-directory))
+      (let ((now (float-time)))
+        (when (or (not (equal (car-safe chirp-media--pruned-cache-dir) chirp-cache-directory))
+                  (> (- now (or (cdr-safe chirp-media--pruned-cache-dir) 0)) 3600))
+          (setq chirp-media--pruned-cache-dir (cons chirp-cache-directory now))
+          (run-with-idle-timer 15 nil #'chirp-media-prune-cache))))
     (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
       (cond
-       ((chirp-media--nonempty-file-p path)
-        path)
+       ((chirp-media--nonempty-file-p path) path)
        ((gethash path chirp-media--prefetch-pending)
-        (chirp-media--add-pending-callback
-         path callback chirp-media--prefetch-pending)
+        (puthash path (cons callback (gethash path chirp-media--prefetch-pending))
+                 chirp-media--prefetch-pending)
         path)
        (t
-        (let ((job (list url path nil)))
-          (chirp-media--add-pending-callback
-           path callback chirp-media--prefetch-pending)
-          (unless chirp-media--prefetch-queue
-            (run-at-time 0 nil #'chirp-media--start-next-prefetch))
-          (setq chirp-media--prefetch-queue
-                (nconc chirp-media--prefetch-queue (list job))))
+        (puthash path (cons callback (gethash path chirp-media--prefetch-pending))
+                 chirp-media--prefetch-pending)
+        (unless chirp-media--prefetch-queue
+          (run-at-time 0 nil #'chirp-media--start-next-prefetch))
+        (setq chirp-media--prefetch-queue
+              (nconc chirp-media--prefetch-queue (list (list url path nil))))
         path)))))
 
 (defun chirp-media--prefetch-callback (buffer)
@@ -739,109 +597,30 @@ Use FALLBACK-EXT when URL has no recognizable extension."
 
 (defun chirp-media-prefetch-avatar (url buffer)
   "Prefetch avatar URL for BUFFER."
-  (when (and (stringp url)
-             (not (string-empty-p url)))
+  (when (and (stringp url) (not (string-empty-p url)))
     (chirp-media-prefetch-file url "avatars" "jpg"
                                (chirp-media--prefetch-callback buffer))))
 
-(defun chirp-media--thumbnail-sentinel (thumbnail-file)
-  "Return a sentinel that finalizes THUMBNAIL-FILE extraction."
-  (lambda (process _event)
-    (when (memq (process-status process) '(exit signal))
-      (let ((ok (and (zerop (process-exit-status process))
-                     (file-exists-p thumbnail-file))))
-        (unless ok
-          (ignore-error file-error (delete-file thumbnail-file)))
-        (when (buffer-live-p (process-buffer process))
-          (kill-buffer (process-buffer process)))
-        (chirp-media--thumbnail-finish thumbnail-file ok)))))
-
-(defun chirp-media--thumbnail-args (input output)
-  "Return ffmpeg arguments to extract one frame from INPUT into OUTPUT."
-  (append (list "-y" "-loglevel" "error")
-          (when (string-match-p "\\`https?://" input)
-            '("-protocol_whitelist" "http,https,tcp,tls,crypto"
-              "-rw_timeout" "15000000"))
-          (list "-ss" (number-to-string chirp-video-thumbnail-offset)
-                "-i" input "-frames:v" "1" output)))
-
-(defun chirp-media--prefetch-video-thumbnail-from-file (media video-file buffer)
-  "Extract a thumbnail for MEDIA from VIDEO-FILE and rerender BUFFER on success."
-  (let* ((thumbnail-file (chirp-media--video-thumbnail-file media))
-         (callback (chirp-media--prefetch-callback buffer)))
-    (when (and chirp-video-thumbnail-command
-               (file-exists-p video-file))
-      (chirp-media--queue-thumbnail-extraction
-       thumbnail-file
-       (cons chirp-video-thumbnail-command (chirp-media--thumbnail-args video-file thumbnail-file))
-       callback))))
-
-(defun chirp-media--prefetch-video-thumbnail-from-url (media buffer &optional fallback)
-  "Extract a thumbnail for MEDIA directly from its remote URL for BUFFER.
-
-When FALLBACK is non-nil, call it if remote extraction fails."
-  (let* ((thumbnail-file (chirp-media--video-thumbnail-file media))
-         (callback (chirp-media--prefetch-callback buffer))
-         (url (plist-get media :url)))
-    (when (and chirp-video-thumbnail-command
-               chirp-media-prefetch-video-remote-thumbnail
-               (stringp url)
-               (string-match-p "\\`https?://" url))
-      (chirp-media--queue-thumbnail-extraction
-       thumbnail-file
-       (cons chirp-video-thumbnail-command (chirp-media--thumbnail-args url thumbnail-file))
-       (lambda (success path)
-         (when callback
-           (funcall callback success path))
-         (when (and (not success) fallback)
-           (funcall fallback)))))))
-
-(defun chirp-media--prefetch-video-thumbnail-via-download (media buffer)
-  "Download MEDIA in the background and extract a thumbnail for BUFFER."
-  (chirp-media-prefetch-file
-   (plist-get media :url)
-   "media"
-   "mp4"
-   (lambda (success video-file)
-     (when success
-       (chirp-media--prefetch-video-thumbnail-from-file media video-file buffer)))))
-
 (defun chirp-media-prefetch-video-thumbnail (media buffer)
-  "Prefetch a list-view thumbnail for video-like MEDIA in BUFFER."
-  (let* ((preview-url (plist-get media :preview-url))
-         (download-fallback
-          (lambda ()
-            (when chirp-media-prefetch-video-fallback-download
-              (chirp-media--prefetch-video-thumbnail-via-download media buffer)))))
-    (cond
-     ((and (stringp preview-url)
-           (not (string-empty-p preview-url)))
-      (chirp-media-prefetch-file
-       preview-url
-       "video-thumbnails"
-       "jpg"
-       (lambda (success path)
-         (if success
-             (when-let* ((callback (chirp-media--prefetch-callback buffer)))
-               (funcall callback t path))
-           (or (chirp-media--prefetch-video-thumbnail-from-url media buffer download-fallback)
-               (funcall download-fallback))))))
-     ((chirp-media--prefetch-video-thumbnail-from-url media buffer download-fallback))
-     (t
-      (funcall download-fallback)))))
+  "Prefetch the preview image for video-like MEDIA in BUFFER."
+  (when-let* ((preview-url (plist-get media :preview-url))
+              ((stringp preview-url))
+              ((not (string-empty-p preview-url))))
+    (chirp-media-prefetch-file preview-url "video-thumbnails" "jpg"
+                               (chirp-media--prefetch-callback buffer))))
 
 (defun chirp-media-prefetch-media (media buffer)
   "Prefetch list-view MEDIA for BUFFER."
-  (when-let* ((url (plist-get media :url))
-              ((stringp url))
-              ((not (string-empty-p url))))
-    (cond
-     ((string= (plist-get media :type) "photo")
+  (cond
+   ((string= (plist-get media :type) "photo")
+    (when-let* ((url (plist-get media :url))
+                ((stringp url))
+                ((not (string-empty-p url))))
       (chirp-media-prefetch-file (chirp-media--photo-thumbnail-url url)
                                  "media" "jpg"
-                                 (chirp-media--prefetch-callback buffer)))
-     ((chirp-media-video-like-p media)
-      (chirp-media-prefetch-video-thumbnail media buffer)))))
+                                 (chirp-media--prefetch-callback buffer))))
+   ((chirp-media-video-like-p media)
+    (chirp-media-prefetch-video-thumbnail media buffer))))
 
 (defun chirp-media-tweet-link-card (tweet)
   "Return the website card to display for TWEET."
@@ -1013,7 +792,12 @@ COVER-SIZE gives the exact dimensions of an article cover."
                             (integerp meta-h) (> meta-h 0))
                        (chirp-media--thumbnail-dimensions
                         meta-w meta-h chirp-media-thumbnail-size))
-                      ((when-let* ((dims (chirp-media--file-dimensions file)))
+                      ((when-let* (((fboundp 'image-size))
+                                   (sig (chirp-media--file-signature file))
+                                   (dims (or (gethash sig chirp-media--image-size-cache)
+                                             (when-let* ((img (ignore-errors (create-image file)))
+                                                         (sz (ignore-errors (image-size img t))))
+                                               (chirp-cache-put sig sz chirp-media--image-size-cache 512)))))
                          (chirp-media--thumbnail-dimensions
                           (car dims) (cdr dims) chirp-media-thumbnail-size)))
                       ;; SVG can still embed a video poster Emacs cannot size.
@@ -1190,23 +974,10 @@ For an article cover, COVER-SIZE gives its displayed width and height."
                          ext)))))
     name))
 
-(defun chirp-media--candidate-label (media index)
-  "Return a minibuffer label for MEDIA at INDEX."
-  (let ((dims (if-let* ((width (plist-get media :width))
-                        (height (plist-get media :height)))
-                  (format " %sx%s" width height)
-                "")))
-    (format "%d. %s %s%s"
-            (1+ index)
-            (or (plist-get media :type) "media")
-            (chirp-media--download-filename media)
-            dims)))
-
 (defun chirp-media--select-download-media ()
   "Return the media item that should be downloaded from the current context."
   (or (chirp-media-at-point)
-      (and chirp--media-list
-           (nth chirp--media-index chirp--media-list))
+      (and chirp--media-list (nth chirp--media-index chirp--media-list))
       (let* ((entry (chirp-entry-at-point))
              (media-list (or (plist-get entry :media)
                              (chirp-tweet-article-images entry))))
@@ -1214,59 +985,23 @@ For an article cover, COVER-SIZE gives its displayed width and height."
           (`nil (user-error "No media available at point"))
           (`(,single) single)
           (_
-           (let* ((choices
-                   (cl-loop for media in media-list
-                            for index from 0
-                            collect (cons (chirp-media--candidate-label media index)
-                                          media)))
-                  (selection
-                   (completing-read "Download media: "
-                                    choices
-                                    nil
-                                    t)))
-             (cdr (assoc selection choices))))))))
-
-(defun chirp-media--read-download-target (media)
-  "Prompt for a target path for MEDIA."
-  (let* ((directory (file-name-as-directory
-                     (expand-file-name chirp-media-download-directory)))
-         (default-name (chirp-media--download-filename media))
-         (default-path (expand-file-name default-name directory))
-         (target (read-file-name "Save media as: "
-                                 directory
-                                 default-path
-                                 nil
-                                 default-name)))
-    (expand-file-name target)))
+           (let ((choices
+                  (cl-loop for media in media-list for index from 0
+                           for dims = (if-let* ((w (plist-get media :width))
+                                                (h (plist-get media :height)))
+                                          (format " %sx%s" w h) "")
+                           collect (cons (format "%d. %s %s%s" (1+ index)
+                                                 (or (plist-get media :type) "media")
+                                                 (chirp-media--download-filename media) dims)
+                                         media))))
+             (cdr (assoc (completing-read "Download media: " choices nil t) choices))))))))
 
 (defun chirp-media--cached-download-file (media)
   "Return a cached local file that matches MEDIA's download URL, or nil."
-  (let* ((url (chirp-media-download-url media))
-         (kind "media")
-         (fallback-ext
-          (pcase (plist-get media :type)
-            ("photo" "jpg")
-            ((or "video" "animated_gif") "mp4")
-            (_ "bin"))))
-    (chirp-media-cached-file url kind fallback-ext)))
-
-(defun chirp-media--download-sentinel (target partial)
-  "Return a process sentinel that publishes PARTIAL into TARGET."
-  (lambda (process _event)
-    (when (memq (process-status process) '(exit signal))
-      (let ((ok (and (zerop (process-exit-status process))
-                     (chirp-media--nonempty-file-p partial)
-                     (condition-case nil
-                         (progn (rename-file partial target t) t)
-                       (file-error nil)))))
-        (unless ok
-          (ignore-error file-error (delete-file partial)))
-        (when (buffer-live-p (process-buffer process))
-          (kill-buffer (process-buffer process)))
-        (message "%s"
-                 (if ok
-                     (format "Downloaded %s" (abbreviate-file-name target))
-                   (format "Failed to download %s" (abbreviate-file-name target))))))))
+  (chirp-media-cached-file
+   (chirp-media-download-url media) "media"
+   (pcase (plist-get media :type)
+     ("photo" "jpg") ((or "video" "animated_gif") "mp4") (_ "bin"))))
 
 (defconst chirp-media--macos-copy-image-script
   "ObjC.import('AppKit');
@@ -1293,56 +1028,45 @@ finally { $img.Dispose() }"
 (defun chirp-media--copy-image-file (file)
   "Copy local image FILE to the system clipboard."
   (let ((expanded (expand-file-name file))
-        program)
+        program status label)
     (unless (file-readable-p expanded)
       (user-error "Image file is not readable: %s" expanded))
     (cond
      ((eq system-type 'darwin)
-      (let ((status (call-process "/usr/bin/osascript" nil nil nil
-                                  "-l" "JavaScript"
-                                  "-e" chirp-media--macos-copy-image-script
-                                  "--" expanded)))
-        (unless (and (numberp status) (zerop status))
-          (user-error "Failed to copy image to macOS clipboard"))))
+      (setq label "macOS clipboard"
+            status (call-process "/usr/bin/osascript" nil nil nil "-l" "JavaScript"
+                                 "-e" chirp-media--macos-copy-image-script "--" expanded)))
      ((eq system-type 'windows-nt)
       (unless (setq program (executable-find "powershell.exe"))
         (user-error "No supported image clipboard tool found (requires powershell.exe)"))
-      (let* ((process-environment
-              (cons (concat "CHIRP_IMAGE_FILE=" expanded)
-                    process-environment))
-             (status (call-process program nil nil nil
-                                   "-NoProfile" "-NonInteractive" "-STA"
-                                   "-Command" chirp-media--windows-copy-image-script)))
-        (unless (and (numberp status) (zerop status))
-          (user-error "Failed to copy image to Windows clipboard"))))
+      (let ((process-environment (cons (concat "CHIRP_IMAGE_FILE=" expanded) process-environment)))
+        (setq label "Windows clipboard"
+              status (call-process program nil nil nil "-NoProfile" "-NonInteractive" "-STA"
+                                   "-Command" chirp-media--windows-copy-image-script))))
      ((setq program (and (getenv "WAYLAND_DISPLAY") (executable-find "wl-copy")))
-      (let ((status (call-process program expanded nil nil
-                                  "--type" (chirp-media--mime-type expanded))))
-        (unless (and (numberp status) (zerop status))
-          (user-error "Failed to copy image with wl-copy"))))
+      (setq label "wl-copy"
+            status (call-process program expanded nil nil "--type" (chirp-media--mime-type expanded))))
      ((setq program (and (getenv "DISPLAY") (executable-find "xclip")))
-      (let ((status (call-process program nil nil nil
-                                  "-selection" "clipboard"
-                                  "-t" (chirp-media--mime-type expanded)
-                                  "-i" expanded)))
-        (unless (and (numberp status) (zerop status))
-          (user-error "Failed to copy image with xclip"))))
+      (setq label "xclip"
+            status (call-process program nil nil nil "-selection" "clipboard"
+                                 "-t" (chirp-media--mime-type expanded) "-i" expanded)))
      (t
-      (user-error "No supported image clipboard tool found (requires macOS, Windows PowerShell, wl-copy, or xclip)")))))
+      (user-error "No supported image clipboard tool found (requires macOS, Windows PowerShell, wl-copy, or xclip)")))
+    (unless (and (numberp status) (zerop status))
+      (user-error "Failed to copy image %s %s"
+                  (if (member label '("wl-copy" "xclip")) "with" "to") label))))
 
 (defun chirp-media-copy-image ()
   "Copy the current photo media item to the system clipboard."
   (interactive)
   (let ((media (or (chirp-media-at-point)
-                   (and chirp--media-list
-                        (nth chirp--media-index chirp--media-list))
+                   (and chirp--media-list (nth chirp--media-index chirp--media-list))
                    (chirp-media--select-download-media))))
     (unless (string= (plist-get media :type) "photo")
       (user-error "Only photo media can be copied to the clipboard"))
     (let ((file (or (chirp-media--cached-download-file media)
                     (chirp-media--photo-file media))))
-      (unless file
-        (user-error "Image file unavailable"))
+      (unless file (user-error "Image file unavailable"))
       (chirp-media--copy-image-file file)
       (message "Copied image to clipboard."))))
 
@@ -1351,15 +1075,17 @@ finally { $img.Dispose() }"
   (interactive)
   (let* ((media (chirp-media--select-download-media))
          (url (chirp-media-download-url media))
-         (target (chirp-media--read-download-target media))
+         (dir (file-name-as-directory (expand-file-name chirp-media-download-directory)))
+         (default-name (chirp-media--download-filename media))
+         (target (expand-file-name
+                  (read-file-name "Save media as: " dir (expand-file-name default-name dir)
+                                  nil default-name)))
          (cached-file (chirp-media--cached-download-file media)))
-    (unless (and (stringp url)
-                 (string-match-p "\\`https?://" url))
+    (unless (and (stringp url) (string-match-p "\\`https?://" url))
       (user-error "No downloadable media URL available"))
     (make-directory (file-name-directory target) t)
     (when (and (file-exists-p target)
-               (not (y-or-n-p (format "Overwrite %s? "
-                                      (abbreviate-file-name target)))))
+               (not (y-or-n-p (format "Overwrite %s? " (abbreviate-file-name target)))))
       (user-error "Download cancelled"))
     (cond
      (cached-file
@@ -1371,20 +1097,25 @@ finally { $img.Dispose() }"
         (condition-case err
             (progn
               (make-process
-               :name "chirp-download"
-               :buffer buffer
-               :command (list chirp-media-prefetch-command
-                              "-L" "-f" "-sS"
-                              "--proto" "=http,https"
-                              "--proto-redir" "=http,https"
-                              "-o" partial
-                              "--url" url)
-               :noquery t
-               :sentinel (chirp-media--download-sentinel target partial))
+               :name "chirp-download" :buffer buffer :noquery t
+               :command (list chirp-media-prefetch-command "-L" "-f" "-sS"
+                              "--proto" "=http,https" "--proto-redir" "=http,https"
+                              "-o" partial "--url" url)
+               :sentinel
+               (lambda (process _event)
+                 (when (memq (process-status process) '(exit signal))
+                   (let ((ok (and (zerop (process-exit-status process))
+                                  (chirp-media--nonempty-file-p partial)
+                                  (condition-case nil (progn (rename-file partial target t) t)
+                                    (file-error nil)))))
+                     (unless ok (ignore-error file-error (delete-file partial)))
+                     (when (buffer-live-p (process-buffer process))
+                       (kill-buffer (process-buffer process)))
+                     (message "%s %s" (if ok "Downloaded" "Failed to download")
+                              (abbreviate-file-name target))))))
               (message "Downloading %s..." (file-name-nondirectory target)))
           (error
-           (when (buffer-live-p buffer)
-             (kill-buffer buffer))
+           (when (buffer-live-p buffer) (kill-buffer buffer))
            (ignore-error file-error (delete-file partial))
            (user-error "Download failed: %s" (error-message-string err))))))
      (t
@@ -1479,75 +1210,33 @@ finally { $img.Dispose() }"
   "Return a local file path for photo MEDIA."
   (chirp-media-local-file (plist-get media :url) "media" "jpg"))
 
-(defun chirp-media--video-file (media)
-  "Return a local file path for video-like MEDIA."
-  (when-let* ((url (chirp-media-playback-url media)))
-    (chirp-media-local-file url "media" "mp4")))
-
-(defun chirp-media--video-thumbnail-file (media)
-  "Return the cached thumbnail path for video-like MEDIA."
-  (expand-file-name
-   (format "%s.jpg"
-           (secure-hash
-            'sha1
-            (format "%s@%s"
-                    (or (plist-get media :url) "")
-                    chirp-video-thumbnail-offset)))
-   (chirp-media--cache-subdir "video-thumbnails")))
-
 (defun chirp-media--cached-video-preview-file (media)
-  "Return a cached still preview file for video-like MEDIA, or nil."
-  (or (and-let* ((preview-url (plist-get media :preview-url)))
-        (chirp-media-cached-file preview-url "video-thumbnails" "jpg"))
-      (chirp-media--cached-preview (chirp-media--video-thumbnail-file media))))
-
-(defun chirp-media--cached-video-preview-image (media)
-  "Return a cached still preview image for video-like MEDIA, or nil."
-  (when-let* ((file (chirp-media--cached-video-preview-file media)))
-    (chirp-media--scaled-image file
-                               chirp-media-view-max-width
-                               chirp-media-view-max-height)))
-
-(defun chirp-media--extract-video-thumbnail (video-file thumbnail-file)
-  "Extract a thumbnail from VIDEO-FILE into THUMBNAIL-FILE."
-  (when (and chirp-video-thumbnail-command
-             (file-exists-p video-file))
-    (let ((status (apply #'call-process chirp-video-thumbnail-command nil nil nil
-                         (chirp-media--thumbnail-args video-file thumbnail-file))))
-      (and (zerop status)
-           (file-exists-p thumbnail-file)
-           thumbnail-file))))
+  "Return a cached preview image for video-like MEDIA, or nil."
+  (and-let* ((preview-url (plist-get media :preview-url)))
+    (chirp-media-cached-file preview-url "video-thumbnails" "jpg")))
 
 (defun chirp-media-video-thumbnail-file (media)
-  "Return a thumbnail file path for video-like MEDIA, or nil."
+  "Return a preview image file path for video-like MEDIA, or nil."
   (when (chirp-media-video-like-p media)
-    (or (and-let* ((preview-url (plist-get media :preview-url)))
-          (chirp-media-local-file preview-url "video-thumbnails" "jpg"))
-        (when-let* ((video-file (chirp-media--video-file media)))
-          (let ((thumbnail-file (chirp-media--video-thumbnail-file media)))
-            (or (and (file-exists-p thumbnail-file)
-                     thumbnail-file)
-                (chirp-media--extract-video-thumbnail video-file thumbnail-file)))))))
+    (and-let* ((preview-url (plist-get media :preview-url)))
+      (chirp-media-local-file preview-url "video-thumbnails" "jpg"))))
 
 (defun chirp-media--init-view-buffer (buffer media-list index title)
   "Initialize shared media view state for MEDIA-LIST at INDEX with TITLE in BUFFER."
-  (setq-local chirp--media-list media-list)
-  (setq-local chirp--media-index index)
-  (setq-local chirp--media-title title)
-  (setq-local chirp--view-title title)
-  (setq-local chirp--timeline-kind nil)
-  (setq-local chirp--refresh-function nil)
-  (setq-local chirp--rerender-function
-              (lambda ()
-                (chirp-media-open media-list index title buffer)))
-  (setq-local header-line-format nil))
+  (setq-local chirp--media-list media-list
+              chirp--media-index index
+              chirp--media-title title
+              chirp--view-title title
+              chirp--timeline-kind nil
+              chirp--refresh-function nil
+              chirp--rerender-function (lambda () (chirp-media-open media-list index title buffer))
+              header-line-format nil))
 
 (defun chirp-media--render-image-buffer (buffer media-list index title)
   "Render photo MEDIA-LIST at INDEX into BUFFER using `image-mode'."
   (let* ((media (nth index media-list))
          (file (chirp-media--photo-file media)))
-    (unless file
-      (user-error "Image preview unavailable"))
+    (unless file (user-error "Image preview unavailable"))
     (if (not (display-images-p))
         (chirp-media--render-buffer buffer media-list index title)
       (with-current-buffer buffer
@@ -1585,22 +1274,20 @@ finally { $img.Dispose() }"
             (insert "Image preview unavailable.\n"))
           (insert "\n\n"))
          ((chirp-media-video-like-p media)
-          (if-let* ((image (chirp-media--cached-video-preview-image media)))
-              (progn
-                (insert-image image (format "[video %d]" (1+ index)))
-                (insert "\n\n"))
-            (chirp-media-prefetch-media media buffer)
-            (insert "Preview loading...\n\n"))
+          (if-let* ((file (chirp-media--cached-video-preview-file media))
+                    (image (chirp-media--scaled-image
+                            file chirp-media-view-max-width chirp-media-view-max-height)))
+              (progn (insert-image image (format "[video %d]" (1+ index))) (insert "\n\n"))
+            (when (chirp-first-nonblank (plist-get media :preview-url))
+              (chirp-media-prefetch-media media buffer)
+              (insert "Preview loading...\n\n")))
           (insert (if (string= (plist-get media :type) "animated_gif")
-                      "Animated GIF media.\n\n"
-                    "Video media.\n\n"))
-          (insert "Press `v` to play externally, `D` to download the original media, or `o` to open the source URL.\n\n"))
-         (t
-          (insert "Unsupported media type.\n\n")))
+                      "Animated GIF media.\n\n" "Video media.\n\n")
+                  "Press `v` to play externally, `D` to download the original media, or `o` to open the source URL.\n\n"))
+         (t (insert "Unsupported media type.\n\n")))
         (insert (format "Type: %s\n" (or (plist-get media :type) "unknown")))
-        (when-let* ((width (plist-get media :width))
-                    (height (plist-get media :height)))
-          (insert (format "Size: %sx%s\n" width height)))
+        (when-let* ((w (plist-get media :width)) (h (plist-get media :height)))
+          (insert (format "Size: %sx%s\n" w h)))
         (when-let* ((alt (chirp-first-nonblank (plist-get media :alt))))
           (insert (format "Alt: %s\n" alt)))
         (when-let* ((url (plist-get media :url)))
@@ -1611,45 +1298,29 @@ finally { $img.Dispose() }"
 (defun chirp-media-open (media-list index &optional title buffer)
   "Open MEDIA-LIST at INDEX with TITLE in BUFFER."
   (let* ((safe-index (max 0 (min index (1- (length media-list)))))
-         (media (nth safe-index media-list))
+         (media (or (nth safe-index media-list) (user-error "No media available")))
          (base-title (or title "Chirp Media")))
-    (if (null media)
-        (user-error "No media available")
-      (if (chirp-media-video-like-p media)
-          (chirp-media--play-external media)
-        (let* ((buffer (or buffer (chirp-buffer)))
-               (source-buffer
-                (or (and (buffer-live-p buffer)
+    (if (chirp-media-video-like-p media)
+        (chirp-media--play-external media)
+      (let* ((buffer (or buffer (chirp-buffer)))
+             (saved (and (buffer-live-p buffer)
                          (with-current-buffer buffer
-                           chirp--media-source-buffer))
-                    (current-buffer)))
-               (source-anchor
-                (or (and (buffer-live-p buffer)
-                         (with-current-buffer buffer
-                           chirp--media-source-anchor))
-                    (and (buffer-live-p source-buffer)
-                         (with-current-buffer source-buffer
-                           (chirp-capture-point-anchor)))))
-               (source-window-state
-                (or (and (buffer-live-p buffer)
-                         (with-current-buffer buffer
-                           chirp--media-source-window-state))
-                    (chirp-capture-window-state source-buffer))))
-          (if (string= (plist-get media :type) "photo")
-              (chirp-media--render-image-buffer
-               buffer
-               media-list
-               safe-index
-               base-title)
-            (chirp-media--render-buffer
-             buffer
-             media-list
-             safe-index
-             base-title))
-          (with-current-buffer buffer
-            (setq-local chirp--media-source-buffer source-buffer)
-            (setq-local chirp--media-source-anchor source-anchor)
-            (setq-local chirp--media-source-window-state source-window-state)))))))
+                           (list chirp--media-source-buffer
+                                 chirp--media-source-anchor
+                                 chirp--media-source-window-state))))
+             (source-buffer (or (nth 0 saved) (current-buffer)))
+             (source-anchor (or (nth 1 saved)
+                                (and (buffer-live-p source-buffer)
+                                     (with-current-buffer source-buffer
+                                       (chirp-capture-point-anchor)))))
+             (source-window-state (or (nth 2 saved) (chirp-capture-window-state source-buffer))))
+        (if (string= (plist-get media :type) "photo")
+            (chirp-media--render-image-buffer buffer media-list safe-index base-title)
+          (chirp-media--render-buffer buffer media-list safe-index base-title))
+        (with-current-buffer buffer
+          (setq-local chirp--media-source-buffer source-buffer
+                      chirp--media-source-anchor source-anchor
+                      chirp--media-source-window-state source-window-state))))))
 
 (defun chirp-media-open-at-point ()
   "Open the media item at point."

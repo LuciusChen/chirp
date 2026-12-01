@@ -11,8 +11,6 @@
 ;;; Code:
 
 (require 'cl-lib)
-(require 'puny)
-(require 'rx)
 (require 'seq)
 (require 'parse-time)
 (require 'subr-x)
@@ -39,211 +37,6 @@
     (#x2010 . #x201f)
     (#x2032 . #x2037))
   "Unicode ranges whose ordinary X text weight is one.")
-
-(defconst chirp-backend--emoji-base-ranges
-  '((#x2190 . #x21ff)
-    (#x2300 . #x23ff)
-    (#x2600 . #x27bf)
-    (#x1f000 . #x1faff)
-    (#x1fc00 . #x1ffff))
-  "Unicode ranges recognized as emoji sequence bases.")
-
-(defconst chirp-backend--emoji-bases
-  '(#x00a9 #x00ae #x203c #x2049 #x2122 #x2139
-           #x3030 #x303d #x3297 #x3299)
-  "Individual Unicode code points recognized as emoji sequence bases.")
-
-(defconst chirp-backend--valid-tlds
-  (let ((table (make-hash-table :test #'equal :size 1600)))
-    (dolist (tld
-             (split-string
-              (concat
-               "aaa aarp abarth abb abbott abbvie abc able abogado abudhabi ac academy "
-               "accenture accountant accountants aco active actor ad adac ads adult ae "
-               "aeg aero aetna af afamilycompany afl africa ag agakhan agency ai aig "
-               "aigo airbus airforce airtel akdn al alfaromeo alibaba alipay allfinanz "
-               "allstate ally alsace alstom am americanexpress americanfamily amex amfam "
-               "amica amsterdam an analytics android anquan anz ao aol apartments app "
-               "apple aq aquarelle ar arab aramco archi army arpa art arte as asda asia "
-               "associates at athleta attorney au auction audi audible audio auspost "
-               "author auto autos avianca aw aws ax axa az azure ba baby baidu banamex "
-               "bananarepublic band bank bar barcelona barclaycard barclays barefoot "
-               "bargains baseball basketball bauhaus bayern bb bbc bbt bbva bcg bcn bd "
-               "be beats beauty beer bentley berlin best bestbuy bet bf bg bh bharti bi "
-               "bible bid bike bing bingo bio biz bj bl black blackfriday blanco "
-               "blockbuster blog bloomberg blue bm bms bmw bn bnl bnpparibas bo boats "
-               "boehringer bofa bom bond boo book booking boots bosch bostik boston bot "
-               "boutique box bq br bradesco bridgestone broadway broker brother brussels "
-               "bs bt budapest bugatti build builders business buy buzz bv bw by bz bzh "
-               "ca cab cafe cal call calvinklein cam camera camp cancerresearch canon "
-               "capetown capital capitalone car caravan cards care career careers cars "
-               "cartier casa case caseih cash casino cat catering catholic cba cbn cbre "
-               "cbs cc cd ceb center ceo cern cf cfa cfd cg ch chanel channel charity "
-               "chase chat cheap chintai chloe christmas chrome chrysler church ci "
-               "cipriani circle cisco citadel citi citic city cityeats ck cl claims "
-               "cleaning click clinic clinique clothing cloud club clubmed cm cn co "
-               "coach codes coffee college cologne com comcast commbank community "
-               "company compare computer comsec condos construction consulting contact "
-               "contractors cooking cookingchannel cool coop corsica country coupon "
-               "coupons courses cpa cr credit creditcard creditunion cricket crown crs "
-               "cruise cruises csc cu cuisinella cv cw cx cy cymru cyou cz dabur dad "
-               "dance data date dating datsun day dclk dds de deal dealer deals degree "
-               "delivery dell deloitte delta democrat dental dentist desi design dev dhl "
-               "diamonds diet digital direct directory discount discover dish diy dj dk "
-               "dm dnp do docs doctor dodge dog doha domains doosan dot download drive "
-               "dtv dubai duck dunlop duns dupont durban dvag dvr dz earth eat ec eco "
-               "edeka edu education ee eg eh email emerck energy engineer engineering "
-               "enterprises epost epson equipment er ericsson erni es esq estate "
-               "esurance et etisalat eu eurovision eus events everbank exchange expert "
-               "exposed express extraspace fage fail fairwinds faith family fan fans "
-               "farm farmers fashion fast fedex feedback ferrari ferrero fi fiat "
-               "fidelity fido film final finance financial fire firestone firmdale fish "
-               "fishing fit fitness fj fk flickr flights flir florist flowers flsmidth "
-               "fly fm fo foo food foodnetwork football ford forex forsale forum "
-               "foundation fox fr free fresenius frl frogans frontdoor frontier ftr "
-               "fujitsu fujixerox fun fund furniture futbol fyi ga gal gallery gallo "
-               "gallup game games gap garden gay gb gbiz gd gdn ge gea gent genting "
-               "george gf gg ggee gh gi gift gifts gives giving gl glade glass gle "
-               "global globo gm gmail gmbh gmo gmx gn godaddy gold goldpoint golf goo "
-               "goodhands goodyear goog google gop got gov gp gq gr grainger graphics "
-               "gratis green gripe grocery group gs gt gu guardian gucci guge guide "
-               "guitars guru gw gy hair hamburg hangout haus hbo hdfc hdfcbank health "
-               "healthcare help helsinki here hermes hgtv hiphop hisamitsu hitachi hiv "
-               "hk hkt hm hn hockey holdings holiday homedepot homegoods homes homesense "
-               "honda honeywell horse hospital host hosting hot hoteles hotels hotmail "
-               "house how hr hsbc ht htc hu hughes hyatt hyundai ibm icbc ice icu id ie "
-               "ieee ifm iinet ikano il im imamat imdb immo immobilien in inc industries "
-               "infiniti info ing ink institute insurance insure int intel international "
-               "intuit investments io ipiranga iq ir irish is iselect ismaili ist "
-               "istanbul it itau itv iveco iwc jaguar java jcb jcp je jeep jetzt jewelry "
-               "jio jlc jll jm jmp jnj jo jobs joburg jot joy jp jpmorgan jprs juegos "
-               "juniper kaufen kddi ke kerryhotels kerrylogistics kerryproperties kfh kg "
-               "kh ki kia kim kinder kindle kitchen kiwi km kn koeln komatsu kosher kp "
-               "kpmg kpn kr krd kred kuokgroup kw ky kyoto kz la lacaixa ladbrokes "
-               "lamborghini lamer lancaster lancia lancome land landrover lanxess "
-               "lasalle lat latino latrobe law lawyer lb lc lds lease leclerc lefrak "
-               "legal lego lexus lgbt li liaison lidl life lifeinsurance lifestyle "
-               "lighting like lilly limited limo lincoln linde link lipsy live living "
-               "lixil lk llc llp loan loans locker locus loft lol london lotte lotto "
-               "love lpl lplfinancial lr ls lt ltd ltda lu lundbeck lupin luxe luxury lv "
-               "ly ma macys madrid maif maison makeup man management mango map market "
-               "marketing markets marriott marshalls maserati mattel mba mc mcd "
-               "mcdonalds mckinsey md me med media meet melbourne meme memorial men menu "
-               "meo merckmsd metlife mf mg mh miami microsoft mil mini mint mit "
-               "mitsubishi mk ml mlb mls mm mma mn mo mobi mobile mobily moda moe moi "
-               "mom monash money monster montblanc mopar mormon mortgage moscow moto "
-               "motorcycles mov movie movistar mp mq mr ms msd mt mtn mtpc mtr mu museum "
-               "mutual mutuelle mv mw mx my mz na nab nadex nagoya name nationwide "
-               "natura navy nba nc ne nec net netbank netflix network neustar new "
-               "newholland news next nextdirect nexus nf nfl ng ngo nhk ni nico nike "
-               "nikon ninja nissan nissay nl no nokia northwesternmutual norton now "
-               "nowruz nowtv np nr nra nrw ntt nu nyc nz obi observer off office okinawa "
-               "olayan olayangroup oldnavy ollo om omega one ong onion onl online "
-               "onyourside ooo open oracle orange org organic orientexpress origins "
-               "osaka otsuka ott ovh pa page pamperedchef panasonic panerai paris pars "
-               "partners parts party passagens pay pccw pe pet pf pfizer pg ph pharmacy "
-               "phd philips phone photo photography photos physio piaget pics pictet "
-               "pictures pid pin ping pink pioneer pizza pk pl place play playstation "
-               "plumbing plus pm pn pnc pohl poker politie porn post pr pramerica praxi "
-               "press prime pro prod productions prof progressive promo properties "
-               "property protection pru prudential ps pt pub pw pwc py qa qpon quebec "
-               "quest qvc racing radio raid re read realestate realtor realty recipes "
-               "red redstone redumbrella rehab reise reisen reit reliance ren rent "
-               "rentals repair report republican rest restaurant review reviews rexroth "
-               "rich richardli ricoh rightathome ril rio rip rmit ro rocher rocks rodeo "
-               "rogers room rs rsvp ru rugby ruhr run rw rwe ryukyu sa saarland safe "
-               "safety sakura sale salon samsclub samsung sandvik sandvikcoromant sanofi "
-               "sap sapo sarl sas save saxo sb sbi sbs sc sca scb schaeffler schmidt "
-               "scholarships school schule schwarz science scjohnson scor scot sd se "
-               "search seat secure security seek select sener services ses seven sew sex "
-               "sexy sfr sg sh shangrila sharp shaw shell shia shiksha shoes shop "
-               "shopping shouji show showtime shriram si silk sina singles site sj sk "
-               "ski skin sky skype sl sling sm smart smile sn sncf so soccer social "
-               "softbank software sohu solar solutions song sony soy space spiegel sport "
-               "spot spreadbetting sr srl srt ss st stada staples star starhub statebank "
-               "statefarm statoil stc stcgroup stockholm storage store stream studio "
-               "study style su sucks supplies supply support surf surgery suzuki sv "
-               "swatch swiftcover swiss sx sy sydney symantec systems sz tab taipei talk "
-               "taobao target tatamotors tatar tattoo tax taxi tc tci td tdk team tech "
-               "technology tel telecity telefonica temasek tennis teva tf tg th thd "
-               "theater theatre tiaa tickets tienda tiffany tips tires tirol tj tjmaxx "
-               "tjx tk tkmaxx tl tm tmall tn to today tokyo tools top toray toshiba "
-               "total tours town toyota toys tp tr trade trading training travel "
-               "travelchannel travelers travelersinsurance trust trv tt tube tui tunes "
-               "tushu tv tvs tw tz ua ubank ubs uconnect ug uk um unicom university uno "
-               "uol ups us uy uz va vacations vana vanguard vc ve vegas ventures "
-               "verisign vermögensberater vermögensberatung versicherung vet vg vi "
-               "viajes video vig viking villas vin vip virgin visa vision vista "
-               "vistaprint viva vivo vlaanderen vn vodka volkswagen volvo vote voting "
-               "voto voyage vu vuelos wales walmart walter wang wanggou warman watch "
-               "watches weather weatherchannel webcam weber website wed wedding weibo "
-               "weir wf whoswho wien wiki williamhill win windows wine winners wme "
-               "wolterskluwer woodside work works world wow ws wtc wtf xbox xerox "
-               "xfinity xihuan xin xperia xxx xyz yachts yahoo yamaxun yandex ye "
-               "yodobashi yoga yokohama you youtube yt yun za zappos zara zero zip zippo "
-               "zm zone zuerich zw ελ ευ бг бел дети ею католик ком мкд мон москва "
-               "онлайн орг рус рф сайт срб укр қаз հայ קום ابوظبي اتصالات ارامكو الاردن "
-               "البحرين الجزائر السعودية العليان المغرب امارات ایران بارت بازار بيتك "
-               "بھارت تونس سودان سورية شبكة عراق عرب عمان فلسطين قطر كاثوليك كوم مصر "
-               "مليسيا موبايلي موريتانيا موقع همراه پاکستان ڀارت कॉम नेट भारत भारतम् "
-               "भारोत संगठन বাংলা ভারত ভাৰত ਭਾਰਤ ભારત ଭାରତ இந்தியா இலங்கை சிங்கப்பூர் "
-               "భారత్ ಭಾರತ ഭാരതം ලංකා คอม ไทย ລາວ გე みんな クラウド グーグル コム ストア セール ファッション "
-               "ポイント 世界 中信 中国 中國 中文网 企业 佛山 信息 健康 八卦 公司 公益 台湾 台灣 商城 商店 商标 嘉里 嘉里大酒店 在线 "
-               "大众汽车 大拿 天主教 娱乐 家電 工行 广东 微博 慈善 我爱你 手机 手表 招聘 政务 政府 新加坡 新闻 时尚 書籍 机构 淡马锡 游戏 "
-               "澳門 点看 珠宝 移动 组织机构 网址 网店 网站 网络 联通 诺基亚 谷歌 购物 通販 集团 電訊盈科 飞利浦 食品 餐厅 香格里拉 香港 "
-               "닷넷 닷컴 삼성 한국"))
-             table)
-      (puthash tld t table)))
-  "Top-level domains recognized by X's twitter-text.")
-
-(defconst chirp-backend--tweet-url-regexp
-  (rx-let ((latin-accent (in (#x00c0 . #x00d6) (#x00d8 . #x00f6) (#x00f8 . #x00ff)
-                             (#x0100 . #x024f) (#x1e00 . #x1eff)))
-           (ascii-alnum (in "A-Za-z0-9"))
-           (bare-char (or ascii-alnum latin-accent))
-           (bare-sub-label (seq (+ bare-char) (* (+ (in "_-")) (+ bare-char))))
-           (bare-dom-label (seq (+ bare-char) (* (+ "-") (+ bare-char))))
-           (bare-host (seq (* (seq bare-sub-label ".")) bare-dom-label))
-           (proto-char (not (in " \t\n\r\f\v" space cntrl punct
-                                #x061c (#x200e . #x200f) (#x202a . #x202e)
-                                (#x2066 . #x2069) #xfeff #xfffe #xffff)))
-           (proto-sub-label (seq (+ proto-char) (* (+ (in "_-")) (+ proto-char))))
-           (proto-dom-label (seq (+ proto-char) (* (+ "-") (+ proto-char))))
-           (proto-host (seq (* (seq proto-sub-label ".")) proto-dom-label))
-           (punycode-tld (seq "xn--" (+ ascii-alnum) (* (seq "-" (+ ascii-alnum)))))
-           (ascii-tld (or punycode-tld (>= 2 (in "A-Za-z"))))
-           (idn-tld (regexp (let (idns)
-                              (maphash (lambda (tld _)
-                                         (when (string-match-p "[^[:ascii:]]" tld)
-                                           (push tld idns)))
-                                       chirp-backend--valid-tlds)
-                              (regexp-opt idns))))
-           (port (opt ":" (+ digit)))
-           (path-char (or (in "A-Za-z0-9!*';:=+,.$%#[]_~&|@()/-"
-                              (#x0400 . #x052f)
-                              (#x2010 . #x2015))
-                          latin-accent))
-           (query-char (in "A-Za-z0-9!?*'();:&=+$/%#[]_.,~|@-"))
-           (proto-path (seq (opt "/" (* path-char))
-                            (opt "?" (* query-char))
-                            (opt "#" (* (or path-char "?")))))
-           (bare-path (opt "/" (* path-char)
-                           (opt "?" (* query-char))
-                           (opt "#" (* (or path-char "?")))))
-           (tld-end (or string-end
-                        (not (in "A-Za-z0-9@+_.-"))
-                        (seq "." (or string-end (not alnum))))))
-    (rx (or
-         (seq (or string-start (not (in "A-Za-z0-9@＠$#＃_")))
-              (group-n 1 "http" (opt "s") "://"
-                       (group-n 3 proto-host "." (or idn-tld ascii-tld))
-                       port proto-path)
-              tld-end)
-         (seq (or string-start (not (in "A-Za-z0-9@＠$#＃_./-")))
-              (group-n 2 (group-n 3 bare-host "." (or idn-tld ascii-tld))
-                       port bare-path)
-              tld-end))))
-  "Linear-time URL regexp used only for tweet operation routing.")
 
 (defconst chirp-backend--tweet-features
   '(("rweb_cashtags_enabled" . t)
@@ -593,177 +386,87 @@ FETCHER is called with success and error callbacks."
                #'fail)
             (error (fail (error-message-string err))))))))))
 
-(defun chirp-backend--codepoint-in-ranges-p (codepoint ranges)
-  "Return non-nil when CODEPOINT belongs to one of RANGES."
-  (cl-some (lambda (range) (<= (car range) codepoint (cdr range))) ranges))
-
-(defun chirp-backend--emoji-base-p (codepoint)
-  "Return non-nil when CODEPOINT can start an emoji sequence."
-  (or (memq codepoint chirp-backend--emoji-bases)
-      (chirp-backend--codepoint-in-ranges-p
-       codepoint chirp-backend--emoji-base-ranges)))
-
-(defun chirp-backend--consume-emoji-suffix (text index limit)
-  "Return the end of emoji suffix characters in TEXT from INDEX to LIMIT."
-  (while (and (< index limit)
-              (let ((codepoint (aref text index)))
-                (or (memq codepoint '(#xfe0e #xfe0f))
-                    (<= #x1f3fb codepoint #x1f3ff)
-                    (<= #xe0020 codepoint #xe007f))))
-    (setq index (1+ index)))
-  index)
-
-(defun chirp-backend--registered-emoji-sequence-end (text index)
-  "Return the registered Unicode emoji sequence end in TEXT at INDEX."
-  (let ((rules (char-table-range composition-function-table
-                                 (aref text index)))
-        end)
-    (dolist (rule rules end)
-      (when (and (vectorp rule)
-                 (> (length rule) 2)
-                 (stringp (aref rule 0))
-                 (memq (aref rule 2) '(compose-gstring-for-graphic compose-gstring-and-emoji)))
-        (save-match-data
-          (when (and (string-match (aref rule 0) text index)
-                     (= (match-beginning 0) index))
-            (setq end (max (or end 0) (match-end 0)))))))))
-
-(defun chirp-backend--emoji-sequence-end (text index limit)
-  "Return the emoji sequence end in TEXT at INDEX before LIMIT, or nil."
-  (let ((codepoint (aref text index)))
-    (cond
-     ((memq codepoint '(35 42 48 49 50 51 52 53 54 55 56 57))
-      (let ((cursor (1+ index)))
-        (when (and (< cursor limit) (= (aref text cursor) #xfe0f))
-          (setq cursor (1+ cursor)))
-        (and (< cursor limit)
-             (= (aref text cursor) #x20e3)
-             (1+ cursor))))
-     ((<= #x1f1e6 codepoint #x1f1ff)
-      (if (and (< (1+ index) limit)
-               (<= #x1f1e6 (aref text (1+ index)) #x1f1ff))
-          (+ index 2)
-        (1+ index)))
-     ((chirp-backend--emoji-base-p codepoint)
-      (or (let ((registered-end
-                 (chirp-backend--registered-emoji-sequence-end text index)))
-            (and registered-end
-                 (<= registered-end limit)
-                 registered-end))
-          (chirp-backend--consume-emoji-suffix
-           text (1+ index) limit))))))
-
-(defun chirp-backend--tweet-character-weight (codepoint)
-  "Return X's ordinary text weight for CODEPOINT."
-  (if (chirp-backend--codepoint-in-ranges-p
-       codepoint chirp-backend--weight-one-ranges)
-      1
-    2))
-
-(defun chirp-backend--weighted-text-segment (text start end)
+(defun chirp-backend--weighted-segment (text start end)
   "Return X's weighted length for TEXT between START and END."
-  (let ((index start)
-        (weight 0))
-    (while (< index end)
-      (let ((cp (aref text index)))
-        ;; Skip emoji matching for ASCII except keycap starters (#, *, 0-9).
-        (if (and (< cp 128)
-                 (not (or (= cp ?#) (= cp ?*) (<= ?0 cp ?9))))
-            (setq weight (1+ weight)
-                  index (1+ index))
-          (if-let* ((emoji-end
-                     (chirp-backend--emoji-sequence-end text index end)))
-              (setq weight (+ weight 2)
-                    index emoji-end)
-            (setq weight
-                  (+ weight
-                     (chirp-backend--tweet-character-weight cp))
-                  index (1+ index))))))
+  (let ((i start) (weight 0))
+    (while (< i end)
+      (let ((cp (aref text i)))
+        (cond
+         ;; Keycap emoji sequence: [#*0-9] + optional FE0F + 20E3.
+         ((and (or (= cp ?#) (= cp ?*) (<= ?0 cp ?9))
+               (let ((j (1+ i)))
+                 (when (and (< j end) (= (aref text j) #xfe0f))
+                   (cl-incf j))
+                 (when (and (< j end) (= (aref text j) #x20e3))
+                   (setq weight (+ weight 2) i (1+ j))
+                   t))))
+         ((< cp 128)
+          (setq weight (1+ weight) i (1+ i)))
+         ((<= #x1f1e6 cp #x1f1ff)
+          (setq weight (+ weight 2)
+                i (if (and (< (1+ i) end) (<= #x1f1e6 (aref text (1+ i)) #x1f1ff))
+                      (+ i 2)
+                    (1+ i))))
+         ((or (<= #x1f000 cp #x1ffff) (<= #x2600 cp #x27bf) (<= #x2300 cp #x23ff))
+          (cl-incf i)
+          (let ((more t))
+            (while (and more (< i end))
+              (let ((c (aref text i)))
+                (cond
+                 ((or (memq c '(#xfe0e #xfe0f))
+                      (<= #x1f3fb c #x1f3ff)
+                      (<= #xe0020 c #xe007f))
+                  (cl-incf i))
+                 ((and (= c #x200d) (< (1+ i) end))
+                  (setq i (+ i 2)))
+                 (t (setq more nil))))))
+          (setq weight (+ weight 2)))
+         (t
+          (setq weight (+ weight
+                          (if (cl-some (lambda (r) (<= (car r) cp (cdr r)))
+                                       chirp-backend--weight-one-ranges)
+                              1 2))
+                i (1+ i))))))
     weight))
-
-(defun chirp-backend--trim-tweet-url-end (text start end)
-  "Return URL END in TEXT after trimming prose punctuation from START."
-  (while (and (> end start)
-              (memq (aref text (1- end))
-                    '(46 44 33 63 58 59 39 34)))
-    (setq end (1- end)))
-  (dolist (pair '((40 . 41) (91 . 93) (123 . 125)))
-    (while (and (> end start)
-                (= (aref text (1- end)) (cdr pair))
-                (> (cl-count (cdr pair) text :start start :end end)
-                   (cl-count (car pair) text :start start :end end)))
-      (setq end (1- end))))
-  end)
-
-(defun chirp-backend--valid-url-host-p (host)
-  "Return non-nil when HOST has a valid TLD and Punycode DNS label lengths."
-  (when (and (<= (length host) 255)
-             (not (string-match-p "\\(?:\\`\\|\\.\\)xn--[^.]*[^[:ascii:]]" host)))
-    (let* ((lower (downcase host))
-           (tld (car (last (split-string lower "\\.")))))
-      (when (or (gethash tld chirp-backend--valid-tlds)
-                (string-prefix-p "xn--" tld))
-        (let ((encoded (if (string-match-p "[^[:ascii:]]" lower)
-                           (puny-encode-domain lower)
-                         lower)))
-          (and (<= (length encoded) 255)
-               (cl-loop for label in (split-string encoded "\\.")
-                        always (<= (length label) 63))))))))
-
-(defun chirp-backend--tweet-url-spans (text)
-  "Return likely URL (START . END) spans in TEXT."
-  (let ((case-fold-search t)
-        (cursor 0)
-        spans)
-    (while (and (< cursor (length text))
-                (string-match chirp-backend--tweet-url-regexp text cursor))
-      (let* ((proto-p (match-beginning 1))
-             (start (or proto-p (match-beginning 2)))
-             (end (or (match-end 1) (match-end 2)))
-             (host (match-string 3 text))
-             (host-start (match-beginning 3))
-             (trimmed
-              (cond
-               ((chirp-backend--valid-url-host-p host)
-                (chirp-backend--trim-tweet-url-end text start end))
-               ((and proto-p
-                     (string-match
-                      "\\`\\([A-Za-z0-9._-]+\\.[A-Za-z]\\{2,\\}\\)[^[:ascii:]]"
-                      host))
-                (let ((prefix (match-string 1 host)))
-                  (and (not (string-match-p
-                             "\\(?:\\`\\|\\.\\)[-_]\\|[-_]\\(?:\\.\\|\\'\\)"
-                             prefix))
-                       (chirp-backend--valid-url-host-p prefix)
-                       (+ host-start (length prefix))))))))
-        (when (and trimmed
-                   (string-match
-                    "\\`https?://t\\.co/\\([A-Za-z0-9]+\\)\\(?:\\?.*\\)?"
-                    (substring text start trimmed)))
-          (setq trimmed (and (<= (- (match-end 1) (match-beginning 1)) 40)
-                             (+ start (match-end 0)))))
-        (if (and trimmed (> trimmed start))
-            (progn
-              (push (cons start trimmed) spans)
-              (setq cursor (max (1+ start) trimmed)))
-          (setq cursor (max (1+ start) end)))))
-    (nreverse spans)))
 
 (defun chirp-backend-tweet-weighted-length (text)
   "Return the X weighted length used to select a create operation for TEXT."
-  (let* ((normalized (ucs-normalize-NFC-string text))
-         (cursor 0)
-         (weight 0))
-    (dolist (span (chirp-backend--tweet-url-spans normalized))
-      (setq weight
-            (+ weight
-               (chirp-backend--weighted-text-segment
-                normalized cursor (car span))
-               chirp-backend--transformed-url-length)
-            cursor (cdr span)))
-    (+ weight
-       (chirp-backend--weighted-text-segment
-        normalized cursor (length normalized)))))
+  (save-match-data
+    (let ((normalized (ucs-normalize-NFC-string text))
+          (case-fold-search t)
+          (pos 0)
+          (search 0)
+          (weight 0))
+      (while (and (< search (length normalized))
+                  (string-match
+                   "\\(?:\\`\\|[^A-Za-z0-9_]\\)\\(https?://[^ \t\n\r\f\v/.\u3000-\u303f\uff01-\uffef]+\\.[^ \t\n\r\f\v\u3000-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uffef\U0001f000-\U0010ffff]+\\)"
+                   normalized search))
+        (let* ((start (match-beginning 1))
+               (raw-end (match-end 1))
+               (end raw-end)
+               (ex-p (- (cl-count ?\) normalized :start start :end end)
+                        (cl-count ?\( normalized :start start :end end)))
+               (ex-b (- (cl-count ?\] normalized :start start :end end)
+                        (cl-count ?\[ normalized :start start :end end)))
+               (ex-c (- (cl-count ?\} normalized :start start :end end)
+                        (cl-count ?\{ normalized :start start :end end))))
+          (while (and (> end start)
+                      (pcase (aref normalized (1- end))
+                        ((or ?. ?, ?! ?? ?: ?\; ?' ?\") t)
+                        (?\) (when (> ex-p 0) (cl-decf ex-p) t))
+                        (?\] (when (> ex-b 0) (cl-decf ex-b) t))
+                        (?\} (when (> ex-c 0) (cl-decf ex-c) t))))
+            (cl-decf end))
+          (if (string-match-p
+               "\\`https?://\\(?:[^/?#.]+\\.\\)+[A-Za-z][A-Za-z0-9-]*\\(?:[:/?#]\\|\\'\\)"
+               (substring normalized start end))
+              (setq weight (+ weight
+                              (chirp-backend--weighted-segment normalized pos start)
+                              chirp-backend--transformed-url-length)
+                    pos end
+                    search end)
+            (setq search (max (1+ start) raw-end)))))
+      (+ weight (chirp-backend--weighted-segment normalized pos (length normalized))))))
 
 (defun chirp-backend--compose-variables
     (kind text target-id media-ids note-tweet-p &optional target-handle)
@@ -819,15 +522,6 @@ ERRBACK receives the first failure, including a session change during upload."
                      :errback errback))))
       (upload files nil))))
 
-(defun chirp-backend--validate-post (text attachments)
-  "Validate TEXT and ATTACHMENTS and return the weighted length of the post."
-  (unless (and (stringp text) (or attachments (not (string-blank-p text))))
-    (user-error "Add text or attach an image"))
-  (let ((weight (chirp-backend-tweet-weighted-length text)))
-    (when (> weight chirp-backend-long-post-limit)
-      (user-error "Post exceeds the %d-character limit" chirp-backend-long-post-limit))
-    weight))
-
 (cl-defun chirp-backend-compose
     (&key kind text target-id target-handle attachments callback errback)
   "Publish a KIND draft containing TEXT and ATTACHMENTS through X.
@@ -843,43 +537,39 @@ never retried automatically."
     (unless (functionp error-fn)
       (error "Compose error callback is not callable"))
     (condition-case err
-        (let ((weight (chirp-backend--validate-post text attachments)))
-          (unless (memq kind '(post reply quote))
-            (error "Compose kind is invalid: %S" kind))
-          (when (memq kind '(reply quote))
-            (unless (and target-id
-                         (string-match-p "\\`[0-9]+\\'"
-                                         (format "%s" target-id)))
-              (error "%s requires a numeric target tweet ID"
-                     (capitalize (symbol-name kind)))))
-          (unless (and (listp attachments) (<= (length attachments) 4))
-            (error "Compose attachments must contain at most four files"))
-          (dolist (file attachments)
-            (unless (and (stringp file) (file-regular-p file)
-                         (file-readable-p file))
-              (error "Image file is not readable: %s" file)))
-          (chirp-backend--upload-compose-media
-           attachments
-           (lambda (media-ids)
-             (let* ((note-tweet-p
-                     (> weight chirp-backend--standard-tweet-weight-limit))
-                    (operation-key
-                     (if note-tweet-p 'create-note-tweet 'create-tweet))
-                    (variables
-                     (chirp-backend--compose-variables
-                      kind text (and target-id (format "%s" target-id))
-                      media-ids note-tweet-p target-handle)))
-               (chirp-x-graphql-request
-                (chirp-backend--operation operation-key)
-                variables
-                (lambda (payload)
-                  (if-let* ((tweet-id
-                             (chirp-x-created-tweet-id payload)))
-                      (funcall callback (list :id tweet-id) payload)
-                    (funcall error-fn (chirp-x-unknown-write-outcome
-                                       "X did not return a created tweet ID"))))
-                :errback error-fn)))
-           error-fn))
+        (progn
+          (unless (and (stringp text) (or attachments (not (string-blank-p text))))
+            (user-error "Add text or attach an image"))
+          (let ((weight (chirp-backend-tweet-weighted-length text)))
+            (when (> weight chirp-backend-long-post-limit)
+              (user-error "Post exceeds the %d-character limit" chirp-backend-long-post-limit))
+            (unless (memq kind '(post reply quote))
+              (error "Compose kind is invalid: %S" kind))
+            (when (memq kind '(reply quote))
+              (unless (and target-id (string-match-p "\\`[0-9]+\\'" (format "%s" target-id)))
+                (error "%s requires a numeric target tweet ID" (capitalize (symbol-name kind)))))
+            (unless (and (listp attachments) (<= (length attachments) 4))
+              (error "Compose attachments must contain at most four files"))
+            (dolist (file attachments)
+              (unless (and (stringp file) (file-regular-p file) (file-readable-p file))
+                (error "Image file is not readable: %s" file)))
+            (chirp-backend--upload-compose-media
+             attachments
+             (lambda (media-ids)
+               (let* ((note-tweet-p (> weight chirp-backend--standard-tweet-weight-limit))
+                      (variables (chirp-backend--compose-variables
+                                  kind text (and target-id (format "%s" target-id))
+                                  media-ids note-tweet-p target-handle)))
+                 (chirp-x-graphql-request
+                  (chirp-backend--operation (if note-tweet-p 'create-note-tweet 'create-tweet))
+                  variables
+                  (lambda (payload)
+                    (if-let* ((tweet-id (chirp-x-created-tweet-id payload)))
+                        (funcall callback (list :id tweet-id) payload)
+                      (funcall error-fn (chirp-x-unknown-write-outcome
+                                         "X did not return a created tweet ID"))))
+                  :errback error-fn)))
+             error-fn)))
       (error
        (funcall error-fn (error-message-string err))
        nil))))
@@ -1009,8 +699,8 @@ ERRBACK receives a single human-readable string."
 
 (defun chirp-backend--timeline-tweet (result promoted-p &optional related-p)
   "Return the raw tweet in RESULT, tagged for PROMOTED-P or RELATED-P."
-  (when (and result related-p) (push '("timelineContext" . "related") result))
-  (when (and result promoted-p) (push '("isPromoted" . t) result))
+  (when (and result related-p) (push '("timeline_context" . "related") result))
+  (when (and result promoted-p) (push '("is_promoted" . t) result))
   result)
 
 (defun chirp-backend--timeline-entry-tweets (entry)
@@ -1183,13 +873,6 @@ pagination.  TAG selects a topic on Home."
     ("quote_icon" . "quote"))
   "Map X notification icon identifiers to Chirp activity kinds.")
 
-(defun chirp-backend--notification-tweet-id (item)
-  "Return the first target tweet ID referenced by notification ITEM."
-  (cl-loop for target in (chirp-get-in item '("template" "target_objects"))
-           for result = (chirp-get-in target '("tweet_results" "result"))
-           for tweet = (and result (chirp-normalize-tweet result))
-           when tweet return (plist-get tweet :id)))
-
 (defun chirp-backend--notification-time-ms (stamp)
   "Return epoch milliseconds for an X notification or tweet STAMP."
   (let ((ms (cond ((integerp stamp) stamp)
@@ -1236,7 +919,10 @@ pagination.  TAG selects a topic on Home."
                                         for user = (chirp-normalize-user
                                                     (chirp-get-in source '("user_results" "result")))
                                         when user collect user))
-                  ("tweetId" . ,(chirp-backend--notification-tweet-id item))
+                  ("tweetId" . ,(cl-loop for target in (chirp-get-in item '("template" "target_objects"))
+                                         for result = (chirp-get-in target '("tweet_results" "result"))
+                                         for tweet = (and result (chirp-normalize-tweet result))
+                                         when tweet return (plist-get tweet :id)))
                   ("timestampMs" . ,(chirp-backend--notification-time-ms
                                      (chirp-get item "timestamp_ms"))))))
       (delq nil (mapcar (lambda (result) (chirp-backend--post-notification result viewer-id))
@@ -1343,54 +1029,36 @@ ERRBACK receives request failures."
   (chirp-backend--cached-read
    (list :translation (chirp-x-session-key) tweet-id language)
    (lambda (done fail)
-     (chirp-backend--request-translation tweet-id language done fail))
+     (cond
+      ((not (and (stringp tweet-id) (string-match-p "\\`[0-9]+\\'" tweet-id)))
+       (funcall fail "Tweet translation requires a numeric tweet ID"))
+      ((not (and (stringp language)
+                 (string-match-p "\\`[[:alpha:]]\\{2,3\\}\\(?:-[[:alnum:]]\\{2,8\\}\\)*\\'" language)))
+       (funcall fail "Tweet translation requires an ISO language code"))
+      (t
+       (chirp-x-api-request
+        'web
+        (format (concat "1.1/strato/column/None/tweetId=%s,destinationLanguage=Some(%s),"
+                        "translationSource=Some(Google),feature=None,timeout=None,"
+                        "onlyCached=None/translation/service/translateTweet")
+                tweet-id language)
+        (lambda (payload)
+          (if-let* ((translation (chirp-first-nonblank (chirp-get payload "translation"))))
+              (funcall done
+                       (append `(("id" . ,(or (chirp-first-nonblank (chirp-get payload "id_str" "id"))
+                                              tweet-id))
+                                 ("translation" . ,(chirp-clean-text translation)))
+                               (cl-loop for key in '("sourceLanguage" "localizedSourceLanguage"
+                                                     "destinationLanguage" "translationSource"
+                                                     "translationState")
+                                        for value = (chirp-get payload key)
+                                        when value collect (cons key value)))
+                       nil)
+            (let ((state (chirp-get payload "translationState")))
+              (funcall fail (if state (format "X did not return a translation (%s)" state)
+                              "X did not return a translation")))))
+        :errback fail))))
    callback errback))
-
-(defun chirp-backend--request-translation (tweet-id language callback error-fn)
-  "Request TWEET-ID in LANGUAGE and deliver it to CALLBACK or ERROR-FN."
-  (cond
-   ((not (and (stringp tweet-id)
-              (string-match-p "\\`[0-9]+\\'" tweet-id)))
-    (funcall error-fn "Tweet translation requires a numeric tweet ID"))
-   ((not (and (stringp language)
-              (string-match-p
-               "\\`[[:alpha:]]\\{2,3\\}\\(?:-[[:alnum:]]\\{2,8\\}\\)*\\'"
-               language)))
-    (funcall error-fn "Tweet translation requires an ISO language code"))
-   (t
-    (chirp-x-api-request
-     'web
-     (format
-      (concat
-       "1.1/strato/column/None/tweetId=%s,destinationLanguage=Some(%s),"
-       "translationSource=Some(Google),feature=None,timeout=None,"
-       "onlyCached=None/translation/service/translateTweet")
-      tweet-id language)
-     (lambda (payload)
-       (if-let* ((translation
-                  (chirp-first-nonblank
-                   (chirp-get payload "translation"))))
-           (funcall
-            callback
-            (append
-             `(("id" . ,(or (chirp-first-nonblank
-                             (chirp-get payload "id_str" "id"))
-                            tweet-id))
-               ("translation" . ,(chirp-clean-text translation)))
-             (cl-loop for key in '("sourceLanguage"
-                                   "localizedSourceLanguage"
-                                   "destinationLanguage"
-                                   "translationSource"
-                                   "translationState")
-                      for value = (chirp-get payload key)
-                      when value collect (cons key value)))
-            nil)
-         (let ((state (chirp-get payload "translationState")))
-           (funcall error-fn
-                    (if state
-                        (format "X did not return a translation (%s)" state)
-                      "X did not return a translation")))))
-     :errback error-fn))))
 
 (defun chirp-backend-viewer-handle ()
   "Return the current session's verified handle, when already known."
@@ -1496,23 +1164,6 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
               ("cursor" . ,cursor))
      :errback errback)))
 
-(defun chirp-backend--merge-list-collections (owned subscribed)
-  "Merge OWNED and SUBSCRIBED list metadata without duplicate IDs."
-  (let ((by-id (make-hash-table :test #'equal))
-        result)
-    (dolist (item (append owned subscribed))
-      (let* ((id (chirp-get item "id"))
-             (existing (and id (gethash id by-id))))
-        (if existing
-            (setcdr (assoc-string "sources" existing t)
-                    (delete-dups
-                     (append (chirp-get existing "sources")
-                             (chirp-get item "sources"))))
-          (when id
-            (puthash id item by-id)
-            (push item result)))))
-    (nreverse result)))
-
 (defun chirp-backend-lists (callback &optional errback)
   "Fetch lists you own or follow and call CALLBACK, or ERRBACK on failure."
   (chirp-backend--cached-read
@@ -1521,8 +1172,7 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
      (chirp-backend-whoami
       (lambda (user _envelope)
         (if-let* ((user-id (plist-get user :id)))
-            (let ((remaining 2)
-                  owned subscribed failures)
+            (let ((remaining 2) owned subscribed failures)
               (cl-labels
                   ((complete (source items)
                      (pcase source
@@ -1532,22 +1182,26 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
                        (if (= (length failures) 2)
                            (funcall error (car failures))
                          (when failures (message "Some X lists could not be loaded: %s" (car failures)))
-                         (funcall success
-                                  (chirp-backend--merge-list-collections owned subscribed)
-                                  nil))))
+                         (let ((by-id (make-hash-table :test #'equal)) result)
+                           (dolist (item (append owned subscribed))
+                             (let* ((id (chirp-get item "id"))
+                                    (existing (and id (gethash id by-id))))
+                               (if existing
+                                   (setcdr (assoc-string "sources" existing t)
+                                           (delete-dups (append (chirp-get existing "sources")
+                                                                (chirp-get item "sources"))))
+                                 (when id (puthash id item by-id) (push item result)))))
+                           (funcall success (nreverse result) nil)))))
                    (fail (reason)
                      (push reason failures)
                      (complete nil nil)))
                 (chirp-backend--request-list-collection
-                 "ownerships" "owned" user-id
-                 (lambda (items) (complete 'owned items)) #'fail)
+                 "ownerships" "owned" user-id (lambda (items) (complete 'owned items)) #'fail)
                 (chirp-backend--request-list-collection
-                 "subscriptions" "subscribed" user-id
-                 (lambda (items) (complete 'subscribed items)) #'fail)))
+                 "subscriptions" "subscribed" user-id (lambda (items) (complete 'subscribed items)) #'fail)))
           (funcall error "X profile did not include a user ID")))
       error))
-   callback
-   errback))
+   callback errback))
 
 (defun chirp-backend-community (id callback errback limit cursor)
   "Fetch community ID for CALLBACK with ERRBACK, LIMIT and CURSOR."
@@ -1742,23 +1396,6 @@ otherwise uses the lightweight single-tweet operation."
      callback
      errback)))
 
-(defun chirp-backend--profile-timeline-variables
-    (operation-key user-id limit cursor)
-  "Return profile OPERATION-KEY variables for USER-ID, LIMIT, and CURSOR."
-  `(("userId" . ,user-id) ("count" . ,limit)
-    ("includePromotedContent" . ,(if (eq operation-key 'user-highlights) t :json-false))
-    ,@(unless (memq operation-key '(followers profile-following)) '(("withVoice" . t)))
-    ,@(pcase operation-key
-        ((or 'followers 'profile-following) '(("withGrokTranslatedBio" . t)))
-        ('user-tweets '(("latestControlAvailable" . t) ("requestContext" . "launch")
-                        ("withQuickPromoteEligibilityTweetFields" . t)))
-        ('user-replies '(("withCommunity" . t)))
-        ((or 'user-media 'likes) '(("withClientEventToken" . :json-false)
-                                   ("withBirdwatchNotes" . :json-false)))
-        ('user-highlights nil)
-        (_ (error "Unknown profile timeline operation: %S" operation-key)))
-    ,@(when cursor (list (cons "cursor" cursor)))))
-
 (defun chirp-backend--profile-timeline (operation handle callback errback max-results cursor)
   "Fetch profile OPERATION for HANDLE and pass a page to CALLBACK.
 ERRBACK receives failures.  MAX-RESULTS and CURSOR select the page."
@@ -1776,7 +1413,20 @@ ERRBACK receives failures.  MAX-RESULTS and CURSOR select the page."
            (lambda (user _envelope)
              (if-let* ((id (plist-get user :id)))
                  (chirp-backend--request-timeline
-                  operation (chirp-backend--profile-timeline-variables operation id limit cursor)
+                  operation
+                  `(("userId" . ,id) ("count" . ,limit)
+                    ("includePromotedContent" . ,(if (eq operation 'user-highlights) t :json-false))
+                    ,@(unless users '(("withVoice" . t)))
+                    ,@(pcase operation
+                        ((or 'followers 'profile-following) '(("withGrokTranslatedBio" . t)))
+                        ('user-tweets '(("latestControlAvailable" . t) ("requestContext" . "launch")
+                                        ("withQuickPromoteEligibilityTweetFields" . t)))
+                        ('user-replies '(("withCommunity" . t)))
+                        ((or 'user-media 'likes) '(("withClientEventToken" . :json-false)
+                                                   ("withBirdwatchNotes" . :json-false)))
+                        ('user-highlights nil)
+                        (_ (error "Unknown profile timeline operation: %S" operation)))
+                    ,@(when cursor (list (cons "cursor" cursor))))
                   chirp-backend--user-timeline-paths limit success :errback fail :users users)
                (funcall fail "X profile did not include a user ID")))
            fail))

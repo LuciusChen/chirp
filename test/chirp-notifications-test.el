@@ -19,12 +19,11 @@
   "Notification reads should forward the requested result limit."
   (let (captured-args)
     (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_operation args _callback &rest _options)
-                 (setq captured-args args))))
+               (lambda (_ args _ &rest _) (setq captured-args args))))
       (chirp-backend-notifications #'ignore nil 12 "previous" "Mentions"))
     (should (equal (chirp-get captured-args "timeline_type") "Mentions"))
-    (should (equal (cdr (assoc "cursor" captured-args)) "previous"))
-    (should (equal (cdr (assoc "count" captured-args)) 12))))
+    (should (equal (chirp-get captured-args "cursor") "previous"))
+    (should (equal (chirp-get captured-args "count") 12))))
 
 (ert-deftest chirp-notifications-restarts-baseline-on-account-change ()
   (dolist (transition '(logout before-next-poll during-next-poll))
@@ -36,15 +35,14 @@
       (setenv "TWITTER_CT0" "test")
       (cl-letf (((symbol-function 'chirp-x-clear-credentials) #'ignore)
                 ((symbol-function 'chirp-backend-notifications)
-                 (lambda (ok fail _limit) (push (cons ok fail) callbacks)))
+                 (lambda (ok fail _) (push (cons ok fail) callbacks)))
                 ((symbol-function 'chirp-notifications--notify)
                  (lambda (item) (push (chirp-get item "id") notified))))
         (chirp-notifications-check)
         (funcall (caar callbacks) '(((id . "a1"))) nil)
         (chirp-notifications-check)
         (let ((old (car callbacks)))
-          (if (eq transition 'logout) (chirp-logout)
-            (setenv "TWITTER_AUTH_TOKEN" "second"))
+          (if (eq transition 'logout) (chirp-logout) (setenv "TWITTER_AUTH_TOKEN" "second"))
           (unless (eq transition 'before-next-poll) (chirp-notifications-check))
           (funcall (car old) '(((id . "a2"))) nil)
           (funcall (cdr old) "late error")
@@ -59,17 +57,18 @@
         (should (equal notified '("b2")))))))
 
 (ert-deftest chirp-notifications-platform-boundary-strips-text-properties ()
-  "Native backends should receive plain strings."
-  (let ((system-type 'darwin)
-        captured)
+  "Native backends should receive plain strings and AppleScript should pass content as args."
+  (let ((system-type 'darwin) captured command)
     (cl-letf (((symbol-function 'chirp-notifications--notify-macos)
-               (lambda (title body)
-                 (setq captured (list title body)))))
-      (chirp-notifications--notify
-       `(("type" . "reply")
-         ("message" . ,(propertize "hello" 'face 'bold)))))
+               (lambda (title body) (setq captured (list title body)))))
+      (chirp-notifications--notify `(("type" . "reply") ("message" . ,(propertize "hello" 'face 'bold)))))
     (should (equal captured '("Chirp · Reply" "hello")))
-    (should-not (text-properties-at 0 (cadr captured)))))
+    (should-not (text-properties-at 0 (cadr captured)))
+    (cl-letf (((symbol-function 'make-process) (lambda (&rest args) (setq command (plist-get args :command)))))
+      (chirp-notifications--notify-macos "A \"title\"" "line 1\nline 2"))
+    (should (equal (last command 2) '("A \"title\"" "line 1\nline 2")))
+    (should-not (string-match-p "A \"title\"" (nth 2 command)))
+    (should-not (string-match-p "line 1" (nth 4 command)))))
 
 (ert-deftest chirp-notification-ret-opens-the-reply-between-its-parents-and-children ()
   (save-window-excursion
@@ -140,8 +139,6 @@
                         ((entryId . "prompt")
                          (content . ((itemContent . ((itemType . "TimelineMessagePrompt"))))))))
              (payload (list (cons 'instructions (list (list (cons 'entries entries))))))
-             (chirp-tweet-state-overrides (make-hash-table :test #'equal))
-             (chirp-pending-tweet-states (make-hash-table :test #'equal))
              opened prefetched writes)
         (setq payload `((rest_id . "77") (notification_timeline . ((timeline . ,payload)))))
         (dolist (key '(result user_results viewer_v2 data))
@@ -208,17 +205,6 @@
     (should (equal (plist-get (chirp-get (chirp-backend--post-notification
                                          `((rest_id . "42") (legacy . ,legacy)) nil) "tweet") :text)
                    "@bob @me Good point, @alice"))))
-
-(ert-deftest chirp-notifications-macos-passes-content-as-arguments ()
-  "AppleScript source should not embed notification content."
-  (let (command)
-    (cl-letf (((symbol-function 'make-process)
-               (lambda (&rest args)
-                 (setq command (plist-get args :command)))))
-      (chirp-notifications--notify-macos "A \"title\"" "line 1\nline 2"))
-    (should (equal (last command 2) '("A \"title\"" "line 1\nline 2")))
-    (should-not (string-match-p "A \"title\"" (nth 2 command)))
-    (should-not (string-match-p "line 1" (nth 4 command)))))
 
 (ert-deftest chirp-activity-navigates-and-appends-older-events ()
   (save-window-excursion

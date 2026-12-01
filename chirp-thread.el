@@ -18,43 +18,6 @@
 (require 'chirp-render)
 (require 'chirp-spam-rules)
 
-(defun chirp-thread--key (tweet)
-  "Return a stable key for TWEET."
-  (or (plist-get tweet :id)
-      (plist-get tweet :url)))
-
-(defun chirp-thread--reorder (tweets focus-id)
-  "Move the tweet matching FOCUS-ID to the front of TWEETS."
-  (if (not focus-id)
-      tweets
-    (let* ((focus (cl-find focus-id tweets
-                           :key #'chirp-thread--key
-                           :test #'equal))
-           (rest (cl-remove focus-id tweets
-                            :key #'chirp-thread--key
-                            :test #'equal)))
-      (if focus
-          (cons focus rest)
-        tweets))))
-
-(defun chirp-thread--title (tweet-or-url)
-  "Return a display title for TWEET-OR-URL."
-  (if (and (stringp tweet-or-url)
-           (string-match "/status/\\([0-9]+\\)" tweet-or-url))
-      (format "Thread: %s" (match-string 1 tweet-or-url))
-    (format "Thread: %s"
-            (if (stringp tweet-or-url)
-                tweet-or-url
-              (or (plist-get tweet-or-url :id) "tweet")))))
-
-(defun chirp-thread--seed-tweets (tweet-or-url focus-id)
-  "Return a renderable list for TWEET-OR-URL matching FOCUS-ID, or nil."
-  (when (and (listp tweet-or-url)
-             (eq (plist-get tweet-or-url :kind) 'tweet)
-             (or (null focus-id)
-                 (equal (plist-get tweet-or-url :id) focus-id)))
-    (list tweet-or-url)))
-
 (defun chirp-thread--article-fetch-needed-p (tweet)
   "Return non-nil when TWEET needs its full article content."
   (and (plist-get tweet :id)
@@ -161,25 +124,21 @@ the focus in conversation order."
                           ((plist-get tweet-or-url :url))
                           ((plist-get tweet-or-url :id))
                           (t (user-error "Need a tweet id or URL"))))
-         (title (chirp-thread--title request-target))
+         (title (format "Thread: %s"
+                        (if (and (stringp request-target)
+                                 (string-match "/status/\\([0-9]+\\)" request-target))
+                            (match-string 1 request-target)
+                          (if (stringp request-target) request-target
+                            (or (plist-get request-target :id) "tweet")))))
          (buffer (or buffer (chirp-buffer)))
          (refresh (lambda ()
                     (chirp-backend-invalidate-thread request-target)
                     (when focus-id (chirp-backend-invalidate-article focus-id))
                     (chirp-thread-open request-target focus-id buffer)))
-         (saved-ordered nil)
-         (ancestors nil)
-         (hidden-entries nil)
-         (show-hidden-p nil)
-         (all-tweets nil)
-         (shown nil)
-         (next-cursor nil)
-         (loading-more nil)
-         (ready nil)
          (prefetched-article (and (listp tweet-or-url) (chirp-tweet-article-body tweet-or-url)
                                   tweet-or-url))
-         (article-requested-p nil)
-         (token nil))
+         saved-ordered ancestors hidden-entries show-hidden-p all-tweets
+         shown next-cursor loading-more ready article-requested-p token)
     (cl-labels
         ((partition-current ()
            (pcase-let* ((focus (car all-tweets))
@@ -297,27 +256,30 @@ the focus in conversation order."
                   (chirp-clear-status buffer)))))))
       (setq token (chirp-begin-background-request buffer title))
       (chirp-set-status buffer "Loading thread...")
-      (when-let* ((seed (chirp-thread--seed-tweets tweet-or-url focus-id)))
-        (setq saved-ordered seed)
-        (present-current nil t))
       (when (and (listp tweet-or-url)
-                 (plist-get tweet-or-url :id))
+                 (eq (plist-get tweet-or-url :kind) 'tweet)
+                 (or (null focus-id) (equal (plist-get tweet-or-url :id) focus-id)))
+        (setq saved-ordered (list tweet-or-url))
+        (present-current nil t))
+      (when (and (listp tweet-or-url) (plist-get tweet-or-url :id))
         (maybe-request-article tweet-or-url))
       (chirp-backend-thread
        request-target
        (lambda (tweets envelope)
          (when (chirp-request-current-p buffer token)
-           (setq ready t
-                 next-cursor (chirp-backend-envelope-next-cursor envelope)
-                 all-tweets (chirp-thread--reorder tweets focus-id))
+           (let* ((key (lambda (tw) (or (plist-get tw :id) (plist-get tw :url))))
+                  (focus (and focus-id (cl-find focus-id tweets :key key :test #'equal))))
+             (setq ready t
+                   next-cursor (chirp-backend-envelope-next-cursor envelope)
+                   all-tweets (if focus (cons focus (cl-remove focus-id tweets :key key :test #'equal))
+                                tweets)))
            (partition-current)
            (apply-prefetched-article)
            (present-current nil t)
            (if-let* ((focus (car saved-ordered)))
                (progn
                  (maybe-request-article focus)
-                 (unless article-requested-p
-                   (chirp-clear-status buffer)))
+                 (unless article-requested-p (chirp-clear-status buffer)))
              (chirp-clear-status buffer))))
        (lambda (message)
          (when (chirp-request-current-p buffer token)
