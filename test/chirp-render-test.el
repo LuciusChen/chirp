@@ -1861,15 +1861,29 @@
     (should (eq (gethash "k1" table :missing) :missing))
     (should (equal (gethash "k2" table) 2))
     (should (equal (gethash "k4" table) 4))
-    ;; External clrhash resets queue state cleanly.
+    ;; External clrhash and re-inserting same keys in reversed order must keep true FIFO.
     (clrhash table)
-    (chirp-cache-put "a" 1 table 2)
-    (chirp-cache-put "b" 2 table 2)
-    (should (= (hash-table-count table) 2))
-    ;; Sweeping removes matching keys without disturbing surviving ones.
-    (chirp-cache-sweep table (lambda (_k v) (= v 1)))
-    (should (eq (gethash "a" table :missing) :missing))
-    (should (equal (gethash "b" table) 2))))
+    (chirp-cache-put "k3" 30 table 2)
+    (chirp-cache-put "k1" 10 table 2)
+    (chirp-cache-put "k2" 20 table 2)
+    (should (eq (gethash "k3" table :missing) :missing))
+    (should (equal (gethash "k1" table) 10))
+    (should (equal (gethash "k2" table) 20))
+    ;; Sweeping removes matching keys without disturbing surviving ones,
+    ;; and repeated insert+sweep cycles must not accumulate stale queue entries.
+    (chirp-cache-sweep table (lambda (_k v) (= v 10)))
+    (should (eq (gethash "k1" table :missing) :missing))
+    (should (equal (gethash "k2" table) 20))
+    (chirp-cache-put "k1" 11 table 2)
+    (chirp-cache-put "k9" 99 table 2)
+    (should (eq (gethash "k2" table :missing) :missing))
+    (should (equal (gethash "k1" table) 11))
+    (chirp-cache-clear table)
+    (dotimes (i 200)
+      (chirp-cache-put (format "tmp-%d" i) i table 512)
+      (chirp-cache-sweep table (lambda (_k _v) t)))
+    (should (= (hash-table-count table) 0))
+    (should-not (gethash table chirp--cache-queues))))
 
 (ert-deftest chirp-render-into-buffer-preserves-minor-modes-and-skips-mode-reentry ()
   "Re-rendering a Chirp view must preserve minor modes without re-running mode hooks."
@@ -1992,13 +2006,18 @@
                    'chirp-link-card-border-face (get-text-property idx 'face lp))))
         (should (chirp-test--face-member-p
                  'chirp-card-block-face (get-text-property (point) 'face)))
-        ;; Article card uses continuous pixel article border/surface.
+        ;; Article card uses continuous pixel article border/surface and converts
+        ;; its integer 3px title spacing proportionally (not 3x line height).
         (should (search-forward "Deep Essay" nil t))
         (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
-               (idx (string-search "▎" lp)))
+               (idx (string-search "▎" lp))
+               (lh (get-text-property (line-end-position) 'line-height)))
           (should (equal (get-text-property idx 'display lp) '(space :width (3))))
           (should (chirp-test--face-member-p
-                   'chirp-article-card-border-face (get-text-property idx 'face lp))))
+                   'chirp-article-card-border-face (get-text-property idx 'face lp)))
+          (should-not (get-text-property (line-end-position) 'line-spacing))
+          (should (consp lh))
+          (should (< (cdr (cadr lh)) 1.5)))
         (should (chirp-test--face-member-p
                  'chirp-card-block-face (get-text-property (point) 'face)))
         ;; Entry separators carry `chirp-entry-separator-face'.

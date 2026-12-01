@@ -1437,4 +1437,26 @@
       (kill-buffer view)
       (delete-file file))))
 
+(ert-deftest chirp-timeline-refresh-prepares-existing-posts-with-new-media ()
+  "Refreshing For You and Following must prefetch media added to existing posts."
+  (dolist (kind '(home following))
+    (with-temp-buffer
+      (let ((view (current-buffer))
+            (initial (list (chirp-test-make-tweet :id "1" :text "Still same")
+                           (chirp-test-make-tweet :id "2" :text "Original text")))
+            (updated (list (chirp-test-make-tweet :id "1" :text "Still same")
+                           (chirp-test-make-tweet
+                            :id "2" :text "Original text"
+                            :media '((:type "photo" :url "https://pbs.twimg.com/media/new.jpg")))))
+            prepared)
+        (cl-letf (((symbol-function 'chirp-render-prepare-tweets)
+                   (lambda (tweets _buffer) (setq prepared tweets))))
+          (chirp-timeline--handle-feed-success
+           view "Feed" #'ignore initial :kind kind :limit 2 :background t)
+          (setq prepared nil)
+          (chirp-timeline--handle-feed-success
+           view "Feed" #'ignore updated :kind kind :limit 2
+           :refreshing t :previous-tweets initial :background t)
+          (should (equal (mapcar #'chirp-tweet-key prepared) '("2"))))))))
+
 ;;; chirp-timeline-test.el ends here

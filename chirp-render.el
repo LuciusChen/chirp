@@ -19,6 +19,8 @@
 (require 'chirp-media)
 (require 'nerd-icons nil t)
 
+(declare-function image-size "image.c" (spec &optional pixels frame))
+
 (defface chirp-author-face
   '((t :inherit (bold font-lock-keyword-face)))
   "Face used for author names."
@@ -203,15 +205,24 @@ On text terminals, return FALLBACK (default \"▎\") styled with BORDER-FACE."
   "Convert internal `line-spacing' in START..END to `line-height'.
 Keeping spacing inside the row box prevents horizontal breaks across
 a card's left accent rail and tinted background."
-  (let ((pos start))
+  (let ((pos start)
+        row-height)
     (while (< pos end)
       (let ((next (next-single-property-change pos 'line-spacing nil end))
             (spacing (get-text-property pos 'line-spacing)))
         (when (and (numberp spacing) (> spacing 0)
                    (not (get-text-property pos 'line-height)))
-          (remove-text-properties pos next '(line-spacing nil))
-          (put-text-property pos next 'line-height
-                             `((nil . 1.0) (nil . ,(+ 1.0 spacing)))))
+          (let ((ratio (if (floatp spacing)
+                           spacing
+                         (unless row-height
+                           (setq row-height
+                                 (max 1 (if (display-graphic-p)
+                                            (car (chirp-render--thumbnail-row-metrics))
+                                          16))))
+                         (/ (float spacing) row-height))))
+            (remove-text-properties pos next '(line-spacing nil))
+            (put-text-property pos next 'line-height
+                               `((nil . 1.0) (nil . ,(+ 1.0 ratio))))))
         (setq pos next)))))
 
 (defun chirp-render--pad-before-media (&optional spacing)
@@ -1272,10 +1283,14 @@ use one-to-one integer pixel coordinates on a copy of IMAGE."
                (spec-w (plist-get spec :width))
                (spec-h (plist-get spec :height))
                (`(,display-width . ,display-height)
-                (if (and (integerp spec-w) (> spec-w 0)
-                         (integerp spec-h) (> spec-h 0))
-                    (cons spec-w spec-h)
-                  (image-size image t)))
+                (cond
+                 ((and (integerp spec-w) (> spec-w 0)
+                       (integerp spec-h) (> spec-h 0))
+                  (cons spec-w spec-h))
+                 ((fboundp 'image-size)
+                  (image-size image t))
+                 (t
+                  (cons 1 1))))
                (display-width (max 1 (ceiling display-width)))
                (display-height (max 1 (ceiling display-height)))
                (row-height (car row-metrics))

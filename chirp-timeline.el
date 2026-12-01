@@ -187,6 +187,17 @@ UNFILTERED includes loaded posts hidden by local rules."
       (chirp-thread-filter-user-tweets tweets)
     tweets))
 
+(defun chirp-timeline--changed-tweets (previous visible)
+  "Return tweets in VISIBLE that are new or differ from PREVIOUS."
+  (let ((by-key (make-hash-table :test #'equal :size (max 16 (length previous)))))
+    (dolist (tweet previous)
+      (when-let* ((key (chirp-tweet-key tweet)))
+        (puthash key tweet by-key)))
+    (cl-loop for tweet in visible
+             for key = (chirp-tweet-key tweet)
+             unless (and key (equal tweet (gethash key by-key)))
+             collect tweet)))
+
 (cl-defun chirp-timeline--handle-feed-success
     (buffer title refresh tweets
             &key kind limit anchor-id loading-more refreshing
@@ -245,7 +256,7 @@ keeps the selected window."
                                (mapcar #'chirp-capture-window-state
                                        (get-buffer-window-list buffer nil t))))
                   (first-new (and home (plist-get (car fresh) :id))))
-              (setq to-prepare fresh)
+              (setq to-prepare (chirp-timeline--changed-tweets previous-tweets visible))
               (chirp-timeline--render
                buffer title refresh visible :unfiltered all :kind kind :limit limit
                :anchor-id (if fresh first-new anchor-id)
