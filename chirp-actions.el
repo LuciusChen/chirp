@@ -632,12 +632,13 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 (defun chirp-compose--target-card-string ()
   "Return a styled read-only card for the reply or quote target, or nil."
   (when (memq chirp-compose-kind '(reply quote))
-    (let* ((bar (propertize "│ " 'face 'chirp-quoted-tweet-block-face))
+    (let* ((bar (chirp-render-card-rail 'chirp-quote-border-face
+                                        'chirp-quoted-tweet-block-face))
            (name chirp-compose--target-author-label)
            (handle (chirp-first-nonblank chirp-compose-target-handle))
            (heading
             (concat
-             name
+             (when name (propertize name 'face 'chirp-quoted-tweet-face))
              (when (and name handle) " ")
              (if handle
                  (propertize (concat "@" handle) 'face 'chirp-handle-face)
@@ -668,6 +669,13 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                               'chirp-quoted-tweet-block-face 'append card)
       card)))
 
+(defun chirp-compose--section-label (prefix target)
+  "Return a clean divider line with PREFIX and TARGET handle/label."
+  (let ((rule (propertize "──" 'face 'chirp-reply-rail-face)))
+    (concat rule " "
+            (propertize prefix 'face 'chirp-thread-reply-context-face)
+            target " " rule)))
+
 (defun chirp-compose--header-string ()
   "Return the read-only header shown above the compose body."
   (if (eq chirp-compose-kind 'reply)
@@ -679,8 +687,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                                   'face 'chirp-meta-face))))
         (concat (or card "")
                 "\n"
-                (propertize "↳ Replying to " 'face 'chirp-thread-reply-context-face)
-                target
+                (chirp-compose--section-label "↳ Replying to " target)
                 "\n\n"))
     ""))
 
@@ -716,11 +723,20 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 
 (defun chirp-compose--footer-string ()
   "Return the read-only footer shown after the compose body."
-  (let ((sections
-         (delq nil
-               (list (chirp-compose--attachments-string)
-                     (when (eq chirp-compose-kind 'quote)
-                       (chirp-compose--target-card-string))))))
+  (let* ((quote-card
+          (when (eq chirp-compose-kind 'quote)
+            (let ((target (if chirp-compose-target-handle
+                              (propertize (concat "@" chirp-compose-target-handle)
+                                          'face 'chirp-handle-face)
+                            (propertize (or chirp-compose-target-id "post")
+                                        'face 'chirp-meta-face))))
+              (concat (chirp-compose--section-label "Quoting " target)
+                      "\n"
+                      (or (chirp-compose--target-card-string) "")))))
+         (sections
+          (delq nil
+                (list (chirp-compose--attachments-string)
+                      quote-card))))
     (if sections
         (concat "\n" (string-join sections "\n"))
       "")))

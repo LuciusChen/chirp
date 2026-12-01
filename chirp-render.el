@@ -71,16 +71,91 @@
   "Face used for external link-card descriptions."
   :group 'chirp)
 
+(defcustom chirp-show-entry-separators t
+  "When non-nil, draw a subtle horizontal hairline between top-level entries."
+  :type 'boolean
+  :group 'chirp)
+
 (defface chirp-quoted-tweet-block-face
-  '((t :inherit fringe
+  '((((class color) (background light))
+     :background "#f4f6f8"
+     :extend t)
+    (((class color) (background dark))
+     :background "#1e242c"
+     :extend t)
+    (t :inherit fringe
        :foreground unspecified
        :extend t))
-  "Face layered beneath quoted-tweet blocks."
+  "Face layered beneath quoted-tweet cards."
+  :group 'chirp)
+
+(defface chirp-card-block-face
+  '((((class color) (background light))
+     :background "#f6f8fa"
+     :extend t)
+    (((class color) (background dark))
+     :background "#1c2128"
+     :extend t)
+    (t :inherit chirp-quoted-tweet-block-face))
+  "Face layered beneath external link cards and X Article cards."
+  :group 'chirp)
+
+(defface chirp-quote-border-face
+  '((((class color) (background light)) :foreground "#64748b")
+    (((class color) (background dark)) :foreground "#6e7f91")
+    (t :inherit shadow))
+  "Face used for the left accent rail on quoted-tweet cards."
+  :group 'chirp)
+
+(defface chirp-link-card-border-face
+  '((((class color) (background light)) :foreground "#3b82f6")
+    (((class color) (background dark)) :foreground "#58a6ff")
+    (t :inherit link))
+  "Face used for the left accent rail on external link cards."
+  :group 'chirp)
+
+(defface chirp-article-card-border-face
+  '((((class color) (background light)) :foreground "#d97706")
+    (((class color) (background dark)) :foreground "#e3b341")
+    (t :inherit warning))
+  "Face used for the left accent rail on X Article cards."
+  :group 'chirp)
+
+(defface chirp-reply-rail-face
+  '((((class color) (background light)) :foreground "#94a3b8")
+    (((class color) (background dark)) :foreground "#484f58")
+    (t :inherit shadow))
+  "Face used for reply indentation rails and thread connectors."
+  :group 'chirp)
+
+(defface chirp-thread-focus-border-face
+  '((((class color) (background light)) :foreground "#2563eb")
+    (((class color) (background dark)) :foreground "#58a6ff")
+    (t :inherit font-lock-keyword-face))
+  "Face used for the left accent rail on the focused post in a thread."
+  :group 'chirp)
+
+(defface chirp-entry-separator-face
+  '((((class color) (background light))
+     :foreground "#e2e8f0"
+     :strike-through "#e2e8f0")
+    (((class color) (background dark))
+     :foreground "#2d333b"
+     :strike-through "#2d333b")
+    (t :inherit shadow))
+  "Face used for the subtle horizontal hairline between entries."
+  :group 'chirp)
+
+(defface chirp-thread-section-face
+  '((((class color) (background light)) :foreground "#64748b" :weight semi-bold)
+    (((class color) (background dark)) :foreground "#8b949e" :weight semi-bold)
+    (t :inherit shadow))
+  "Face used for thread section headings such as Replies."
   :group 'chirp)
 
 (defface chirp-quoted-tweet-face
   '((t :inherit (bold font-lock-doc-face)))
-  "Face used for quoted-tweet headers."
+  "Face used for quoted-tweet author names."
   :group 'chirp)
 
 (defface chirp-media-placeholder-face
@@ -98,14 +173,23 @@
   "Face used for the related tweets heading in thread views."
   :group 'chirp)
 
-(defconst chirp-render-list-reply-prefix "  "
-  "Indentation used for direct replies to the previous visible tweet.")
+(defconst chirp-render-list-reply-prefix
+  (concat (propertize "│" 'face 'chirp-reply-rail-face) " ")
+  "Indentation rail used for direct replies to the previous visible tweet.")
 
 (defconst chirp-render-media-line-spacing 0.25
   "Vertical spacing around graphical media rows, relative to default line height.")
 
-(defun chirp-render--pad-before-media ()
-  "Add vertical spacing on the preceding text line before graphical media."
+(defconst chirp-render-card-line-spacing 0.35
+  "Vertical breathing space above and below embedded cards.")
+
+(defun chirp-render-card-rail (border-face &optional block-face)
+  "Return a left accent rail styled with BORDER-FACE and optional BLOCK-FACE."
+  (concat (propertize "▎" 'face (if block-face (list border-face block-face) border-face))
+          (if block-face (propertize " " 'face block-face) " ")))
+
+(defun chirp-render--pad-before-media (&optional spacing)
+  "Add vertical SPACING on the preceding text line before graphical media or cards."
   (let ((prev (1- (point))))
     (when (and (> prev (point-min))
                (eq (char-after prev) ?\n)
@@ -113,7 +197,35 @@
                (not (get-text-property prev 'line-spacing))
                (not (eq (get-text-property prev 'line-height) t)))
       (put-text-property prev (point) 'line-spacing
-                         chirp-render-media-line-spacing))))
+                         (or spacing chirp-render-media-line-spacing)))))
+
+(defun chirp-render--pad-block-end (&optional spacing)
+  "Add vertical SPACING below the line ending right before point."
+  (let ((prev (1- (point))))
+    (when (and (>= prev (point-min))
+               (eq (char-after prev) ?\n)
+               (not (eq (get-text-property prev 'line-height) t)))
+      (put-text-property prev (point) 'line-spacing
+                         (or spacing chirp-render-card-line-spacing)))))
+
+(defun chirp-render--insert-card-block (prefix border-face block-face draw-fn)
+  "Insert a left-rail shaded card after PREFIX using BORDER-FACE and BLOCK-FACE.
+DRAW-FN is called with the inner card prefix and inserts the card body.
+Return `(START . END)' when content was inserted, or nil."
+  (chirp-render--pad-before-media chirp-render-card-line-spacing)
+  (let* ((start (point))
+         (card-prefix (concat prefix (chirp-render-card-rail border-face block-face))))
+    (funcall draw-fn card-prefix)
+    (when (> (point) start)
+      ;; Avoid an empty shaded trailing line after an inner media strip.
+      (while (and (> (- (point) start) 1)
+                  (eq (char-before) ?\n)
+                  (eq (char-before (1- (point))) ?\n))
+        (delete-char -1))
+      (chirp-render-indent start (point) card-prefix)
+      (add-face-text-property start (point) block-face 'append)
+      (chirp-render--pad-block-end chirp-render-card-line-spacing)
+      (cons start (point)))))
 
 (defface chirp-social-context-face
   '((t :inherit shadow))
@@ -549,40 +661,43 @@ When ACTIVE is non-nil, emphasize the metric."
 A QUOTED card opens its post so the parent remains in view."
   (when (or (plist-get tweet :article-title) (plist-get tweet :article-preview)
             (chirp-tweet-article-body tweet))
-    (let* ((start (point))
-           (title (plist-get tweet :article-title))
-           (width (when-let* ((available (chirp-render--media-grid-max-width prefix 540 72)))
-                    (min 540 available)))
-           (columns (max 1 (- (if width (/ width (max 1 (frame-char-width)))
-                                (min 72 (- (or chirp-render--layout-width (window-body-width))
-                                           (string-width (or prefix "")))))
-                              2)))
-           (inset (concat prefix "  "))
-           (text-start start)
+    (let* ((title (plist-get tweet :article-title))
            (preview (chirp-tweet-article-preview tweet))
-           (expand (and (not quoted) (chirp-tweet-article-body tweet t) (plist-get tweet :id))))
-      (if (and width chirp-show-tweet-media
-               (when-let* ((url (plist-get tweet :article-cover-url)))
-                 (chirp-render--insert-card-image
-                  url prefix (min width (max 1 chirp-media-strip-max-width)))))
-          (setq text-start (point))
-        (chirp-render--insert-face-text "X Article" 'chirp-meta-face))
-      (when (and title (not (equal title (plist-get tweet :text))))
-        (chirp-render--insert-face-text (chirp-render--article-card-text title columns)
-                                        'chirp-article-title-face)
-        (when width (put-text-property (1- (point)) (point) 'line-spacing 3)))
-      (when (and preview (not (member preview (list title (plist-get tweet :text)))))
-        (when (and (plist-get tweet :article-preview)
-                   (not (or (string-suffix-p "…" preview) (string-suffix-p "..." preview)
-                            (equal preview (chirp-tweet-article-body tweet)))))
-          (setq preview (concat preview "…")))
-        (chirp-render--insert-face-text (chirp-render--article-card-text preview columns t)
-                                        'chirp-article-summary-face))
-      (chirp-render-indent text-start (point) inset)
-      (when width (put-text-property (1- (point)) (point) 'line-spacing 5))
-      (add-text-properties start (1- (point))
-                           `(pointer hand mouse-face highlight help-echo "Read article"
-                                     ,@(when expand (list 'chirp-expand-tweet-id expand)))))))
+           (expand (and (not quoted) (chirp-tweet-article-body tweet t) (plist-get tweet :id)))
+           (bounds
+            (chirp-render--insert-card-block
+             prefix
+             'chirp-article-card-border-face
+             (if quoted 'chirp-quoted-tweet-block-face 'chirp-card-block-face)
+             (lambda (card-prefix)
+               (let* ((width (when-let* ((available (chirp-render--media-grid-max-width
+                                                     card-prefix 540 72)))
+                               (min 540 available)))
+                      (columns (max 1 (- (if width (/ width (max 1 (frame-char-width)))
+                                           (min 72 (- (or chirp-render--layout-width (window-body-width))
+                                                      (string-width (or card-prefix "")))))
+                                         2))))
+                 (unless (and width chirp-show-tweet-media
+                              (when-let* ((url (plist-get tweet :article-cover-url)))
+                                (chirp-render--insert-card-image
+                                 url card-prefix (min width (max 1 chirp-media-strip-max-width)))))
+                   (chirp-render--insert-face-text "X Article" 'chirp-meta-face))
+                 (when (and title (not (equal title (plist-get tweet :text))))
+                   (chirp-render--insert-face-text (chirp-render--article-card-text title columns)
+                                                   'chirp-article-title-face)
+                   (when width (put-text-property (1- (point)) (point) 'line-spacing 3)))
+                 (when (and preview (not (member preview (list title (plist-get tweet :text)))))
+                   (when (and (plist-get tweet :article-preview)
+                              (not (or (string-suffix-p "…" preview) (string-suffix-p "..." preview)
+                                       (equal preview (chirp-tweet-article-body tweet)))))
+                     (setq preview (concat preview "…")))
+                   (chirp-render--insert-face-text (chirp-render--article-card-text preview columns t)
+                                                   'chirp-article-summary-face)))))))
+      (when bounds
+        (add-text-properties
+         (car bounds) (max (car bounds) (1- (cdr bounds)))
+         `(pointer hand mouse-face highlight help-echo "Read article"
+                   ,@(when expand (list 'chirp-expand-tweet-id expand))))))))
 
 (defun chirp-render--table-cells (line)
   "Split a pipe table LINE, keeping escaped pipes inside cells."
@@ -845,29 +960,35 @@ COVER-WIDTH sizes an article cover to the window at its 5:2 aspect ratio."
       (concat (string-trim-right (substring cleaned 0 (max 0 (- max-length 3))))
               "..."))))
 
-(defun chirp-render--insert-link-card (card prefix)
-  "Insert external link CARD, sizing its image to fit after PREFIX."
-  (let* ((start (point))
-         (url (plist-get card :url))
+(defun chirp-render--insert-link-card (card prefix &optional quoted)
+  "Insert external link CARD, sizing its image to fit after PREFIX.
+When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
+  (let* ((url (plist-get card :url))
          (title (plist-get card :title))
          (description (plist-get card :description))
-         (image-url (plist-get card :image-url)))
-    (when (and image-url chirp-show-tweet-media)
-      (chirp-render--insert-card-image image-url prefix))
-    (when (and title
-               (not (string-empty-p title)))
-      (chirp-render--insert-face-text
-       (chirp-render--truncate-link-card-text title 180)
-       'chirp-link-card-title-face))
-    (when (and description
-               (not (string-empty-p description))
-               (not (string= description title)))
-      (chirp-render--insert-face-text
-       (chirp-render--truncate-link-card-text description 220)
-       'chirp-link-card-description-face))
-    (when-let* ((domain (url-host (url-generic-parse-url url))))
-      (chirp-render--insert-face-text domain 'chirp-meta-face))
-    (chirp-render--mark-url-region start (point) url)))
+         (image-url (plist-get card :image-url))
+         (bounds
+          (chirp-render--insert-card-block
+           prefix
+           'chirp-link-card-border-face
+           (if quoted 'chirp-quoted-tweet-block-face 'chirp-card-block-face)
+           (lambda (card-prefix)
+             (when (and image-url chirp-show-tweet-media)
+               (chirp-render--insert-card-image image-url card-prefix))
+             (when (and title (not (string-empty-p title)))
+               (chirp-render--insert-face-text
+                (chirp-render--truncate-link-card-text title 180)
+                'chirp-link-card-title-face))
+             (when (and description
+                        (not (string-empty-p description))
+                        (not (string= description title)))
+               (chirp-render--insert-face-text
+                (chirp-render--truncate-link-card-text description 220)
+                'chirp-link-card-description-face))
+             (when-let* ((domain (url-host (url-generic-parse-url url))))
+               (chirp-render--insert-face-text (concat "↗ " domain) 'chirp-meta-face))))))
+    (when bounds
+      (chirp-render--mark-url-region (car bounds) (cdr bounds) url))))
 
 (defun chirp-render--verified-badge ()
   "Return a blue verification badge sized to the surrounding text."
@@ -901,36 +1022,65 @@ COVER-WIDTH sizes an article cover to the window at its 5:2 aspect ratio."
         (concat name " " (chirp-render--verified-badge))
       name)))
 
+(defconst chirp-render--quote-avatar-size 16
+  "Pixel diameter of mini avatars shown on quoted-tweet headers.")
+
+(defun chirp-render--insert-quoted-header (quoted)
+  "Insert the author header line for QUOTED post.
+Return non-nil when a graphical mini avatar was displayed."
+  (let* ((header-start (point))
+         (handle (plist-get quoted :author-handle))
+         (name (plist-get quoted :author-name))
+         (verified (plist-get quoted :author-blue-verified-p))
+         (created-at (plist-get quoted :created-at))
+         (avatar-url (plist-get quoted :author-avatar-url))
+         (mini-avatar (and chirp-show-avatars (display-images-p) avatar-url
+                           (chirp-media-avatar-image avatar-url chirp-render--quote-avatar-size))))
+    (when mini-avatar
+      (insert-image mini-avatar " ")
+      (insert " "))
+    (cond
+     ((and name handle)
+      (insert (chirp-render-account-label
+               name '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face) verified)
+              " "
+              (propertize (concat "@" handle) 'face 'chirp-handle-face)))
+     (handle
+      (insert (chirp-render-account-label
+               (concat "@" handle) '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face) verified)))
+     (name
+      (insert (chirp-render-account-label
+               name '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face) verified)))
+     (t
+      (insert (propertize "Quoted tweet"
+                          'face '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face)))))
+    (when created-at
+      (insert (propertize " · " 'face 'chirp-meta-face)
+              (chirp-render-timestamp created-at)))
+    (add-text-properties header-start (point)
+                         '(pointer hand mouse-face highlight help-echo "Open quoted post"))
+    (insert (if mini-avatar
+                (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
+              "\n"))
+    mini-avatar))
+
 (defun chirp-render--insert-quoted-tweet (tweet prefix)
   "Insert the quoted post inside TWEET, nesting it below PREFIX."
-  (when-let* ((quoted (plist-get tweet :quoted-tweet)) ((not (chirp-post-deleted-p quoted))))
-    (let* ((start (point))
-           (quoted-prefix (concat prefix (propertize "│ " 'face 'chirp-quoted-tweet-block-face)))
-           (handle (plist-get quoted :author-handle))
-           (name (plist-get quoted :author-name))
-           (label (cond
-                   ((and handle name)
-                    (format "Quoted @%s (%s)" handle name))
-                   (handle
-                    (format "Quoted @%s" handle))
-                   (name
-                    (format "Quoted %s" name))
-                   (t
-                    "Quoted tweet"))))
-      (insert (propertize
-               (chirp-render-account-label
-                label '(chirp-quoted-tweet-face chirp-quoted-tweet-block-face)
-                (plist-get quoted :author-blue-verified-p))
-               'pointer 'hand 'mouse-face 'highlight 'help-echo "Open quoted post"))
-      (insert "\n")
-      (chirp-render--insert-tweet-body quoted t)
-      (chirp-render--insert-article-card quoted quoted-prefix t)
-      (chirp-render-insert-media-strip (plist-get quoted :media) quoted-prefix)
-      (when-let* ((card (chirp-media-tweet-link-card quoted)))
-        (chirp-render--insert-link-card card quoted-prefix))
-      (chirp-render-indent start (point) quoted-prefix)
-      (add-face-text-property start (point) 'chirp-quoted-tweet-block-face 'append)
-      (put-text-property start (point) 'chirp-subentry-item quoted))))
+  (when-let* ((quoted (plist-get tweet :quoted-tweet))
+              ((not (chirp-post-deleted-p quoted))))
+    (when-let* ((bounds
+                 (chirp-render--insert-card-block
+                  prefix
+                  'chirp-quote-border-face
+                  'chirp-quoted-tweet-block-face
+                  (lambda (quoted-prefix)
+                    (chirp-render--insert-quoted-header quoted)
+                    (chirp-render--insert-tweet-body quoted t)
+                    (chirp-render--insert-article-card quoted quoted-prefix t)
+                    (chirp-render-insert-media-strip (plist-get quoted :media) quoted-prefix)
+                    (when-let* ((card (chirp-media-tweet-link-card quoted)))
+                      (chirp-render--insert-link-card card quoted-prefix t))))))
+      (put-text-property (car bounds) (cdr bounds) 'chirp-subentry-item quoted))))
 
 (defun chirp-render--insert-list-reply-context (tweet reply-parent)
   "Link TWEET to REPLY-PARENT shown earlier in the view."
@@ -1465,19 +1615,45 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
                         'pointer 'hand
                         'help-echo "RET: open profile  x +: list member"))))
 
+(defun chirp-render--insert-entry-separator (&optional outer-prefix)
+  "Insert a subtle horizontal hairline or blank line below a rendered entry.
+Optional OUTER-PREFIX aligns the separator with the entry's outer indent."
+  (if (and chirp-show-entry-separators (display-graphic-p))
+      (let ((start (point)))
+        (insert (propertize " "
+                            'display '(space :align-to (- right 1))
+                            'face 'chirp-entry-separator-face)
+                "\n")
+        (when outer-prefix
+          (put-text-property start (point) 'line-prefix outer-prefix)))
+    (insert "\n")))
+
+(defun chirp-render--insert-thread-connector (avatar-size outer-prefix)
+  "Insert a vertical thread connector line linking an ancestor to the next post.
+Align under AVATAR-SIZE when present, after OUTER-PREFIX."
+  (let ((start (point))
+        (pad (if avatar-size
+                 (propertize " " 'display `(space :width (,(max 0 (/ (- avatar-size (frame-char-width)) 2)))))
+               "")))
+    (insert pad (propertize "│" 'face 'chirp-reply-rail-face) "\n")
+    (when outer-prefix
+      (put-text-property start (point) 'line-prefix outer-prefix))))
+
 (cl-defun chirp-render--insert-tweet
-    (tweet &key prefix show-reply-context article-mode reply-parent filtered-rule)
+    (tweet &key prefix show-reply-context article-mode reply-parent filtered-rule thread-role)
   "Insert TWEET at point, optionally prefixed for thread rendering.
 
 Use PREFIX for indentation.  When SHOW-REPLY-CONTEXT is
 non-nil, show the reply target.  A string supplies context when no target
 handle is available.  ARTICLE-MODE controls full article rendering, and
 REPLY-PARENT supplies the visible parent.  FILTERED-RULE labels a revealed
-reply with its matched rule."
+reply with its matched rule.  THREAD-ROLE is `ancestor', `focus', or nil."
   (let* ((start (point))
-         (outer-prefix prefix)
+         (outer-prefix (if (eq thread-role 'focus)
+                           (concat prefix (chirp-render-card-rail 'chirp-thread-focus-border-face))
+                         prefix))
          (avatar-size (chirp-render--author-avatar-size))
-         (prefix (chirp-render--author-prefix avatar-size prefix))
+         (prefix (chirp-render--author-prefix avatar-size outer-prefix))
          (author (plist-get tweet :author-name))
          (handle (plist-get tweet :author-handle))
          (retweeted-by (plist-get tweet :retweeted-by))
@@ -1529,10 +1705,17 @@ reply with its matched rule."
     (chirp-render--insert-quoted-tweet tweet prefix)
     (setq meta-start (point))
     (chirp-render--insert-actions tweet)
-    (insert "\n\n")
+    (insert "\n")
     (chirp-render-indent start (point) prefix)
     ;; The avatar is content on the header line and a gutter on its wraps.
     (put-text-property header-start (1+ header-start) 'line-prefix outer-prefix)
+    (cond
+     ((eq thread-role 'ancestor)
+      (chirp-render--insert-thread-connector avatar-size outer-prefix))
+     ((eq thread-role 'focus)
+      (insert "\n"))
+     (t
+      (chirp-render--insert-entry-separator outer-prefix)))
     (chirp-render-mark-entry start (point) tweet)
     (put-text-property meta-start (point) 'rear-nonsticky t)))
 
@@ -1568,16 +1751,19 @@ Indent the card with PREFIX."
 
 (add-hook 'chirp--before-render-hook #'chirp-render--reset-render-state)
 
-(defun chirp-render-insert-tweet-list (tweets &optional previous focus-id filtered)
+(defun chirp-render-insert-tweet-list
+    (tweets &optional previous focus-id filtered thread-roles)
   "Insert TWEETS, continuing the adjacent reply chain ending at PREVIOUS.
 In a thread, FOCUS-ID identifies the post whose article opens in full.
-FILTERED associates revealed tweets with their matched rule labels."
+FILTERED associates revealed tweets with their matched rule labels.
+THREAD-ROLES is an alist mapping tweet objects to `ancestor' or `focus'."
   (unless (and previous (eq previous chirp-render--last-tweet))
     (setq chirp-render--last-tweet previous
           chirp-render--reply-parents (make-hash-table :test #'equal))
     (when previous (chirp-render--index-parent previous chirp-render--reply-parents)))
   (dolist (tweet tweets)
-    (let* ((key (or (plist-get tweet :reply-to-id)
+    (let* ((role (cdr (assq tweet thread-roles)))
+           (key (or (plist-get tweet :reply-to-id)
                     (when-let* ((conversation (plist-get tweet :conversation-id))
                                 (handle (plist-get tweet :reply-to-handle)))
                       (cons conversation (downcase handle)))))
@@ -1585,10 +1771,13 @@ FILTERED associates revealed tweets with their matched rule labels."
       (unless parent
         (clrhash chirp-render--reply-parents))
       (chirp-render-fit-entry
-       #'chirp-render--insert-tweet tweet :prefix (and parent chirp-render-list-reply-prefix) :reply-parent parent
+       #'chirp-render--insert-tweet tweet
+       :prefix (and parent (not role) chirp-render-list-reply-prefix)
+       :reply-parent parent
        :show-reply-context t
        :article-mode (and focus-id (equal focus-id (plist-get tweet :id)) 'full)
-       :filtered-rule (cdr (assq tweet filtered)))
+       :filtered-rule (cdr (assq tweet filtered))
+       :thread-role role)
       (chirp-render--index-parent tweet chirp-render--reply-parents)
       (setq chirp-render--last-tweet tweet))))
 
@@ -1601,14 +1790,26 @@ The first post in TAIL is the last previously displayed post."
         (goto-char (point-max))
         (chirp-render-insert-tweet-list (cdr tail) (car tail))))))
 
+(defun chirp-render--insert-section-heading (title face &optional prop value)
+  "Insert a centered section divider for TITLE in FACE.
+Optional PROP and VALUE are attached to the leading alignment character."
+  (let* ((rule (propertize "───" 'face 'chirp-reply-rail-face))
+         (label (concat rule "  " (propertize title 'face face) "  " rule))
+         (lead (propertize " "
+                           'display `(space :align-to (- center (,(/ (string-width label) 2.0) . width))))))
+    (when prop
+      (put-text-property 0 1 prop value lead))
+    (insert lead label (propertize "\n" 'line-spacing chirp-render-card-line-spacing))))
+
+(defun chirp-render-insert-replies-heading ()
+  "Insert the centered heading separating a thread's focus post from replies."
+  (chirp-render--insert-section-heading
+   "Replies" 'chirp-thread-section-face 'chirp-replies-section-heading t))
+
 (defun chirp-render-insert-related-heading ()
   "Insert the centered heading for a thread's related tweets."
-  (let* ((rule (propertize "──" 'face 'shadow))
-         (label (concat rule "  " (propertize "Related tweets" 'face 'chirp-thread-related-context)
-                        "  " rule)))
-    (insert (propertize " " 'chirp-related-heading t
-                        'display `(space :align-to (- center (,(/ (string-width label) 2.0) . width))))
-            label "\n")))
+  (chirp-render--insert-section-heading
+   "Related tweets" 'chirp-thread-related-context 'chirp-related-heading t))
 
 (defun chirp-render-insert-filter-toggle (count expanded)
   "Insert the control for COUNT filtered replies, currently shown if EXPANDED."
