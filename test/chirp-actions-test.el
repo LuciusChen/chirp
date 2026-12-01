@@ -732,8 +732,7 @@ Return a list of (compose source foreign)."
                     (push path requests)
                     (setq complete callback fail (plist-get options :errback)))))
          (let* ((cmd #'chirp-toggle-block-at-point)
-                (suffix (transient-get-suffix 'chirp-dispatch "k"))
-                (label (plist-get (if (integerp (car suffix)) (nth 2 suffix) (cdr suffix))
+                (label (plist-get (chirp-test-transient-suffix-plist 'chirp-dispatch "k")
                                   :description)))
            (should (equal (funcall label) "Unblock on X"))
            (cl-letf (((symbol-function 'y-or-n-p) (lambda (&rest _) nil)))
@@ -1058,8 +1057,7 @@ Return a list of (compose source foreign)."
 (ert-deftest chirp-dispatch-uses-toggle-actions-for-stateful-tweet-actions ()
   "The Chirp transient should expose organized views, dynamic toggles, and `:inapt-if'."
   (cl-labels ((suffix-props (key)
-                (let ((suffix (transient-get-suffix 'chirp-dispatch key)))
-                  (if (integerp (car suffix)) (nth 2 suffix) (cdr suffix)))))
+                (chirp-test-transient-suffix-plist 'chirp-dispatch key)))
     (dolist (binding '(("h" . chirp-switch-timeline)
                        ("s" . chirp-add-timeline)
                        ("i" . chirp-notifications)
@@ -1557,5 +1555,27 @@ Return a list of (compose source foreign)."
          (let ((current-prefix-arg '(4))) (call-interactively #'chirp-add-to-list-at-point))
          (should (equal write '("1.1/lists/members/destroy.json"
                                 ("list_id" . "4") ("screen_name" . "alice")))))))))
+
+(ert-deftest chirp-compose-header-uses-shared-card-rail-and-section-labels ()
+  "Reply and quote compose buffers should render labeled target cards with shared rail."
+  (save-window-excursion
+    (let ((target (chirp-test-make-tweet :id "77" :author-name "Alice"
+                                         :author-handle "alice" :text "Original note")))
+      (with-temp-buffer
+        (chirp-view-mode)
+        (switch-to-buffer (current-buffer))
+        (chirp-compose-open 'reply target)
+        (should (string-match-p "── ↳ Replying to @alice ──" (buffer-string)))
+        (should (string-match-p "▎" (buffer-string)))
+        (should (< (string-search "Original note" (buffer-string))
+                   (marker-position chirp-compose-body-start-marker))))
+      (with-temp-buffer
+        (chirp-view-mode)
+        (switch-to-buffer (current-buffer))
+        (chirp-compose-open 'quote target)
+        (should (string-match-p "── Quoting @alice ──" (buffer-string)))
+        (should (string-match-p "▎" (buffer-string)))
+        (should (> (string-search "Original note" (buffer-string))
+                   (marker-position chirp-compose-body-end-marker)))))))
 
 ;;; chirp-actions-test.el ends here

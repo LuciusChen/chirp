@@ -242,11 +242,13 @@ When nil, Chirp falls back to a text placeholder for video-like media."
           (chirp-cache-put sig dims chirp-media--image-size-cache 512)))))
 
 (defun chirp-media-prune-cache (&optional max-bytes)
-  "Remove stale partial downloads and oldest files past MAX-BYTES."
+  "Remove stale partial downloads and oldest files past MAX-BYTES.
+Return the number of removed cache files."
   (interactive)
   (let* ((limit (or max-bytes chirp-media-cache-max-bytes))
          (now (float-time))
          (total 0)
+         (removed 0)
          entries)
     (when (and (integerp limit) (> limit 0)
                (stringp chirp-cache-directory)
@@ -261,15 +263,18 @@ When nil, Chirp falls back to a text placeholder for video-like media."
                           (mtime (float-time (file-attribute-modification-time attrs))))
                 (if (and (string-match-p "\\.part-" (file-name-nondirectory file))
                          (> (- now mtime) 3600))
-                    (ignore-error file-error (delete-file file))
+                    (when (ignore-error file-error (delete-file file) t)
+                      (cl-incf removed))
                   (cl-incf total size)
                   (push (list mtime size file) entries)))))))
       (when (> total limit)
         (setq entries (sort entries (lambda (a b) (< (car a) (car b)))))
         (while (and entries (> total limit))
           (pcase-let ((`(,_ ,size ,file) (pop entries)))
-            (ignore-error file-error (delete-file file))
-            (cl-decf total size)))))))
+            (when (ignore-error file-error (delete-file file) t)
+              (cl-incf removed))
+            (cl-decf total size)))))
+    removed))
 
 (defun chirp-media--maybe-schedule-prune ()
   "Schedule one idle disk-cache prune per `chirp-cache-directory' per session."

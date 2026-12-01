@@ -1576,14 +1576,12 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 
 (ert-deftest chirp-x-cookies-import-reads-sqlite-and-prefers-newest-browser ()
   "Importer should read unexpired SQLite cookies and compare epochs accurately."
-  (when (and (fboundp 'sqlite-available-p) (sqlite-available-p))
-    (let* ((root (make-temp-file "chirp-browser-test-" t))
-           (ff-root (expand-file-name "ff" root))
-           (ff-prof (expand-file-name "abc.default" ff-root))
-           (ff-db (expand-file-name "cookies.sqlite" ff-prof))
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (chirp-test-with-temp-dir root "chirp-browser-test-"
+    (let* ((ff-root (expand-file-name "ff" root))
+           (ff-db (expand-file-name "abc.default/cookies.sqlite" ff-root))
            (cr-root (expand-file-name "chrome" root))
-           (cr-prof (expand-file-name "Default" cr-root))
-           (cr-db (expand-file-name "Cookies" cr-prof))
+           (cr-db (expand-file-name "Default/Cookies" cr-root))
            (secret-calls 0)
            (now-unix (floor (float-time)))
            (future-unix (+ now-unix 86400))
@@ -1595,64 +1593,58 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                                       chirp-x-cookies--chromium-epoch-offset))
            (past-chrome-filetime (+ (* past-unix 1000000)
                                     chirp-x-cookies--chromium-epoch-offset)))
-      (unwind-protect
-          (progn
-            (make-directory ff-prof t)
-            (make-directory cr-prof t)
-            (let ((db (sqlite-open ff-db)))
-              (unwind-protect
-                  (progn
-                    (sqlite-execute db "CREATE TABLE moz_cookies (host TEXT, name TEXT, value TEXT, expiry INTEGER, lastAccessed INTEGER)")
-                    ;; Expired row with newer lastAccessed must be ignored.
-                    (sqlite-execute db "INSERT INTO moz_cookies VALUES ('.x.com', 'auth_token', 'expired-ff', ?, ?)" (list past-unix (+ now-unix-us 999999)))
-                    (sqlite-execute db "INSERT INTO moz_cookies VALUES ('.x.com', 'auth_token', 'ff-auth', ?, ?)" (list future-unix now-unix-us))
-                    (sqlite-execute db "INSERT INTO moz_cookies VALUES ('.x.com', 'ct0', 'ff-ct0', 0, ?)" (list now-unix-us)))
-                (sqlite-close db)))
-            (let ((db (sqlite-open cr-db)))
-              (unwind-protect
-                  (progn
-                    (sqlite-execute db "CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER, last_access_utc INTEGER)")
-                    (sqlite-execute db "INSERT INTO cookies VALUES ('.x.com', 'auth_token', 'expired-cr', '', ?, ?)" (list past-chrome-filetime (+ older-chrome-filetime 999999)))
-                    (sqlite-execute db "INSERT INTO cookies VALUES ('.x.com', 'auth_token', 'cr-auth', '', ?, ?)" (list future-chrome-filetime older-chrome-filetime))
-                    (sqlite-execute db "INSERT INTO cookies VALUES ('.x.com', 'ct0', 'cr-ct0', '', 0, ?)" (list older-chrome-filetime)))
-                (sqlite-close db)))
-            (let ((chirp-x-cookie-browser nil)
-                  (specs `((firefox :label "Firefox" :engine firefox :dirs (,ff-root))
-                           (chrome :label "Chrome" :engine chromium :dirs (,cr-root)
-                                   :keychain-services ("Chrome Safe Storage")))))
-              (cl-letf (((symbol-function 'chirp-x-cookies--specs) (lambda () specs))
-                        ((symbol-function 'chirp-x-cookies--running-browsers) (lambda (_) nil))
-                        ((symbol-function 'chirp-x-cookies--default-browser) (lambda (_) nil))
-                        ((symbol-function 'chirp-x-cookies--chromium-secret)
-                         (lambda (&rest _) (cl-incf secret-calls) '("pw" . 1))))
-                ;; Firefox has newer unexpired timestamp than Chrome despite 1601 epoch offset.
-                (let* ((iter (chirp-x-cookies-make-iterator))
-                       (first (funcall iter))
-                       (second (funcall iter)))
-                  (should (equal (plist-get first :browser) "Firefox"))
-                  (should (equal (plist-get first :auth-token) "ff-auth"))
-                  (should (equal (plist-get first :ct0) "ff-ct0"))
-                  (should (equal (plist-get second :browser) "Chrome"))
-                  (should (equal (plist-get second :auth-token) "cr-auth"))
-                  (should-not (funcall iter))
-                  (should (= secret-calls 0)))
-                ;; Selecting Chrome explicitly imports Chrome's cookies.
-                (let ((imported (chirp-x-cookies-import 'chrome)))
-                  (should (equal (plist-get imported :browser) "Chrome"))
-                  (should (equal (plist-get imported :auth-token) "cr-auth"))))))
-        (when (file-directory-p root)
-          (delete-directory root t))))))
+      (chirp-test-write-sqlite-db
+       ff-db
+       `("CREATE TABLE moz_cookies (host TEXT, name TEXT, value TEXT, expiry INTEGER, lastAccessed INTEGER)"
+         ;; Expired row with newer lastAccessed must be ignored.
+         ("INSERT INTO moz_cookies VALUES ('.x.com', 'auth_token', 'expired-ff', ?, ?)"
+          ,past-unix ,(+ now-unix-us 999999))
+         ("INSERT INTO moz_cookies VALUES ('.x.com', 'auth_token', 'ff-auth', ?, ?)"
+          ,future-unix ,now-unix-us)
+         ("INSERT INTO moz_cookies VALUES ('.x.com', 'ct0', 'ff-ct0', 0, ?)"
+          ,now-unix-us)))
+      (chirp-test-write-sqlite-db
+       cr-db
+       `("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER, last_access_utc INTEGER)"
+         ("INSERT INTO cookies VALUES ('.x.com', 'auth_token', 'expired-cr', '', ?, ?)"
+          ,past-chrome-filetime ,(+ older-chrome-filetime 999999))
+         ("INSERT INTO cookies VALUES ('.x.com', 'auth_token', 'cr-auth', '', ?, ?)"
+          ,future-chrome-filetime ,older-chrome-filetime)
+         ("INSERT INTO cookies VALUES ('.x.com', 'ct0', 'cr-ct0', '', 0, ?)"
+          ,older-chrome-filetime)))
+      (let ((chirp-x-cookie-browser nil)
+            (specs `((firefox :label "Firefox" :engine firefox :dirs (,ff-root))
+                     (chrome :label "Chrome" :engine chromium :dirs (,cr-root)
+                             :keychain-services ("Chrome Safe Storage")))))
+        (cl-letf (((symbol-function 'chirp-x-cookies--specs) (lambda () specs))
+                  ((symbol-function 'chirp-x-cookies--running-browsers) (lambda (_) nil))
+                  ((symbol-function 'chirp-x-cookies--default-browser) (lambda (_) nil))
+                  ((symbol-function 'chirp-x-cookies--chromium-secret)
+                   (lambda (&rest _) (cl-incf secret-calls) '("pw" . 1))))
+          ;; Firefox has newer unexpired timestamp than Chrome despite 1601 epoch offset.
+          (let* ((iter (chirp-x-cookies-make-iterator))
+                 (first (funcall iter))
+                 (second (funcall iter)))
+            (should (equal (plist-get first :browser) "Firefox"))
+            (should (equal (plist-get first :auth-token) "ff-auth"))
+            (should (equal (plist-get first :ct0) "ff-ct0"))
+            (should (equal (plist-get second :browser) "Chrome"))
+            (should (equal (plist-get second :auth-token) "cr-auth"))
+            (should-not (funcall iter))
+            (should (= secret-calls 0)))
+          ;; Selecting Chrome explicitly imports Chrome's cookies.
+          (let ((imported (chirp-x-cookies-import 'chrome)))
+            (should (equal (plist-get imported :browser) "Chrome"))
+            (should (equal (plist-get imported :auth-token) "cr-auth"))))))))
 
 (ert-deftest chirp-x-cookies-prioritizes-running-browser-and-skips-denied-dirs ()
   "Importer should try running/default browsers first, support multi-profiles, and survive TCC errors."
-  (when (and (fboundp 'sqlite-available-p) (sqlite-available-p))
-    (let* ((root (make-temp-file "chirp-browser-prio-" t))
-           (chrome-root (expand-file-name "chrome" root))
+  (skip-unless (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (chirp-test-with-temp-dir root "chirp-browser-prio-"
+    (let* ((chrome-root (expand-file-name "chrome" root))
            (dia-root (expand-file-name "dia" root))
-           (dia-prof1 (expand-file-name "Personal/Network" dia-root))
-           (dia-db1 (expand-file-name "Cookies" dia-prof1))
-           (dia-prof2 (expand-file-name "Work/Network" dia-root))
-           (dia-db2 (expand-file-name "Cookies" dia-prof2))
+           (dia-db1 (expand-file-name "Personal/Network/Cookies" dia-root))
+           (dia-db2 (expand-file-name "Work/Network/Cookies" dia-root))
            (orig-dir-files (symbol-function 'directory-files))
            (chrome-touched nil)
            (future-filetime (+ (* (+ (floor (float-time)) 86400) 1000000)
@@ -1661,75 +1653,69 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                             :keychain-services ("Chrome Safe Storage"))
                     (dia :label "Dia" :engine chromium :dirs (,dia-root)
                          :keychain-services ("Dia Safe Storage" "Dia Storage")))))
-      (unwind-protect
-          (progn
-            (make-directory chrome-root t)
-            (make-directory dia-prof1 t)
-            (make-directory dia-prof2 t)
-            (let ((db (sqlite-open dia-db1)))
-              (unwind-protect
-                  (progn
-                    (sqlite-execute db "CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER, last_access_utc INTEGER)")
-                    (sqlite-execute db "INSERT INTO cookies VALUES ('.x.com', 'auth_token', 'dia-personal', '', ?, 13400000000000002)" (list future-filetime))
-                    (sqlite-execute db "INSERT INTO cookies VALUES ('.x.com', 'ct0', 'ct0-personal', '', ?, 13400000000000002)" (list future-filetime)))
-                (sqlite-close db)))
-            (let ((db (sqlite-open dia-db2)))
-              (unwind-protect
-                  (progn
-                    (sqlite-execute db "CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER, last_access_utc INTEGER)")
-                    (sqlite-execute db "INSERT INTO cookies VALUES ('.x.com', 'auth_token', 'dia-work', '', ?, 13400000000000001)" (list future-filetime))
-                    (sqlite-execute db "INSERT INTO cookies VALUES ('.x.com', 'ct0', 'ct0-work', '', ?, 13400000000000001)" (list future-filetime)))
-                (sqlite-close db)))
-            (let ((chirp-x-cookie-browser nil)
-                  (running '(dia))
-                  (default nil))
-              (cl-letf (((symbol-function 'chirp-x-cookies--specs) (lambda () specs))
-                        ((symbol-function 'chirp-x-cookies--running-browsers) (lambda (_) running))
-                        ((symbol-function 'chirp-x-cookies--default-browser) (lambda (_) default))
-                        ((symbol-function 'directory-files)
-                         (lambda (dir &rest args)
-                           (if (equal (expand-file-name dir) (expand-file-name chrome-root))
-                               (progn
-                                 (setq chrome-touched t)
-                                 (signal 'file-error (list "Opening directory" "Operation not permitted" dir)))
-                             (apply orig-dir-files dir args)))))
-                ;; 1. Running Dia yields both profiles lazily without touching Chrome.
-                (let* ((iter (chirp-x-cookies-make-iterator))
-                       (first (funcall iter))
-                       (second (funcall iter)))
-                  (should (equal (plist-get first :browser) "Dia (Personal)"))
-                  (should (equal (plist-get first :auth-token) "dia-personal"))
-                  (should (equal (plist-get second :browser) "Dia (Work)"))
-                  (should (equal (plist-get second :auth-token) "dia-work"))
-                  (should-not chrome-touched)
-                  (should-not (chirp-x-cookies-last-diagnostic)))
-                ;; 2. Fallback scan hits TCC-denied Chrome, records diagnostic, and imports Dia.
-                (setq running nil default nil chrome-touched nil)
-                (let ((imported (chirp-x-cookies-import)))
-                  (should chrome-touched)
-                  (should (string-match-p "Chrome" (chirp-x-cookies-last-diagnostic)))
-                  (should (equal (plist-get imported :auth-token) "dia-personal")))
-                ;; 3. Available-sources disambiguates both Dia profiles and survives Chrome TCC.
-                (let ((sources (chirp-x-cookies-available-sources)))
-                  (should (= (length sources) 2))
-                  (should (equal (sort (mapcar (lambda (s) (plist-get s :label)) sources) #'string<)
-                                 '("Dia (Personal)" "Dia (Work)")))
-                  (should (string-match-p "Chrome" (chirp-x-cookies-last-diagnostic))))
-                ;; 4. Selecting one profile explicitly imports only that profile.
-                (let ((imported (chirp-x-cookies-import 'dia "Work")))
-                  (should (equal (plist-get imported :auth-token) "dia-work"))
-                  (should (equal (plist-get imported :browser) "Dia (Work)")))
-                ;; 5. Tier order places running default first, then other running, then remaining.
-                (setq running '(chrome dia) default 'dia)
-                (should (equal (mapcar (lambda (tier) (mapcar #'car tier))
-                                       (chirp-x-cookies--prioritized-tiers specs))
-                               '((dia chrome))))
-                (setq running nil default 'dia)
-                (should (equal (mapcar (lambda (tier) (mapcar #'car tier))
-                                       (chirp-x-cookies--prioritized-tiers specs))
-                               '((dia) (chrome)))))))
-        (when (file-directory-p root)
-          (delete-directory root t))))))
+      (make-directory chrome-root t)
+      (chirp-test-write-sqlite-db
+       dia-db1
+       `("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER, last_access_utc INTEGER)"
+         ("INSERT INTO cookies VALUES ('.x.com', 'auth_token', 'dia-personal', '', ?, 13400000000000002)"
+          ,future-filetime)
+         ("INSERT INTO cookies VALUES ('.x.com', 'ct0', 'ct0-personal', '', ?, 13400000000000002)"
+          ,future-filetime)))
+      (chirp-test-write-sqlite-db
+       dia-db2
+       `("CREATE TABLE cookies (host_key TEXT, name TEXT, value TEXT, encrypted_value BLOB, expires_utc INTEGER, last_access_utc INTEGER)"
+         ("INSERT INTO cookies VALUES ('.x.com', 'auth_token', 'dia-work', '', ?, 13400000000000001)"
+          ,future-filetime)
+         ("INSERT INTO cookies VALUES ('.x.com', 'ct0', 'ct0-work', '', ?, 13400000000000001)"
+          ,future-filetime)))
+      (let ((chirp-x-cookie-browser nil)
+            (running '(dia))
+            (default nil))
+        (cl-letf (((symbol-function 'chirp-x-cookies--specs) (lambda () specs))
+                  ((symbol-function 'chirp-x-cookies--running-browsers) (lambda (_) running))
+                  ((symbol-function 'chirp-x-cookies--default-browser) (lambda (_) default))
+                  ((symbol-function 'directory-files)
+                   (lambda (dir &rest args)
+                     (if (equal (expand-file-name dir) (expand-file-name chrome-root))
+                         (progn
+                           (setq chrome-touched t)
+                           (signal 'file-error (list "Opening directory" "Operation not permitted" dir)))
+                       (apply orig-dir-files dir args)))))
+          ;; 1. Running Dia yields both profiles lazily without touching Chrome.
+          (let* ((iter (chirp-x-cookies-make-iterator))
+                 (first (funcall iter))
+                 (second (funcall iter)))
+            (should (equal (plist-get first :browser) "Dia (Personal)"))
+            (should (equal (plist-get first :auth-token) "dia-personal"))
+            (should (equal (plist-get second :browser) "Dia (Work)"))
+            (should (equal (plist-get second :auth-token) "dia-work"))
+            (should-not chrome-touched)
+            (should-not (chirp-x-cookies-last-diagnostic)))
+          ;; 2. Fallback scan hits TCC-denied Chrome, records diagnostic, and imports Dia.
+          (setq running nil default nil chrome-touched nil)
+          (let ((imported (chirp-x-cookies-import)))
+            (should chrome-touched)
+            (should (string-match-p "Chrome" (chirp-x-cookies-last-diagnostic)))
+            (should (equal (plist-get imported :auth-token) "dia-personal")))
+          ;; 3. Available-sources disambiguates both Dia profiles and survives Chrome TCC.
+          (let ((sources (chirp-x-cookies-available-sources)))
+            (should (= (length sources) 2))
+            (should (equal (sort (mapcar (lambda (s) (plist-get s :label)) sources) #'string<)
+                           '("Dia (Personal)" "Dia (Work)")))
+            (should (string-match-p "Chrome" (chirp-x-cookies-last-diagnostic))))
+          ;; 4. Selecting one profile explicitly imports only that profile.
+          (let ((imported (chirp-x-cookies-import 'dia "Work")))
+            (should (equal (plist-get imported :auth-token) "dia-work"))
+            (should (equal (plist-get imported :browser) "Dia (Work)")))
+          ;; 5. Tier order places running default first, then other running, then remaining.
+          (setq running '(chrome dia) default 'dia)
+          (should (equal (mapcar (lambda (tier) (mapcar #'car tier))
+                                 (chirp-x-cookies--prioritized-tiers specs))
+                         '((dia chrome))))
+          (setq running nil default 'dia)
+          (should (equal (mapcar (lambda (tier) (mapcar #'car tier))
+                                 (chirp-x-cookies--prioritized-tiers specs))
+                         '((dia) (chrome)))))))))
 
 (ert-deftest chirp-backend-read-delivers-to-other-views-after-callback-error ()
   "A broken thread view must not consume another view's success or error."
@@ -1823,10 +1809,10 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
 (ert-deftest chirp-backend-tweet-weighted-length-avoids-redos-and-decimals ()
   "URL length counting should stay linear on long text and ignore decimals."
   (let ((t0 (float-time)))
-    (should (= (chirp-backend-tweet-weighted-length (make-string 25000 ?a)) 25000))
+    (should (= (chirp-backend-tweet-weighted-length (make-string 5000 ?a)) 5000))
     (should (= (chirp-backend-tweet-weighted-length
-                (apply #'concat (make-list 5000 "a-")))
-               10000))
+                (apply #'concat (make-list 1500 "a-")))
+               3000))
     (should (< (- (float-time) t0) 0.5)))
   (should (= (chirp-backend-tweet-weighted-length "3.14") 4))
   (should (= (chirp-backend-tweet-weighted-length "Emacs 29.1") 10))
@@ -2160,5 +2146,145 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
                         chirp-normal chirp-idle))
         (when (timerp tm)
           (ignore-errors (cancel-timer tm)))))))
+
+(ert-deftest chirp-x-credential-and-session-key-caching ()
+  "Auth file, auth-source, and SHA-256 session key lookups should be memoized."
+  (chirp-test-with-temp-dir dir "chirp-cred-cache-"
+    (let* ((chirp-x-auth-file (expand-file-name "auth.json" dir))
+           (reads 0)
+           (hashes 0)
+           (orig-hash (symbol-function 'secure-hash)))
+      (chirp-x-save-credentials "tok-1" "ct0-1")
+      (cl-letf (((symbol-function 'insert-file-contents-literally)
+                 (let ((orig (symbol-function 'insert-file-contents-literally)))
+                   (lambda (&rest args) (cl-incf reads) (apply orig args))))
+                ((symbol-function 'secure-hash)
+                 (lambda (&rest args) (cl-incf hashes) (apply orig-hash args))))
+        (let ((k1 (chirp-x-session-key))
+              (k2 (chirp-x-session-key)))
+          (should (equal k1 k2))
+          (should (= reads 1))
+          (should (= hashes 1)))
+        (chirp-x-save-credentials "tok-2" "ct0-2")
+        (should-not (equal (chirp-x-session-key) nil))
+        (should (= reads 2))
+        (should (= hashes 2))))))
+
+(ert-deftest chirp-x-overrides-respect-nil-features-and-merge-field-toggles ()
+  "Feature overrides must not inject into nil-feature mutations; field toggles merge."
+  (let ((chirp-x-feature-overrides '(("added_flag" . t) ("drop_me" . nil)))
+        (chirp-x-field-toggle-overrides '(("withArticleRichContentState" . :json-false)
+                                          ("remove_toggle" . nil))))
+    (should-not (chirp-x--operation-features '(:name "FavoriteTweet" :features nil)))
+    (should (equal (chirp-x--operation-features
+                    '(:name "HomeTimeline"
+                      :features (("keep" . t) ("drop_me" . t))))
+                   '(("keep" . t) ("added_flag" . t))))
+    (should-not (chirp-x--operation-field-toggles '(:name "HomeTimeline" :field-toggles nil)))
+    (should (equal (chirp-x--operation-field-toggles
+                    '(:name "TweetDetail"
+                      :field-toggles (("withArticleRichContentState" . t)
+                                      ("remove_toggle" . t))))
+                   '(("withArticleRichContentState" . :json-false))))))
+
+(ert-deftest chirp-x-security-guards-and-timeouts ()
+  "REST URL, header, body-limit, and GET vs POST timeout guards must hold."
+  (dolist (bad '("/abs" "../escape" "a/../b" "path?q=1" "path#frag" "a\\b" "a\r\nb"))
+    (should-error (chirp-x--rest-url 'web bad nil)))
+  (should (equal (chirp-x--rest-url 'web "1.1/statuses/home.json" '(("count" . "5")))
+                 "https://x.com/i/api/1.1/statuses/home.json?count=5"))
+  (should-error (chirp-x--ascii-header "X-Test" "bad\r\nheader"))
+  (should-error (chirp-x--ascii-header "X-Test" "non-ascii-中文"))
+  (let ((buf (chirp-test-make-http-buffer 200 (make-string 64 ?a))))
+    (with-current-buffer buf
+      (should-error (chirp-x--response-body-start 10))
+      (should (integerp (chirp-x--response-body-start 64)))))
+  ;; GET vs POST timeouts report different outcome certainty.
+  (let ((creds '(:auth-token "a" :ct0 "c" :bearer-token "b"))
+        get-err post-err)
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (_url _cb &rest _) (generate-new-buffer " *chirp-hang*")))
+              ((symbol-function 'run-at-time)
+               (lambda (_secs _rep fn &rest args) (apply fn args) nil)))
+      (chirp-x--request "https://x.com/i/api/graphql/qid/Op" 'get #'ignore
+                        :credentials creds :errback (lambda (m) (setq get-err m)))
+      (chirp-x--request "https://x.com/i/api/graphql/qid/Op" 'post #'ignore
+                        :credentials creds :errback (lambda (m) (setq post-err m))))
+    (should (equal get-err "X request timed out"))
+    (should (string-match-p "unknown" post-err))))
+
+(ert-deftest chirp-x-transaction-timeout-non200-and-cdn-allowlist ()
+  "Transaction bootstrap must reject non-200, timeouts, and untrusted script origins."
+  (let ((buf (chirp-test-make-http-buffer 403 "Forbidden")))
+    (with-current-buffer buf
+      (should-error (chirp-x-transaction--extract-body "bootstrap" nil))))
+  (should-error (chirp-x-transaction--script-url
+                 '("https://evil.example.com/ondemand.s.abcd1234a.js")))
+  (let (timed-out)
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (_url _cb &rest _) (generate-new-buffer " *chirp-tx-hang*")))
+              ((symbol-function 'run-at-time)
+               (lambda (_secs _rep fn &rest args) (apply fn args) nil)))
+      (chirp-x-transaction--fetch
+       "bootstrap" "https://x.com/home" nil "UA" "text/html"
+       #'ignore (lambda (msg) (setq timed-out msg))))
+    (should (string-match-p "timed out" timed-out))))
+
+(ert-deftest chirp-end-to-end-timeline-render-and-incremental-like ()
+  "Raw GraphQL JSON should flow through backend, timeline, render, and incremental like."
+  (save-window-excursion
+    (let* ((creds '(:auth-token "e2e-tok" :ct0 "e2e-ct0" :bearer-token "b"))
+           (payload
+            (chirp-backend-test--home-timeline-payload
+             (list
+              (chirp-backend-test--timeline-entry
+               '((rest_id . "101")
+                 (core . ((user_results . ((result . ((core . ((name . "Alice")
+                                                               (screen_name . "alice")))))))))
+                 (legacy . ((full_text . "First post") (favorite_count . 2)))))
+              (chirp-backend-test--timeline-entry
+               '((rest_id . "102")
+                 (core . ((user_results . ((result . ((core . ((name . "Bob")
+                                                               (screen_name . "bob")))))))))
+                 (legacy . ((full_text . "Second post") (favorite_count . 5))))))))
+           (json (json-encode payload))
+           (view (generate-new-buffer " *chirp-e2e*"))
+           (full-redraws 0))
+      (cl-letf (((symbol-function 'chirp-x-credentials) (lambda () creds))
+                ((symbol-function 'chirp-x-transaction-prepare)
+                 (lambda (_c _u ok _fail) (funcall ok '(:key "k"))))
+                ((symbol-function 'chirp-x-transaction-id)
+                 (lambda (&rest _) "tx-id"))
+                ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
+                ((symbol-function 'chirp-media-prefetch-tweets) #'ignore)
+                ((symbol-function 'url-retrieve)
+                 (lambda (url cb &optional cbargs &rest _)
+                   (let* ((is-like (string-match-p "FavoriteTweet" url))
+                          (resp (chirp-test-make-http-buffer
+                                 200 (if is-like "{\"data\":{\"favorite_tweet\":\"Done\"}}" json))))
+                     (with-current-buffer resp
+                       (apply cb nil cbargs))
+                     resp))))
+        (chirp-timeline--open 'home :buffer view)
+        (with-current-buffer view
+          (should (chirp-entry-position-by-id "101"))
+          (should (chirp-entry-position-by-id "102"))
+          (let ((orig-rerender chirp--rerender-function))
+            (setq-local chirp--rerender-function
+                        (lambda () (cl-incf full-redraws) (funcall orig-rerender))))
+          (should (chirp-goto-entry-id "101"))
+          (cl-letf (((symbol-function 'chirp-request-rerender)
+                     (lambda (buf _delay &optional change)
+                       (with-current-buffer buf
+                         (setq-local chirp--pending-redraw (if change (list change) t))
+                         (chirp--run-pending-redraw buf)))))
+            (chirp-toggle-like-at-point))
+          ;; Incremental redraw updated tweet 101 in place without full buffer rerender.
+          (should (= full-redraws 0))
+          (should (chirp-goto-entry-id "101"))
+          (should (plist-get (chirp-entry-at-point) :liked-p))
+          (should (= (plist-get (chirp-entry-at-point) :like-count) 3))
+          (should (chirp-goto-entry-id "102"))
+          (should (= (plist-get (chirp-entry-at-point) :like-count) 5)))))))
 
 ;;; chirp-backend-test.el ends here

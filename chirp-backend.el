@@ -1673,7 +1673,8 @@ CURSOR continues a previously fetched thread."
      errback)))
 
 (defun chirp-backend--fetch-tweet-result (tweet-id callback &optional errback)
-  "Fetch single post TWEET-ID via `TweetResultByRestId'."
+  "Fetch single post TWEET-ID via `TweetResultByRestId'.
+CALLBACK receives the normalized tweet and ERRBACK receives errors."
   (chirp-backend--cached-read
    (chirp-backend--article-cache-key tweet-id)
    (lambda (success error)

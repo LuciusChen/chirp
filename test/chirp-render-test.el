@@ -1614,8 +1614,11 @@
         (chirp-view-mode)
         (cl-letf (((symbol-function 'display-graphic-p) #'ignore)
                   ((symbol-function 'display-multi-font-p) #'ignore)
-                  ((symbol-function 'frame-char-height)
-                   (lambda (&optional _frame) (if text-scale-mode 32 16))))
+                  ((symbol-function 'window-font-height)
+                   (lambda (&rest _)
+                     (ert-fail "Hidden view measured another window's font")))
+                  ((symbol-function 'default-font-height)
+                   (lambda () (if text-scale-mode 32 16))))
           (should (= (car (chirp-render--thumbnail-row-metrics)) 16)))))))
 
 (ert-deftest chirp-render-media-reslices-on-buffer-zoom ()
@@ -1628,7 +1631,7 @@
             (tweet '(:id "1" :text "Reading here" :media ((:type "photo") (:type "video")))))
         (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
                   ((symbol-function 'window-body-width) (lambda (&rest _) 600))
-                  ((symbol-function 'frame-char-height) (lambda (&rest _) 16))
+                  ((symbol-function 'text-scale-min-amount) (lambda () -10))
                   ((symbol-function 'chirp-render--thumbnail-row-metrics)
                    (lambda (&rest _) (cons (+ 16 (* 4 text-scale-mode-amount)) 75)))
                   ((symbol-function 'chirp-media-thumbnail-image) (lambda (_) '(image :type png)))
@@ -1838,5 +1841,178 @@
           (chirp-render-insert-media-strip photo))
         (goto-char (point-min))
         (should-not (get-text-property (line-end-position) 'line-spacing))))))
+
+(ert-deftest chirp-cache-put-evicts-fifo-supports-nil-and-sweeps ()
+  "Bounded cache should evict oldest keys in FIFO order and handle nil values."
+  (let ((table (make-hash-table :test #'equal)))
+    (should-not (chirp-cache-put "k1" nil table 3))
+    (should (equal (gethash "k1" table :missing) nil))
+    ;; Updating an existing key must not duplicate queue entries or evict early.
+    (chirp-cache-put "k1" 'updated table 3)
+    (chirp-cache-put "k2" 2 table 3)
+    (chirp-cache-put "k3" 3 table 3)
+    (should (= (hash-table-count table) 3))
+    (chirp-cache-put "k4" 4 table 3)
+    (should (= (hash-table-count table) 3))
+    (should (eq (gethash "k1" table :missing) :missing))
+    (should (equal (gethash "k2" table) 2))
+    (should (equal (gethash "k4" table) 4))
+    ;; External clrhash resets queue state cleanly.
+    (clrhash table)
+    (chirp-cache-put "a" 1 table 2)
+    (chirp-cache-put "b" 2 table 2)
+    (should (= (hash-table-count table) 2))
+    ;; Sweeping removes matching keys without disturbing surviving ones.
+    (chirp-cache-sweep table (lambda (_k v) (= v 1)))
+    (should (eq (gethash "a" table :missing) :missing))
+    (should (equal (gethash "b" table) 2))))
+
+(ert-deftest chirp-render-into-buffer-preserves-minor-modes-and-skips-mode-reentry ()
+  "Re-rendering a Chirp view must preserve minor modes without re-running mode hooks."
+  (let ((hook-runs 0))
+    (let ((chirp-view-mode-hook (list (lambda () (cl-incf hook-runs)))))
+      (with-temp-buffer
+        (chirp-render-into-buffer (current-buffer) "Home" #'ignore
+                                  (lambda () (insert "first\n")))
+        (should (= hook-runs 1))
+        (visual-line-mode 1)
+        (should visual-line-mode)
+        (chirp-render-into-buffer (current-buffer) "Home" #'ignore
+                                  (lambda () (insert "second\n")))
+        (should (= hook-runs 1))
+        (should visual-line-mode)
+        (should (equal (buffer-string) "second\n"))))))
+
+(ert-deftest chirp-request-rerender-coalesces-idle-and-media-viewer-falls-back ()
+  "Idle redraws should batch without resetting timers, and media viewers fall back."
+  (let ((orig-run-at-time (symbol-function 'run-at-time))
+        timed-calls idle-calls)
+    (with-temp-buffer
+      (chirp-view-mode)
+      (cl-letf (((symbol-function 'current-idle-time) (lambda () (seconds-to-time 2)))
+                ((symbol-function 'run-at-time)
+                 (lambda (secs _rep _fn &rest _)
+                   (push secs timed-calls)
+                   (funcall orig-run-at-time 60 nil #'ignore)))
+                ((symbol-function 'run-with-idle-timer)
+                 (lambda (secs _rep _fn &rest _)
+                   (push secs idle-calls)
+                   (funcall orig-run-at-time 60 nil #'ignore))))
+        (chirp-request-rerender (current-buffer) 0.2 "a")
+        (chirp-request-rerender (current-buffer) 0.2 "b")
+        (should (= (length timed-calls) 1))
+        (should (<= (car timed-calls) 0.1))
+        (should-not idle-calls)
+        (should (member "a" chirp--pending-redraw))
+        (should (member "b" chirp--pending-redraw)))))
+  ;; Media viewer buffers carry no `chirp-render--fit' properties and fall back.
+  (let ((full-redraws 0))
+    (with-temp-buffer
+      (chirp-media-view-mode)
+      (let ((inhibit-read-only t))
+        (insert "Preview loading...\n"))
+      (setq-local chirp--rerender-function (lambda () (cl-incf full-redraws)))
+      (setq-local chirp--pending-redraw '("/tmp/photo.jpg"))
+      (chirp--run-pending-redraw (current-buffer))
+      (should (= full-redraws 1)))))
+
+(ert-deftest chirp-render-upgraded-cards-and-thread-visuals ()
+  "Quote, link, article, thread, and separator visuals should render structured cards."
+  (let* ((chirp-show-avatars t)
+         (chirp-show-tweet-media t)
+         (chirp-show-entry-separators t)
+         (avatar-sizes nil)
+         (quote-post
+          (chirp-test-make-tweet
+           :id "10" :author-name "Alice" :author-handle "alice" :text "Take a look"
+           :quoted-tweet
+           (chirp-test-make-tweet
+            :id "11" :author-name "Bob" :author-handle "bob"
+            :author-avatar-url "https://pbs.twimg.com/profile_images/bob.jpg"
+            :created-at "2026-12-01T12:00:00Z"
+            :text "Quoted insight"
+            :media '((:type "photo" :url "https://pbs.twimg.com/media/q.jpg")))))
+         (link-post
+          (chirp-test-make-tweet
+           :id "20" :text "Read this"
+           :link-card '(:url "https://example.org/post"
+                        :title "Example Post"
+                        :description "Summary line")))
+         (article-post
+          (chirp-test-make-tweet
+           :id "30" :text "Article lead"
+           :article-title "Deep Essay"
+           :article-preview "Preview text"))
+         (ancestor (chirp-test-make-tweet :id "1" :author-handle "root" :text "Root"))
+         (focus (chirp-test-make-tweet :id "2" :author-handle "mid" :reply-to-id "1"
+                                       :reply-to-handle "root" :text "Focused"))
+         (reply (chirp-test-make-tweet :id "3" :author-handle "leaf" :reply-to-id "2"
+                                       :reply-to-handle "mid" :text "Child reply")))
+    (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
+              ((symbol-function 'display-images-p) (lambda (&rest _) t))
+              ((symbol-function 'chirp-media-avatar-image)
+               (lambda (_url &optional size)
+                 (push size avatar-sizes)
+                 '(image :type svg :data "<svg/>" :width 16 :height 16)))
+              ((symbol-function 'chirp-media-thumbnail-image)
+               (lambda (&rest _) '(image :type png :width 48 :height 32)))
+              ((symbol-function 'chirp-render--thumbnail-row-metrics)
+               (lambda (&rest _) '(16 . 75)))
+              ((symbol-function 'chirp-render--media-grid-max-width)
+               (lambda (&rest _) 400)))
+      ;; Quote card: 16px mini avatar, natural header, quote border/surface, no trailing blank shaded line.
+      (with-temp-buffer
+        (chirp-view-mode)
+        (let ((inhibit-read-only t))
+          (chirp-render-insert-tweet-list (list quote-post link-post article-post)))
+        (should (memq 16 avatar-sizes))
+        (goto-char (point-min))
+        (should (search-forward "Bob" nil t))
+        (should (search-forward "@bob" (line-end-position) t))
+        (goto-char (point-min))
+        (should (search-forward "Quoted insight" nil t))
+        (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
+          (should (string-search "▎" lp))
+          (should (chirp-test--face-member-p
+                   'chirp-quote-border-face (get-text-property (string-search "▎" lp) 'face lp))))
+        (should (chirp-test--face-member-p
+                 'chirp-quoted-tweet-block-face (get-text-property (point) 'face)))
+        ;; Link card uses ↗ domain and link card border/surface.
+        (should (search-forward "↗ example.org" nil t))
+        (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
+          (should (chirp-test--face-member-p
+                   'chirp-link-card-border-face (get-text-property (string-search "▎" lp) 'face lp))))
+        (should (chirp-test--face-member-p
+                 'chirp-card-block-face (get-text-property (point) 'face)))
+        ;; Article card uses article border/surface.
+        (should (search-forward "Deep Essay" nil t))
+        (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
+          (should (chirp-test--face-member-p
+                   'chirp-article-card-border-face (get-text-property (string-search "▎" lp) 'face lp))))
+        (should (chirp-test--face-member-p
+                 'chirp-card-block-face (get-text-property (point) 'face)))
+        ;; Entry separators carry `chirp-entry-separator-face'.
+        (should (text-property-any (point-min) (point-max) 'face 'chirp-entry-separator-face)))
+      ;; Thread view: ancestor connector `│', focal blue `▎' rail, Replies heading, reply `│ ' rail.
+      (with-temp-buffer
+        (chirp-view-mode)
+        (let ((inhibit-read-only t))
+          (chirp-render-insert-tweet-list
+           (list ancestor focus) nil "2" nil
+           (list (cons ancestor 'ancestor) (cons focus 'focus)))
+          (chirp-render-insert-replies-heading)
+          (chirp-render-insert-tweet-list (list reply) focus "2"))
+        (goto-char (point-min))
+        (should (search-forward "│" nil t))
+        (should (search-forward "Focused" nil t))
+        (let ((lp (get-text-property (line-beginning-position) 'line-prefix)))
+          (should (string-search "▎" lp))
+          (should (chirp-test--face-member-p
+                   'chirp-thread-focus-border-face
+                   (get-text-property (string-search "▎" lp) 'face lp))))
+        (should (search-forward "───  Replies  ───" nil t))
+        (should (get-text-property (line-beginning-position) 'chirp-replies-section-heading))
+        (should (search-forward "Child reply" nil t))
+        (should (string-search "│" (get-text-property (line-beginning-position) 'line-prefix)))))))
 
 ;;; chirp-render-test.el ends here
