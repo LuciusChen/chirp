@@ -91,7 +91,7 @@
       (setq-local chirp--profile-switch-mode-function
                   (lambda (mode)
                     (setq captured mode)))
-      (chirp-toggle-home-following)
+      (chirp-cycle-subview)
       (should (eq captured :next)))))
 
 (ert-deftest chirp-me-opens-the-authenticated-profile ()

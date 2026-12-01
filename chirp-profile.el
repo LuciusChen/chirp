@@ -73,11 +73,11 @@ TIMELINE-READY controls the empty state.  NEXT-CURSOR and STATUS-MESSAGE
 record pagination and loading status.  PAGING-PENDING holds automatic
 paging until the initial requests finish.  APPEND-AFTER is the tail
 starting with the last previously displayed tweet."
-  (let ((visible (chirp-remaining-posts tweets (chirp-collection-state-key nil current-mode)
-                                        (buffer-local-value 'chirp-view-session buffer))))
-    (when (and append-after (not (eq visible tweets)))
-      (setq append-after (memq (car append-after) visible)))
-    (setq tweets visible))
+  (pcase-let ((`(,visible . ,valid-append)
+               (chirp-prune-append-tail tweets append-after
+                                        (chirp-collection-state-key nil current-mode) buffer)))
+    (setq append-after valid-append
+          tweets visible))
   (if append-after
       (chirp-render-append-tweet-list buffer append-after)
     (chirp-render-into-buffer
@@ -110,6 +110,9 @@ starting with the last previously displayed tweet."
     (setq-local chirp--profile-switch-mode-function
                 (lambda (target)
                   (chirp-profile--switch-mode (plist-get user :handle) target buffer)))
+    (setq-local chirp--cycle-subview-function
+                (lambda ()
+                  (chirp-profile--switch-mode (plist-get user :handle) :next buffer)))
     (setq-local chirp--timeline-next-cursor (unless paging-pending next-cursor))
     (setq-local chirp--timeline-load-more-function
                 (and timeline-ready next-cursor #'chirp-profile--load-more))
@@ -124,15 +127,6 @@ starting with the last previously displayed tweet."
     (or (and anchor-id
              (chirp-restore-point-anchor anchor-id))
         (chirp-move-point-to-first-entry))))
-
-(defun chirp-profile-load-more (&optional anchor-id)
-  "Load older items and restore point to ANCHOR-ID when supplied."
-  (interactive)
-  (unless chirp--profile-handle
-    (user-error "Current view does not support loading more items"))
-  (if (and chirp--request-token (not chirp--timeline-load-more-function))
-      (message "Profile request in progress…")
-    (chirp-load-more anchor-id)))
 
 (defun chirp-profile--load-more (anchor-id)
   "Fetch the next profile page and preserve ANCHOR-ID."
@@ -160,7 +154,8 @@ starting with the last previously displayed tweet."
        chirp--profile-handle
        (lambda (tweets envelope)
          (when (chirp-request-current-p buffer token)
-           (let* ((next-cursor (chirp-backend-envelope-next-cursor envelope))
+           (let* ((next-cursor (chirp-next-page-cursor
+                                cursor (chirp-backend-envelope-next-cursor envelope)))
                   (merged (chirp-append-unique-tweets current tweets))
                   (tail (and current (nthcdr (1- (length current)) merged)))
                   (added (if tail (cdr tail) merged)))
@@ -180,8 +175,9 @@ starting with the last previously displayed tweet."
          (when (chirp-request-current-p buffer token)
            (with-current-buffer buffer
              (setq-local chirp--request-token nil))
-           (chirp-set-status buffer "Load more failed" 'error)
-           (message "%s" (replace-regexp-in-string "[\r\n]+" "  " message))))
+           (let ((clean (replace-regexp-in-string "[\r\n]+" "  " message)))
+             (chirp-set-status buffer (format "Load more failed · %s · N retry" clean) 'error)
+             (message "%s" clean))))
        chirp-profile-post-limit
        cursor)))))
 
@@ -333,10 +329,7 @@ MODE selects the active profile subview and defaults to `posts'."
       (unless (eq mode 'likes) (fetch-content mode))
       (cl-flet ((apply-viewer-handle (self-handle)
                   (let* ((previous-modes available-modes)
-                         (modes (if (and self-handle
-                                         (string-equal
-                                          (downcase (string-remove-prefix "@" self-handle))
-                                          (downcase clean-handle)))
+                         (modes (if (chirp-same-handle-p self-handle clean-handle)
                                     (append chirp-profile--base-modes '(likes))
                                   chirp-profile--base-modes)))
                     (setq available-modes modes

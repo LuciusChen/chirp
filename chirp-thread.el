@@ -14,6 +14,7 @@
 (require 'subr-x)
 (require 'chirp-core)
 (require 'chirp-backend)
+(require 'chirp-media)
 (require 'chirp-render)
 (require 'chirp-spam-rules)
 
@@ -222,7 +223,7 @@ the focus in conversation order."
                   (let* ((cursor (chirp-backend-envelope-next-cursor envelope))
                          (old-count (length saved-ordered))
                          (old-ancestors ancestors))
-                    (setq next-cursor (unless (equal cursor next-cursor) cursor)
+                    (setq next-cursor (chirp-next-page-cursor next-cursor cursor)
                           loading-more nil
                           all-tweets (chirp-append-unique-tweets all-tweets tweets))
                     (partition-current)

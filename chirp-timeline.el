@@ -13,7 +13,6 @@
 (require 'chirp-core)
 (require 'chirp-backend)
 (require 'chirp-render)
-(require 'chirp-notifications)
 (require 'chirp-spam-rules)
 (require 'chirp-x)
 
@@ -127,12 +126,11 @@ KIND and LIMIT describe the timeline.  ANCHOR-ID restores point.  EXHAUSTED-P,
 DISPLAY-P, and NEXT-CURSOR control pagination and presentation.  APPEND-AFTER
 is the tail of TWEETS starting with the last previously rendered tweet.
 UNFILTERED includes loaded posts hidden by local rules."
-  (let* ((collection (chirp-collection-state-key kind))
-         (visible (chirp-remaining-posts tweets collection
-                                         (buffer-local-value 'chirp-view-session buffer))))
-    (when (and append-after (not (eq visible tweets)))
-      (setq append-after (memq (car append-after) visible)))
-    (setq unfiltered (if (eq unfiltered tweets) visible (chirp-remaining-posts unfiltered))
+  (pcase-let* ((collection (chirp-collection-state-key kind))
+               (`(,visible . ,valid-append)
+                (chirp-prune-append-tail tweets append-after collection buffer)))
+    (setq append-after valid-append
+          unfiltered (if (eq unfiltered tweets) visible (chirp-remaining-posts unfiltered))
           tweets visible))
   (if append-after
       (chirp-render-append-tweet-list buffer append-after)
@@ -149,7 +147,14 @@ UNFILTERED includes loaded posts hidden by local rules."
           chirp--timeline-limit limit
           chirp--timeline-next-cursor next-cursor
           chirp--timeline-load-more-function (and kind #'chirp-timeline--load-more)
-          chirp--timeline-exhausted-p exhausted-p)
+          chirp--timeline-exhausted-p exhausted-p
+          chirp--cycle-subview-function
+          (pcase kind
+            (`(search ,query . ,order)
+             (lambda ()
+               (chirp-timeline-open-search
+                query (unless chirp--menu-view (current-buffer))
+                (unless (equal order '("Latest")) "Latest"))))))
     (cl-flet ((redraw (visible)
                 (chirp-timeline--render
                  buffer title refresh visible :kind kind :limit limit
@@ -578,43 +583,6 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
          (list 'search trimmed "Latest")
        (list 'search trimmed))
      buffer)))
-
-(defun chirp-subview-tab-p ()
-  "Return non-nil when the current view supports cycling subview tabs."
-  (or (functionp chirp--profile-switch-mode-function)
-      (memq (car-safe chirp--timeline-kind) '(notifications search))))
-
-(defun chirp-cycle-subview ()
-  "Cycle tabs in Profile, Notifications, or Top/Latest Search views."
-  (interactive)
-  (cond
-   ((functionp chirp--profile-switch-mode-function)
-    (funcall chirp--profile-switch-mode-function :next))
-   (t
-    (pcase chirp--timeline-kind
-      (`(notifications ,tab)
-       (chirp-notifications-open (unless chirp--menu-view (current-buffer))
-                                 (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All"))))
-      (`(search ,query . ,order)
-       (chirp-timeline-open-search query (unless chirp--menu-view (current-buffer))
-                                   (unless (equal order '("Latest")) "Latest")))
-      (_
-       (user-error "Current view has no subview tabs"))))))
-
-(defun chirp-toggle-home-following ()
-  "Toggle between primary Chirp subviews.
-
-On home, list, community and topic feeds, choose a timeline.
-In search buffers, toggle between Top and Latest results.
-In profiles and Notifications, cycle through the available tabs."
-  (interactive)
-  (if (chirp-subview-tab-p)
-      (chirp-cycle-subview)
-    (pcase chirp--timeline-kind
-      ((or 'home 'following `(,(or 'list 'topic 'community) . ,_))
-       (chirp-timeline-pick nil))
-      (_
-       (user-error "Current view does not support TAB switching")))))
 
 (provide 'chirp-timeline)
 

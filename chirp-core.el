@@ -38,8 +38,6 @@
 (declare-function chirp-copy-url-at-point "chirp-actions" ())
 (declare-function chirp-toggle-follow-user-at-point "chirp-actions" ())
 (declare-function chirp-notifications "chirp" ())
-(declare-function chirp-subview-tab-p "chirp-timeline" ())
-(declare-function chirp-cycle-subview "chirp-timeline" ())
 (declare-function chirp-media-playback-url "chirp-media" (media))
 (declare-function chirp-search "chirp" (query))
 (declare-function chirp-render-refresh-entries "chirp-render" (changes))
@@ -211,6 +209,9 @@ commands still work, and displays alt text when X provides it."
 (defvar-local chirp--profile-switch-mode-function nil
   "Function used to switch the current profile buffer to another subview.")
 
+(defvar-local chirp--cycle-subview-function nil
+  "Zero-argument function that cycles subview tabs for the current buffer.")
+
 (defvar-local chirp--toggle-hidden-replies-function nil
   "Function used to toggle filtered replies in the current thread buffer.")
 
@@ -326,6 +327,157 @@ LIMIT defaults to 512.  Supports storing nil values and external `clrhash'."
     (dolist (k stale)
       (remhash k table))
     (length stale)))
+
+(defun chirp-same-handle-p (left right)
+  "Return non-nil when handles LEFT and RIGHT match, ignoring `@' and case."
+  (and (stringp left) (stringp right)
+       (string-equal-ignore-case (string-remove-prefix "@" left)
+                                 (string-remove-prefix "@" right))))
+
+(defconst chirp--mime-extensions
+  '(("image/jpeg" . ".jpg")
+    ("image/jpg" . ".jpg")
+    ("image/png" . ".png")
+    ("image/gif" . ".gif")
+    ("image/webp" . ".webp")
+    ("image/svg+xml" . ".svg"))
+  "Canonical mapping between supported image MIME types and file extensions.")
+
+(defun chirp-mime-extension (mime-type)
+  "Return a canonical file extension for MIME-TYPE, or nil."
+  (when (stringp mime-type)
+    (cdr (assoc (downcase mime-type) chirp--mime-extensions))))
+
+(defun chirp-extension-mime (ext)
+  "Return a canonical MIME type for file extension EXT, or nil."
+  (when (stringp ext)
+    (let ((dot-ext (concat "." (downcase (string-remove-prefix "." ext)))))
+      (car (cl-find dot-ext chirp--mime-extensions
+                    :key #'cdr :test #'equal)))))
+
+(defun chirp-next-page-cursor (current next)
+  "Return NEXT pagination cursor only when it advances beyond CURRENT."
+  (unless (equal current next) next))
+
+(defun chirp-prune-append-tail (tweets append-after state-key buffer)
+  "Filter deleted/removed posts from TWEETS and revalidate APPEND-AFTER.
+STATE-KEY identifies a Lights/Bookmarks collection for BUFFER's session.
+Return `(VISIBLE . VALID-APPEND-AFTER)'."
+  (let ((visible (chirp-remaining-posts
+                  tweets state-key
+                  (buffer-local-value 'chirp-view-session buffer))))
+    (when (and append-after (not (eq visible tweets)))
+      (setq append-after (memq (car append-after) visible)))
+    (cons visible append-after)))
+
+(defun chirp-subview-tab-p ()
+  "Return non-nil when the current view supports cycling subview tabs."
+  (or (functionp chirp--cycle-subview-function)
+      (functionp chirp--profile-switch-mode-function)))
+
+(defun chirp-cycle-subview ()
+  "Cycle subview tabs in Profile, Notifications, or Search views."
+  (interactive)
+  (cond
+   ((functionp chirp--cycle-subview-function)
+    (funcall chirp--cycle-subview-function))
+   ((functionp chirp--profile-switch-mode-function)
+    (funcall chirp--profile-switch-mode-function :next))
+   (t
+    (user-error "Current view has no subview tabs"))))
+
+(defun chirp-http-response-status (request-status)
+  "Return HTTP status integer from REQUEST-STATUS or the retrieval buffer."
+  (or (and (boundp 'url-http-response-status)
+           (integerp url-http-response-status)
+           url-http-response-status)
+      (let ((error-data (plist-get request-status :error)))
+        (and (listp error-data)
+             (eq (nth 1 error-data) 'http)
+             (integerp (nth 2 error-data))
+             (nth 2 error-data)))))
+
+(defun chirp-http-response-body-start (limit &optional label)
+  "Return HTTP body start position in the current buffer if within LIMIT bytes.
+Optional LABEL describes the response in size-limit error messages."
+  (let* ((header-end (and (boundp 'url-http-end-of-headers)
+                          url-http-end-of-headers))
+         (header-pos
+          (max (point-min)
+               (cond
+                ((markerp header-end) (marker-position header-end))
+                ((integerp header-end) header-end)
+                (t (point-min)))))
+         ;; url.el leaves `url-http-end-of-headers' on the LF terminating the
+         ;; blank header line rather than on the first response-body byte.
+         (start
+          (if (and (< header-pos (point-max))
+                   (eq (char-after header-pos) ?\n))
+              (1+ header-pos)
+            header-pos))
+         (bytes (- (position-bytes (point-max)) (position-bytes start))))
+    (when (> bytes limit)
+      (error "%s exceeds %d bytes" (or label "HTTP response body") limit))
+    start))
+
+(cl-defun chirp-http-request
+    (url &key (method "GET") headers data user-agent (accept "*/*")
+         (timeout 65) keepalive on-response on-timeout)
+  "Issue an async cookie-free HTTP request to URL without redirects.
+METHOD, HEADERS, DATA, USER-AGENT, ACCEPT, and KEEPALIVE configure `url.el'.
+ON-RESPONSE is called inside the response buffer with `status' before cleanup.
+ON-TIMEOUT is called if the request exceeds TIMEOUT seconds."
+  (let* ((url-request-method method)
+         (url-user-agent (and (stringp user-agent)
+                              (if (multibyte-string-p user-agent)
+                                  (encode-coding-string user-agent 'us-ascii)
+                                user-agent)))
+         (url-privacy-level nil)
+         (url-mime-accept-string
+          (if (multibyte-string-p accept)
+              (encode-coding-string accept 'us-ascii)
+            accept))
+         (url-mime-charset-string nil)
+         (url-mime-language-string nil)
+         (url-extensions-header nil)
+         (url-request-extra-headers headers)
+         (url-request-data data)
+         (url-max-redirections 0)
+         (url-http-attempt-keepalives (and keepalive url-http-attempt-keepalives))
+         timer
+         finished
+         (buffer
+          (url-retrieve
+           url
+           (lambda (status)
+             (let ((response (current-buffer)))
+               (unless finished
+                 (setq finished t)
+                 (when timer (cancel-timer timer))
+                 (let ((callback-fn
+                        (unwind-protect
+                            (funcall on-response status)
+                          (when (buffer-live-p response)
+                            (kill-buffer response)))))
+                   (when (functionp callback-fn)
+                     (funcall callback-fn))))))
+           nil t t)))
+    (when (and (not finished) (buffer-live-p buffer))
+      (with-current-buffer buffer
+        (setq-local url-max-redirections 0))
+      (setq timer
+            (run-at-time
+             timeout nil
+             (lambda ()
+               (unless finished
+                 (setq finished t)
+                 (when (buffer-live-p buffer)
+                   (when-let* ((proc (get-buffer-process buffer)))
+                     (delete-process proc))
+                   (kill-buffer buffer))
+                 (when (functionp on-timeout)
+                   (funcall on-timeout)))))))
+    buffer))
 
 (defun chirp-core-reset-session ()
   "Clear core per-session caches and advance `chirp--session-generation'."
@@ -654,6 +806,7 @@ revisited later."
               chirp--profile-handle nil
               chirp--profile-view-mode nil
               chirp--profile-switch-mode-function nil
+              chirp--cycle-subview-function nil
               chirp--toggle-hidden-replies-function nil))
 
 (defun chirp-render-into-buffer (buffer title refresh render-fn)
@@ -674,12 +827,13 @@ revisited later."
     (chirp--update-current-entry-overlay)
     (run-hooks 'chirp--after-render-hook)))
 
-(defun chirp-open-paged-list (buffer title refresh fetch key insert-row empty &optional prefetch kind)
+(defun chirp-open-paged-list
+    (buffer title refresh fetch key insert-row empty &optional prefetch kind cycle-subview)
   "Open BUFFER with TITLE and REFRESH for a cursor-paginated list.
 FETCH accepts success and error callbacks and a cursor.  KEY identifies
 each item, INSERT-ROW renders it, and EMPTY describes an empty list.
 Optional PREFETCH loads media for each new item in BUFFER.
-KIND identifies the view."
+KIND identifies the view.  Optional CYCLE-SUBVIEW cycles subview tabs."
   (let ((token (chirp-begin-background-request buffer title))
         (seen (make-hash-table :test #'equal))
         rows cursor loading)
@@ -706,12 +860,13 @@ KIND identifies the view."
                    (let ((inhibit-read-only t))
                      (save-excursion (goto-char (point-max)) (mapc insert-row new))))
                   (t (redraw) (goto-char (point-min))))
-                 (setq cursor (unless (equal cursor next) next)
+                 (setq cursor (chirp-next-page-cursor cursor next)
                        chirp--timeline-kind kind
                        chirp--entry-wrap-navigation nil
                        chirp--timeline-next-cursor cursor
                        chirp--timeline-exhausted-p (null cursor)
                        chirp--timeline-load-more-function (and cursor #'load-page)
+                       chirp--cycle-subview-function cycle-subview
                        chirp--rerender-function (and prefetch #'redraw)))
                (cond ((and page (null cursor)) (chirp-set-status buffer "End of list" 'info))
                      ((and page (null new))
@@ -1232,19 +1387,24 @@ view, cycle that view's subview tab instead."
      (t
       (user-error "No entry at point")))))
 
+(defun chirp-media-target-at-point ()
+  "Return the media list at point, or the enclosing entry's media list."
+  (if-let* ((media (chirp-media-at-point)))
+      (list media)
+    (let ((entry (chirp-entry-at-point)))
+      (or (plist-get entry :media)
+          (chirp-tweet-article-images entry)))))
+
 (defun chirp-open-primary-media ()
   "Open the media at point or the first media of the current entry."
   (interactive)
   (if (chirp-media-at-point)
       (chirp-media-open-at-point)
-    (let* ((entry (chirp-entry-at-point))
-           (media-list (or (plist-get entry :media)
-                           (chirp-tweet-article-images entry))))
-      (if media-list
-          (chirp-media-open media-list
-                            0
-                            (or chirp--view-title "Chirp Media"))
-        (user-error "No media available at point")))))
+    (if-let* ((media-list (chirp-media-target-at-point)))
+        (chirp-media-open media-list
+                          0
+                          (or chirp--view-title "Chirp Media"))
+      (user-error "No media available at point"))))
 
 (defun chirp-open-author-at-point ()
   "Open the author profile for the current entry."
@@ -1257,19 +1417,22 @@ view, cycle that view's subview tab instead."
         (chirp-profile-open handle)
       (user-error "No profile available at point"))))
 
+(defun chirp-browse-url-at-point ()
+  "Return the external URL associated with the item at point, or nil."
+  (let ((media (chirp-media-at-point))
+        (entry (chirp-entry-at-point)))
+    (or (and media (chirp-media-playback-url media))
+        (chirp--text-property-at-point 'chirp-author-profile-url)
+        (chirp-entry-url-at-point)
+        (plist-get entry :url)
+        (plist-get entry :profile-url))))
+
 (defun chirp-browse-at-point ()
   "Open the current entry in a browser."
   (interactive)
-  (let* ((media (chirp-media-at-point))
-         (entry (chirp-entry-at-point))
-         (url (or (and media (chirp-media-playback-url media))
-                  (chirp--text-property-at-point 'chirp-author-profile-url)
-                  (chirp-entry-url-at-point)
-                  (plist-get entry :url)
-                  (plist-get entry :profile-url))))
-    (if url
-        (chirp-browse-externally url)
-      (user-error "No URL available at point"))))
+  (if-let* ((url (chirp-browse-url-at-point)))
+      (chirp-browse-externally url)
+    (user-error "No URL available at point")))
 
 (defun chirp-browse-externally (url)
   "Open URL with the user's browser configuration, skipping Chirp's handler."

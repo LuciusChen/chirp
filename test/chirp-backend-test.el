@@ -1562,16 +1562,17 @@ When PROMOTED-P is non-nil, include the item-level promoted marker used by X."
   (skip-unless (and (fboundp 'gnutls-ciphers) (assq 'AES-128-CBC (gnutls-ciphers))))
   (cl-letf (((symbol-function 'call-process-region)
              (lambda (&rest _) (ert-fail "Decryption started an external process"))))
-    (dolist (sample '(("c9c67cb09644de24b5e44e493895db8b" . "tok-legacy-123")
-                      ("10a2e44aa79cd3f87d2ce620638938cb0eacfcae5d4f96ebedbb2697f221877094ff4b3409f26615428052f17065e4e4" . "tok-v24-456")
-                      ("c9c67cb09644de24b5e44e493895db8a" . nil)))
-      (should (equal (chirp-x-cookies--decrypt-chromium-value
-                      (concat "v10" (decode-hex-string (car sample))) ".x.com" "peanuts" 1)
-                     (cdr sample))))
-    (cl-letf (((symbol-function 'gnutls-symmetric-decrypt)
-               (lambda (&rest _) (error "Decryption failed"))))
-      (should-not (chirp-x-cookies--decrypt-chromium-value
-                   (concat "v10" (make-string 16 ?a)) ".x.com" "peanuts" 1)))))
+    (let ((key (chirp-x-cookies--pbkdf2-sha1 "peanuts" "saltysalt" 1 16)))
+      (dolist (sample '(("c9c67cb09644de24b5e44e493895db8b" . "tok-legacy-123")
+                        ("10a2e44aa79cd3f87d2ce620638938cb0eacfcae5d4f96ebedbb2697f221877094ff4b3409f26615428052f17065e4e4" . "tok-v24-456")
+                        ("c9c67cb09644de24b5e44e493895db8a" . nil)))
+        (should (equal (chirp-x-cookies--decrypt-chromium-with-key
+                        (concat "v10" (decode-hex-string (car sample))) ".x.com" key)
+                       (cdr sample))))
+      (cl-letf (((symbol-function 'gnutls-symmetric-decrypt)
+                 (lambda (&rest _) (error "Decryption failed"))))
+        (should-not (chirp-x-cookies--decrypt-chromium-with-key
+                     (concat "v10" (make-string 16 ?a)) ".x.com" key))))))
 
 (ert-deftest chirp-x-cookies-import-reads-sqlite-and-prefers-newest-browser ()
   "Importer should read unexpired SQLite cookies and compare epochs accurately."

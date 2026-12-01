@@ -897,13 +897,8 @@ every thumbnail in a row shares the same height."
     ('gif "image/gif")
     ('webp "image/webp")
     ('svg "image/svg+xml")
-    (_
-     (pcase (downcase (or (file-name-extension file) ""))
-       ((or "jpg" "jpeg") "image/jpeg")
-       ("gif" "image/gif")
-       ("webp" "image/webp")
-       ("svg" "image/svg+xml")
-       (_ "image/png")))))
+    (_ (or (chirp-extension-mime (file-name-extension file))
+           "image/png"))))
 
 (defun chirp-media--circular-avatar-image (file size)
   "Return FILE rendered as a circular avatar of SIZE pixels."
@@ -1178,9 +1173,7 @@ For an article cover, COVER-SIZE gives its displayed width and height."
   (or (chirp-media-at-point)
       (and chirp--media-list
            (nth chirp--media-index chirp--media-list))
-      (let* ((entry (chirp-entry-at-point))
-             (media-list (or (plist-get entry :media)
-                             (chirp-tweet-article-images entry))))
+      (let ((media-list (chirp-media-target-at-point)))
         (pcase media-list
           (`nil (user-error "No media available at point"))
           (`(,single) single)

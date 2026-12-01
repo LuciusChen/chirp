@@ -299,9 +299,7 @@ and RANDOM-BYTE override current time and the random mask byte for tests."
 
 (defun chirp-x-transaction--extract-body (stage request-status)
   "Extract bounded UTF-8 response body for STAGE given REQUEST-STATUS."
-  (let ((http-status (and (boundp 'url-http-response-status)
-                          (integerp url-http-response-status)
-                          url-http-response-status)))
+  (let ((http-status (chirp-http-response-status request-status)))
     (unless (eq http-status 200)
       (error "X transaction %s retrieval failed%s"
              stage
@@ -310,76 +308,39 @@ and RANDOM-BYTE override current time and the random mask byte for tests."
               ((plist-get request-status :error)
                (format ": %s" (error-message-string (plist-get request-status :error))))
               (t ""))))
-    (let* ((header-end (and (boundp 'url-http-end-of-headers)
-                            url-http-end-of-headers))
-           (pos (max (point-min)
-                     (cond
-                      ((markerp header-end) (marker-position header-end))
-                      ((integerp header-end) header-end)
-                      (t (point-min)))))
-           (start (if (and (< pos (point-max))
-                           (eq (char-after pos) ?\n))
-                      (1+ pos)
-                    pos))
-           (bytes (- (position-bytes (point-max)) (position-bytes start))))
-      (when (> bytes chirp-x-transaction--body-limit)
-        (error "X transaction %s response exceeds size limit" stage))
-      (let ((raw (buffer-substring-no-properties start (point-max))))
-        (if (multibyte-string-p raw)
-            raw
-          (decode-coding-string raw 'utf-8))))))
+    (let* ((start (chirp-http-response-body-start
+                   chirp-x-transaction--body-limit
+                   (format "X transaction %s response" stage)))
+           (raw (buffer-substring-no-properties start (point-max))))
+      (if (multibyte-string-p raw)
+          raw
+        (decode-coding-string raw 'utf-8)))))
 
 (defun chirp-x-transaction--fetch (stage url headers user-agent accept on-success on-error)
   "Fetch STAGE URL with HEADERS, USER-AGENT, and ACCEPT.
 
 Call ON-SUCCESS with the decoded response body or ON-ERROR with a message."
-  (let* ((url-request-method "GET")
-         (url-user-agent (and (stringp user-agent)
-                              (encode-coding-string user-agent 'us-ascii)))
-         (url-privacy-level nil)
-         (url-mime-accept-string (encode-coding-string (or accept "*/*") 'us-ascii))
-         (url-mime-charset-string nil)
-         (url-mime-language-string nil)
-         (url-extensions-header nil)
-         (url-request-extra-headers headers)
-         (url-max-redirections 0)
-         timer
-         finished
-         (buffer
-          (url-retrieve
-           url
-           (lambda (status)
-             (let ((response (current-buffer)))
-               (unless finished
-                 (setq finished t)
-                 (when timer (cancel-timer timer))
-                 (let ((result
-                        (unwind-protect
-                            (condition-case err
-                                (list :ok (chirp-x-transaction--extract-body stage status))
-                              (error (list :err (error-message-string err))))
-                          (when (buffer-live-p response)
-                            (kill-buffer response)))))
-                   (if (eq (car result) :ok)
-                       (funcall on-success (cadr result))
-                     (funcall on-error (cadr result)))))))
-           nil t t)))
-    (when (and (not finished) (buffer-live-p buffer))
-      (with-current-buffer buffer
-        (setq-local url-max-redirections 0))
-      (setq timer
-            (run-at-time
-             chirp-x-transaction--timeout nil
-             (lambda ()
-               (unless finished
-                 (setq finished t)
-                 (when (buffer-live-p buffer)
-                   (when-let* ((proc (get-buffer-process buffer)))
-                     (delete-process proc))
-                   (kill-buffer buffer))
-                 (funcall on-error
-                          (format "X transaction %s retrieval timed out" stage)))))))
-    buffer))
+  (chirp-http-request
+   url
+   :method "GET"
+   :headers headers
+   :user-agent user-agent
+   :accept (or accept "*/*")
+   :timeout chirp-x-transaction--timeout
+   :on-response
+   (lambda (status)
+     (let ((result
+            (condition-case err
+                (list :ok (chirp-x-transaction--extract-body stage status))
+              (error (list :err (error-message-string err))))))
+       (lambda ()
+         (if (eq (car result) :ok)
+             (funcall on-success (cadr result))
+           (funcall on-error (cadr result))))))
+   :on-timeout
+   (lambda ()
+     (funcall on-error
+              (format "X transaction %s retrieval timed out" stage)))))
 
 (defun chirp-x-transaction-prepare (credentials user-agent callback errback)
   "Prepare transaction material for CREDENTIALS using USER-AGENT.

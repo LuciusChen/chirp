@@ -467,25 +467,7 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
 
 (defun chirp-x--response-body-start (limit)
   "Return the start position of the HTTP body when no larger than LIMIT bytes."
-  (let* ((header-end (and (boundp 'url-http-end-of-headers)
-                          url-http-end-of-headers))
-         (header-pos
-          (max (point-min)
-               (cond
-                ((markerp header-end) (marker-position header-end))
-                ((integerp header-end) header-end)
-                (t (point-min)))))
-         ;; url.el leaves `url-http-end-of-headers' on the LF terminating the
-         ;; blank header line rather than on the first response-body byte.
-         (start
-          (if (and (< header-pos (point-max))
-                   (eq (char-after header-pos) ?\n))
-              (1+ header-pos)
-            header-pos))
-         (bytes (- (position-bytes (point-max)) (position-bytes start))))
-    (when (> bytes limit)
-      (error "X response body exceeds %d bytes" limit))
-    start))
+  (chirp-http-response-body-start limit "X response body"))
 
 (defun chirp-x--response-body (limit)
   "Return the current HTTP response body when no larger than LIMIT bytes."
@@ -493,14 +475,7 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
 
 (defun chirp-x--response-status (request-status)
   "Return HTTP status from REQUEST-STATUS in the current retrieval buffer."
-  (or (and (boundp 'url-http-response-status)
-           (integerp url-http-response-status)
-           url-http-response-status)
-      (let ((error-data (plist-get request-status :error)))
-        (and (listp error-data)
-             (eq (nth 1 error-data) 'http)
-             (integerp (nth 2 error-data))
-             (nth 2 error-data)))))
+  (chirp-http-response-status request-status))
 
 (defun chirp-x--graphql-errors (payload)
   "Return top-level or mutation-nested GraphQL errors from PAYLOAD."
@@ -672,57 +647,34 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
                     (encode-coding-string data 'utf-8) data)))
     (unless creds
       (user-error "Sign in with M-x chirp-login or configure X session credentials"))
-    (let* ((url-request-method verb)
-           (url-user-agent (encode-coding-string chirp-x-user-agent 'us-ascii))
-           (url-privacy-level nil)
-           (url-mime-accept-string "*/*")
-           (url-mime-charset-string nil)
-           (url-mime-language-string nil)
-           (url-extensions-header nil)
-           (url-request-extra-headers (chirp-x--headers creds content-type transaction-id))
-           (url-request-data bytes)
-           (url-max-redirections 0)
-           (url-http-attempt-keepalives (and (eq method 'get) url-http-attempt-keepalives))
-           timer
-           finished
-           (buffer (url-retrieve
-                    url (lambda (status)
-                          (let ((response (current-buffer)))
-                            (unless finished
-                              (setq finished t)
-                              (when timer (cancel-timer timer))
-                              (let ((result
-                                     (unwind-protect
-                                         (condition-case err
-                                             (chirp-x--decode-response
-                                              status allow-empty (unless query-p method))
-                                           (error (list :error (chirp-redact-http-error
-                                                                (error-message-string err)))))
-                                       (when (buffer-live-p response)
-                                         (kill-buffer response)))))
-                                (if (eq (car result) :success)
-                                    (let ((chirp-response-session (chirp-x-session-key creds)))
-                                      (funcall callback (cadr result)))
-                                  (funcall (or errback #'chirp--message-error)
-                                           (chirp-redact-http-error (cadr result))))))))
-                    ;; INHIBIT-COOKIES skips url.el's cookie jar for both request and response.
-                    nil t t)))
-      (when (and (not finished) (buffer-live-p buffer))
-        (with-current-buffer buffer (setq-local url-max-redirections 0))
-        (setq timer
-              (run-at-time
-               65 nil
-               (lambda ()
-                 (unless finished
-                   (setq finished t)
-                   (when (buffer-live-p buffer)
-                     (when-let* ((process (get-buffer-process buffer))) (delete-process process))
-                     (kill-buffer buffer))
-                   (funcall (or errback #'chirp--message-error)
-                            (if (and (eq method 'post) (not query-p))
-                                (chirp-x-unknown-write-outcome "X request timed out")
-                              "X request timed out")))))))
-      buffer)))
+    (chirp-http-request
+     url
+     :method verb
+     :headers (chirp-x--headers creds content-type transaction-id)
+     :data bytes
+     :user-agent chirp-x-user-agent
+     :timeout 65
+     :keepalive (eq method 'get)
+     :on-response
+     (lambda (status)
+       (let ((result
+              (condition-case err
+                  (chirp-x--decode-response
+                   status allow-empty (unless query-p method))
+                (error (list :error (chirp-redact-http-error
+                                     (error-message-string err)))))))
+         (lambda ()
+           (if (eq (car result) :success)
+               (let ((chirp-response-session (chirp-x-session-key creds)))
+                 (funcall callback (cadr result)))
+             (funcall (or errback #'chirp--message-error)
+                      (chirp-redact-http-error (cadr result)))))))
+     :on-timeout
+     (lambda ()
+       (funcall (or errback #'chirp--message-error)
+                (if (and (eq method 'post) (not query-p))
+                    (chirp-x-unknown-write-outcome "X request timed out")
+                  "X request timed out"))))))
 
 (cl-defun chirp-x--signed-request
     (url method callback &key data content-type errback allow-empty query-p credentials required)
