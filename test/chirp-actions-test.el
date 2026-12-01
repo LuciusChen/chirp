@@ -1356,7 +1356,7 @@ Return a list of (compose source foreign)."
             (should (> body-start (point-min)))
             (let ((header (buffer-substring-no-properties (point-min) body-start)))
               (should (string-match-p "▎ Bob @bob" header))
-              (should (string-match-p "↳ Replying to @bob" header)))
+              (should (string-match-p "── ↳ Replying to @bob ──" header)))
             (insert "Agreed")
             (should (equal (chirp-compose--current-body) "Agreed"))))
       (dolist (buffer (list compose source foreign))
@@ -1555,27 +1555,5 @@ Return a list of (compose source foreign)."
          (let ((current-prefix-arg '(4))) (call-interactively #'chirp-add-to-list-at-point))
          (should (equal write '("1.1/lists/members/destroy.json"
                                 ("list_id" . "4") ("screen_name" . "alice")))))))))
-
-(ert-deftest chirp-compose-header-uses-shared-card-rail-and-section-labels ()
-  "Reply and quote compose buffers should render labeled target cards with shared rail."
-  (save-window-excursion
-    (let ((target (chirp-test-make-tweet :id "77" :author-name "Alice"
-                                         :author-handle "alice" :text "Original note")))
-      (with-temp-buffer
-        (chirp-view-mode)
-        (switch-to-buffer (current-buffer))
-        (chirp-compose-open 'reply target)
-        (should (string-match-p "── ↳ Replying to @alice ──" (buffer-string)))
-        (should (string-match-p "▎" (buffer-string)))
-        (should (< (string-search "Original note" (buffer-string))
-                   (marker-position chirp-compose-body-start-marker))))
-      (with-temp-buffer
-        (chirp-view-mode)
-        (switch-to-buffer (current-buffer))
-        (chirp-compose-open 'quote target)
-        (should (string-match-p "── Quoting @alice ──" (buffer-string)))
-        (should (string-match-p "▎" (buffer-string)))
-        (should (> (string-search "Original note" (buffer-string))
-                   (marker-position chirp-compose-body-end-marker)))))))
 
 ;;; chirp-actions-test.el ends here

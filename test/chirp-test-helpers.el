@@ -206,17 +206,6 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
             props (cddr props)))
     tweet))
 
-(defun chirp-test-make-user (&rest props)
-  "Return a normalized user plist with defaults overridden by PROPS."
-  (let ((user (list :kind 'user
-                    :id "1"
-                    :name "Alice"
-                    :handle "alice")))
-    (while props
-      (setq user (plist-put user (car props) (cadr props))
-            props (cddr props)))
-    user))
-
 (defun chirp-test-make-http-buffer (status body &optional headers)
   "Return a live retrieval buffer with HTTP STATUS, BODY, and HEADERS.
 HEADERS is an optional list of \"Name: Value\" lines."

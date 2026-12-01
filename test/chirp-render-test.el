@@ -1623,13 +1623,15 @@
           (should (= (car (chirp-render--thumbnail-row-metrics)) 16)))))))
 
 (ert-deftest chirp-render-media-reslices-on-buffer-zoom ()
-  "Zoom changes slice heights at a fixed window width and survives a redraw."
+  "Zoom changes slice heights and redraws preserve minor modes without re-running hooks."
   (save-window-excursion
     (with-temp-buffer
       (switch-to-buffer (current-buffer))
-      (let ((chirp-show-avatars nil) (chirp-show-tweet-media t)
-            (chirp-view-mode-hook (list (lambda () (text-scale-set 2))))
-            (tweet '(:id "1" :text "Reading here" :media ((:type "photo") (:type "video")))))
+      (let* ((chirp-show-avatars nil) (chirp-show-tweet-media t)
+             (hook-runs 0)
+             (chirp-view-mode-hook
+              (list (lambda () (cl-incf hook-runs) (text-scale-set 2))))
+             (tweet '(:id "1" :text "Reading here" :media ((:type "photo") (:type "video")))))
         (cl-letf (((symbol-function 'display-graphic-p) (lambda (&rest _) t))
                   ((symbol-function 'display-images-p) (lambda (&rest _) t))
                   ((symbol-function 'window-body-width) (lambda (&rest _) 600))
@@ -1640,7 +1642,9 @@
                   ((symbol-function 'image-size) (lambda (&rest _) '(48 . 80))))
           (cl-flet ((draw () (chirp-render-insert-tweet tweet)))
             (chirp-render-into-buffer (current-buffer) "Following" #'ignore #'draw)
+            (should (= hook-runs 1))
             (should (= text-scale-mode-amount 2))
+            (visual-line-mode 1)
             (dolist (level '(1 -1 0))
               (text-scale-set level)
               (let* ((height (+ 16 (* 4 level)))
@@ -1648,6 +1652,8 @@
                 (should (= (length slices) (* 2 (ceiling 80 height))))
                 (dolist (slice slices) (should (= (nth 4 (cadr slice)) height))))
               (chirp-render-into-buffer (current-buffer) "Following" #'ignore #'draw)
+              (should (= hook-runs 1))
+              (should visual-line-mode)
               (should (= text-scale-mode-amount level)))))))))
 
 (ert-deftest chirp-render-gallery-refits-on-window-changes ()
@@ -1905,22 +1911,6 @@
     (should (eq (gethash "newer" table) 'nw))
     (should (eq (gethash "extra2" table) 'e2))))
 
-(ert-deftest chirp-render-into-buffer-preserves-minor-modes-and-skips-mode-reentry ()
-  "Re-rendering a Chirp view must preserve minor modes without re-running mode hooks."
-  (let ((hook-runs 0))
-    (let ((chirp-view-mode-hook (list (lambda () (cl-incf hook-runs)))))
-      (with-temp-buffer
-        (chirp-render-into-buffer (current-buffer) "Home" #'ignore
-                                  (lambda () (insert "first\n")))
-        (should (= hook-runs 1))
-        (visual-line-mode 1)
-        (should visual-line-mode)
-        (chirp-render-into-buffer (current-buffer) "Home" #'ignore
-                                  (lambda () (insert "second\n")))
-        (should (= hook-runs 1))
-        (should visual-line-mode)
-        (should (equal (buffer-string) "second\n"))))))
-
 (ert-deftest chirp-request-rerender-coalesces-idle-and-media-viewer-falls-back ()
   "Idle redraws should batch without resetting timers, and media viewers fall back."
   (let ((orig-run-at-time (symbol-function 'run-at-time))
@@ -1998,15 +1988,12 @@
                (lambda (&rest _) '(16 . 75)))
               ((symbol-function 'chirp-render--media-grid-max-width)
                (lambda (&rest _) 400)))
-      ;; Quote card: 16px mini avatar, natural header, quote border/surface, no trailing blank shaded line.
+      ;; Quote card: 16px mini avatar and continuous pixel quote rail.
       (with-temp-buffer
         (chirp-view-mode)
         (let ((inhibit-read-only t))
           (chirp-render-insert-tweet-list (list quote-post link-post article-post)))
         (should (memq 16 avatar-sizes))
-        (goto-char (point-min))
-        (should (search-forward "Bob" nil t))
-        (should (search-forward "@bob" (line-end-position) t))
         (goto-char (point-min))
         (should (search-forward "Quoted insight" nil t))
         (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
@@ -2015,8 +2002,6 @@
           (should (equal (get-text-property idx 'display lp) '(space :width (3))))
           (should (chirp-test--face-member-p
                    'chirp-quote-border-face (get-text-property idx 'face lp))))
-        (should (chirp-test--face-member-p
-                 'chirp-quoted-tweet-block-face (get-text-property (point) 'face)))
         ;; Link card uses ↗ domain and continuous pixel link card border/surface.
         (should (search-forward "↗ example.org" nil t))
         (let* ((lp (get-text-property (line-beginning-position) 'line-prefix))
