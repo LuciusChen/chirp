@@ -2,9 +2,9 @@
 
 > It's called Chirp, in loving memory of the name Twitter.
 
-Chirp is an Emacs client for X/Twitter. Read timelines side by side, follow a thread, or write a post from an Emacs buffer. Chirp talks directly to X’s web API and works in both graphical and terminal Emacs.
+Chirp is an Emacs client for X/Twitter. Read timelines side by side, follow a thread, or write a post from an Emacs buffer. Chirp talks directly to X's web API and works in both graphical and terminal Emacs.
 
-![For You and Following side by side, showing a quoted video and a Japanese keyboard post translated into Chinese.](screenshots/timeline.png)
+![For You and Following timelines side by side in Emacs](screenshots/timeline.png)
 
 ## Quick start
 
@@ -29,14 +29,14 @@ On Windows, [sign in from the clipboard](#sign-in) on first use. On macOS and Li
 **Windows.** Use the browser where you normally sign in to X.
 
 1. Sign in to X, open Developer Tools (`F12`), select **Network**, and reload your timeline.
-2. Right-click a signed-in request to `x.com` and copy it as cURL. Depending on the browser, the menu item may say **Copy as cURL** or **Copy as cURL (cmd)**. You can also copy the request’s `Cookie` header.
+2. Right-click a signed-in request to `x.com` and copy it as cURL. Depending on the browser, the menu item may say **Copy as cURL** or **Copy as cURL (cmd)**. You can also copy the request's `Cookie` header.
 3. In Emacs, run `M-x chirp-login` and confirm the clipboard import. Once Chirp verifies and saves the session, you can close the browser.
 
 **macOS and Linux.** Automatic browser import supports Firefox, Zen, Chrome, Chromium, Brave, Edge, and Vivaldi. On macOS it also supports Arc and Dia, and on Linux, LibreWolf. Chirp prioritizes running browsers and the system default. Use `C-u M-x chirp-login` to choose the source yourself, or set `chirp-x-cookie-browser` to prefer one browser.
 
 Automatic import needs Emacs SQLite support. Encrypted Chromium cookies also need GnuTLS AES-128-CBC and access to the system keychain where applicable.
 
-Other browsers can also supply a request copied as cURL or its `Cookie` header. If the clipboard is unavailable, paste it at Chirp’s masked prompt, which also works over SSH.
+Other browsers can also supply a request copied as cURL or its `Cookie` header. If the clipboard is unavailable, paste it at Chirp's masked prompt, which also works over SSH.
 
 Chirp checks credentials in this order:
 
@@ -81,7 +81,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | --- | --- |
 | `n` / `p` | Move to the next or previous entry. At the end, `n` loads the next page. |
 | `N` / `g` | Load an older page or retry it / refresh the current view. |
-| `RET` | Open the item at point. In a thread, activate a “replying to … above” line to jump to the parent post. |
+| `RET` | Open the item at point. In a thread, activate a "replying to ... above" line to jump to the parent post. |
 | `TAB` | Expand or collapse **Show more**, article previews, or filtered replies at point; otherwise cycle profile, notification, or Top/Latest search tabs. |
 | `S-TAB` or `x TAB` | Cycle profile, notification, or Top/Latest search tabs even when point is on a long post. |
 | `x h` / `x s` | Switch timelines / add a pinned timeline. |
@@ -91,7 +91,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `c` / `r` / `Q` | Compose a post, reply, or quote. |
 | `l` / `R` / `B` | Toggle like, repost, or bookmark. Removing the current post from Likes or Bookmarks moves point to the next post, or the previous one at the end. |
 | `t` | Translate the post inline. |
-| `a` / `f` | Open the author’s profile / follow, unfollow, or cancel a follow request. |
+| `a` / `f` | Open the author's profile / follow, unfollow, or cancel a follow request. |
 | `m` / `D` | Open the first media item / download the item at point or choose one from the post. |
 | `y` / `o` | Copy the post URL / open the item in your browser. |
 | `x +` / `x C-u +` | Add or remove the author or @mention at point from one of your lists. |
@@ -104,9 +104,9 @@ Open timelines keep their position and loaded pages. Press `g` for fresh posts. 
 
 Threads group recommendations under **Related tweets**, after the conversation and its replies.
 
-![A split-keyboard thread with inline photos and a translated reply, followed by related posts.](screenshots/thread.png)
+![Thread view with inline photos, replies, and related posts](screenshots/thread.png)
 
-Profiles show **Posts**, **Replies**, **Highlights**, and **Media** tabs (plus **Likes** on your own profile); press `RET` or click the header’s follower counts or follow button to open those lists or toggle follow.
+Profiles show **Posts**, **Replies**, **Highlights**, and **Media** tabs (plus **Likes** on your own profile); press `RET` or click the header's follower counts or follow button to open those lists or toggle follow.
 
 Long posts open as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently.
 
@@ -116,7 +116,7 @@ Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary po
 
 Drafts open below your timeline. Sending or cancelling restores the previous window layout. An image-only post can have an empty body. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
 
-![A quote draft below the original street photo, with the quoted post, editing shortcuts, and character count visible.](screenshots/compose.png)
+![Compose buffer showing a quote draft below the timeline](screenshots/compose.png)
 
 | Key | Action |
 | --- | --- |
@@ -152,7 +152,7 @@ A base language code covers its regional variants, so `"en"` also covers `"en-GB
 
 ## Reply filters and content mutes
 
-Built-in rules hide spam replies in threads while exempting the focus post, the thread author’s replies, related posts, your own posts, and accounts you follow; use **Show N filtered replies** to inspect what matched. Personal mutes apply to Home, Following, Search, List, and thread replies, whereas Likes and Bookmarks always show everything.
+Built-in rules hide spam replies in threads while exempting the focus post, the thread author's replies, related posts, your own posts, and accounts you follow; use **Show N filtered replies** to inspect what matched. Personal mutes apply to Home, Following, Search, List, and thread replies, whereas Likes and Bookmarks always show everything.
 
 Press `x S` on a post to add a mute (selected text or a link domain prefills the prompt), or press `x F` to edit **Reply filters** and **Content mutes** together and save with `C-x C-s`.
 
@@ -170,7 +170,7 @@ To suggest a new built-in rule, see the [default patterns](chirp-spam-rules.el) 
 
 ## Appearance and media
 
-Graphical Emacs shows avatars, inline media, X articles, and website cards. Media thumbnails share a single row and adjust their slices when you change the buffer’s text size. Each video shows its duration in the lower-left corner when X supplies it. Press `RET` on `+N` to open the first item that didn’t fit. In `emacs -nw`, media entries show text and any available alt text. The same opening and download keys work there.
+Graphical Emacs shows avatars, inline media, X articles, and website cards. Media thumbnails share a single row and adjust their slices when you change the buffer's text size. Each video shows its duration in the lower-left corner when X supplies it. Press `RET` on `+N` to open the first item that didn't fit. In `emacs -nw`, media entries show text and any available alt text. The same opening and download keys work there.
 
 Press `RET` on a photo to open it in `image-mode`, on a video to play it with `mpv` or in your browser, or on an X article card to read it. In the media viewer, `n` / `p` switches items, `c` or `w` copies the photo, `v` plays a video, `D` downloads, `o` opens the browser, and `q` closes the viewer.
 
@@ -179,8 +179,8 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 | Option | Default | Controls |
 | --- | --- | --- |
 | `chirp-hide-promoted-posts` | `t` | Hide promoted posts from timelines. |
-| `chirp-highlight-current-entry` | `t` | Highlight the current entry’s header. |
-| `chirp-show-entry-separators` | `t` | Draw a subtle hairline between posts in graphical frames. |
+| `chirp-highlight-current-entry` | `t` | Highlight the current entry's header. |
+| `chirp-show-entry-separators` | `t` | Draw a separator line between posts in graphical frames. |
 | `chirp-link-face` | `(link font-lock-constant-face)` | Face for links and inline expansion controls. |
 | `chirp-show-premium-badges` | `t` | Show a blue verification badge beside the account name (`✪` in text mode). |
 | `chirp-show-avatars` / `chirp-show-tweet-media` | `t` / `t` | Show avatars and media thumbnails independently. |
@@ -192,7 +192,7 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 | `chirp-media-render-from-cache-only` / `chirp-media-prefetch-images` | `t` / `t` | Show cached images immediately and fetch missing previews in the background. Chirp groups downloads so curl can reuse connections. |
 | `chirp-backend-read-cache-ttl` | `15` | Seconds to cache thread, profile, and article reads. |
 
-Run `M-x customize-group RET chirp` to browse all options and faces (including page sizes, cache paths, and video settings). You can also run `M-x chirp-media-prune-cache` to prune stale partial downloads and old media files past the cache limit, or `M-x chirp-backend-clear-cache` to clear the in-memory read cache.
+Run `M-x customize-group RET chirp` to see all options and faces. Run `M-x chirp-media-prune-cache` to trim the media cache manually, or `M-x chirp-backend-clear-cache` to drop cached reads.
 
 ## X API notes
 
@@ -200,7 +200,7 @@ If adding a bookmark returns HTTP 404, open the post on X to bookmark it; readin
 
 ## Acknowledgments
 
-Chirp’s transaction signing and GraphQL and REST adapters were adapted from the [emacs-apps/chirp fork](https://github.com/emacs-apps/chirp).
+Chirp's transaction signing and GraphQL and REST adapters were adapted from the [emacs-apps/chirp fork](https://github.com/emacs-apps/chirp).
 
 ## License
 
