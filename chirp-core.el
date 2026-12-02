@@ -428,9 +428,11 @@ HEADER-END overrides the header boundary recorded by `url.el'."
 
 (cl-defun chirp-http-request
     (url &key (method "GET") headers data user-agent (accept "*/*")
-         (timeout 65) keepalive on-response on-timeout)
+         (timeout 65) keepalive allow-cache on-response on-timeout)
   "Issue an async cookie-free HTTP request to URL without redirects.
-METHOD, HEADERS, DATA, USER-AGENT, ACCEPT, and KEEPALIVE configure `url.el'.
+METHOD, HEADERS, DATA, USER-AGENT, ACCEPT, KEEPALIVE, and ALLOW-CACHE
+configure `url.el'.  Automatic disk caching (`url-automatic-caching') is
+disabled unless ALLOW-CACHE is non-nil.
 ON-RESPONSE is called inside the response buffer with `status' before cleanup;
 if it returns a function, that thunk is called after the buffer is killed.
 ON-TIMEOUT is called if the request exceeds TIMEOUT seconds."
@@ -450,6 +452,7 @@ ON-TIMEOUT is called if the request exceeds TIMEOUT seconds."
          (url-request-extra-headers headers)
          (url-request-data data)
          (url-max-redirections 0)
+         (url-automatic-caching (and allow-cache url-automatic-caching))
          (url-http-attempt-keepalives (and keepalive url-http-attempt-keepalives))
          timer
          finished
@@ -471,7 +474,9 @@ ON-TIMEOUT is called if the request exceeds TIMEOUT seconds."
            nil t t)))
     (when (and (not finished) (buffer-live-p buffer))
       (with-current-buffer buffer
-        (setq-local url-max-redirections 0))
+        (setq-local url-max-redirections 0)
+        (unless allow-cache
+          (setq-local url-automatic-caching nil)))
       (setq timer
             (run-at-time
              timeout nil
