@@ -110,7 +110,7 @@
                   (chirp-render-insert-replies-heading)
                   (chirp-render-insert-tweet-list (list child) reply "3")
                   (should (equal-including-properties context (buffer-string)))))
-              (search-forward "↳ replying to @me above")
+              (search-forward "↳ replying to @me")
               (backward-char)
               (call-interactively (key-binding (kbd "RET")))
               (should (equal (chirp-entry-id-at-point) "2"))

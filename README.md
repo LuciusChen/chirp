@@ -81,7 +81,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | --- | --- |
 | `n` / `p` | Move to the next or previous entry. At the end, `n` loads the next page. |
 | `N` / `g` | Load an older page or retry it / refresh the current view. |
-| `RET` | Open the item at point. In a thread, activate a "replying to ... above" line to jump to the parent post. |
+| `RET` | Open the item at point. In a thread or reply chain, activate a "↳ replying to ..." line to jump to the parent post. |
 | `TAB` | Expand or collapse **Show more**, article previews, or filtered replies at point; otherwise cycle profile, notification, or Top/Latest search tabs. |
 | `S-TAB` or `x TAB` | Cycle profile, notification, or Top/Latest search tabs even when point is on a long post. |
 | `x h` / `x s` | Switch timelines / add a pinned timeline. |

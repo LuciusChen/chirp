@@ -963,10 +963,8 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
               (insert (propertize "↳ replying to "
                                   'face 'chirp-thread-reply-context-face))
               (insert (propertize (format "@%s" handle)
-                                  'face 'chirp-handle-face))
-              (insert (propertize " above"
-                                  'face 'chirp-thread-reply-context-face)))
-          (insert (propertize "↳ reply to above"
+                                  'face 'chirp-handle-face)))
+          (insert (propertize "↳ reply"
                               'face 'chirp-thread-reply-context-face)))
         (insert "\n")
         (add-text-properties
@@ -1497,7 +1495,9 @@ non-nil, show the reply target.  A string supplies context when no target
 handle is available.  ARTICLE-MODE controls full article rendering, and
 REPLY-PARENT supplies the visible parent.  FILTERED-RULE labels a revealed
 reply with its matched rule.  THREAD-ROLE is `ancestor', `focus', or nil.
-When SEPARATOR is nil, omit the trailing entry divider line."
+When SEPARATOR is nil, omit the divider hairline and leave a blank line;
+when it is `none', omit the trailing blank line as well (e.g. before a
+fused section divider)."
   (let* ((start (point))
          (outer-prefix prefix)
          (avatar-size (chirp-render--author-avatar-size))
@@ -1570,22 +1570,24 @@ When SEPARATOR is nil, omit the trailing entry divider line."
     ;; The avatar is content on the header line and a gutter on its wraps.
     (put-text-property header-start (1+ header-start) 'line-prefix outer-prefix)
     (let ((sep-start (point)))
-      (if (and separator
-               (not (memq thread-role '(ancestor focus)))
-               chirp-show-entry-separators
-               (chirp-render--graphic-p))
-          (progn
-            ;; Put the stretched rule in an evaporating overlay `after-string' so
-            ;; point on the separator line stays on a 1-cell space and never blinks
-            ;; or stretches the full horizontal rule.
-            (insert (propertize " " 'face 'chirp-entry-separator) "\n")
-            (let ((ov (make-overlay sep-start (1+ sep-start) nil t)))
-              (overlay-put ov 'evaporate t)
-              (overlay-put ov 'after-string
-                           (propertize " " 'display '(space :align-to (- right 1))
-                                       'face 'chirp-entry-separator)))
-            (when outer-prefix (put-text-property sep-start (point) 'line-prefix outer-prefix)))
-        (insert "\n")))
+      (cond
+       ((eq separator 'none) nil)
+       ((and separator
+             (not (memq thread-role '(ancestor focus)))
+             chirp-show-entry-separators
+             (chirp-render--graphic-p))
+        ;; Put the stretched rule in an evaporating overlay `after-string' so
+        ;; point on the separator line stays on a 1-cell space and never blinks
+        ;; or stretches the full horizontal rule.
+        (insert (propertize " " 'face 'chirp-entry-separator) "\n")
+        (let ((ov (make-overlay sep-start (1+ sep-start) nil t)))
+          (overlay-put ov 'evaporate t)
+          (overlay-put ov 'after-string
+                       (propertize " " 'display '(space :align-to (- right 1))
+                                   'face 'chirp-entry-separator)))
+        (when outer-prefix (put-text-property sep-start (point) 'line-prefix outer-prefix)))
+       (t
+        (insert "\n"))))
     (chirp-render-mark-entry start (point) tweet)
     (put-text-property meta-start (point) 'rear-nonsticky t)))
 
@@ -1621,20 +1623,37 @@ Indent the card with PREFIX."
 
 (add-hook 'chirp--before-render-hook #'chirp-render--reset-render-state)
 
-(defun chirp-render--strip-trailing-separator ()
-  "Remove a graphical entry separator immediately before point."
-  (let ((sep (- (point) 2)))
-    (when (and (>= sep (point-min))
-               (eq (char-after sep) ?\s)
-               (eq (char-after (1+ sep)) ?\n)
-               (eq (get-text-property sep 'face) 'chirp-entry-separator))
+(defun chirp-render--strip-trailing-separator (&optional remove-line)
+  "Remove a graphical entry separator immediately before point.
+When REMOVE-LINE is non-nil, also remove the separator's newline or a
+preceding entry's trailing blank line so a fused section divider replaces it."
+  (let* ((end (point))
+         (sep (- end 2))
+         (has-rule (and (>= sep (point-min))
+                        (eq (char-after sep) ?\s)
+                        (eq (char-after (1+ sep)) ?\n)
+                        (eq (get-text-property sep 'face) 'chirp-entry-separator)))
+         (has-blank (and remove-line (not has-rule)
+                         (>= sep (point-min))
+                         (eq (char-after (1- end)) ?\n)
+                         (eq (char-after sep) ?\n)
+                         (get-text-property (1- end) 'chirp-entry-item))))
+    (cond
+     ((and has-rule remove-line)
+      (delete-region sep end))
+     (has-rule
       (delete-region sep (1+ sep))
-      (remove-text-properties sep (point) '(line-prefix nil))
-      (when-let* ((fit (get-text-property sep 'chirp-render--fit))
-                  (args (nth 3 fit)))
-        (setf (nth 3 fit)
-              (cons (car args)
-                    (plist-put (copy-sequence (cdr args)) :separator nil)))))))
+      (remove-text-properties sep (point) '(line-prefix nil)))
+     (has-blank
+      (delete-region (1- end) end)))
+    (when-let* ((prev (1- (point)))
+                ((>= prev (point-min)))
+                (fit (get-text-property prev 'chirp-render--fit))
+                (args (nth 3 fit)))
+      (setf (nth 3 fit)
+            (cons (car args)
+                  (plist-put (copy-sequence (cdr args)) :separator
+                             (and remove-line 'none)))))))
 
 (defun chirp-render-insert-tweet-list
     (tweets &optional previous focus-id filtered thread-roles)
@@ -1654,22 +1673,23 @@ THREAD-ROLES is an alist mapping tweet objects to `ancestor' or `focus'."
                                             (handle (plist-get tweet :reply-to-handle)))
                                   (cons conversation (downcase handle))))
                   for parent = (and key (gethash key chirp-render--reply-parents))
-                  for grouped = (and parent (not role)
-                                     (not (and focus-id
-                                               (equal (plist-get parent :id) focus-id))))
+                  for direct-focus = (and focus-id (not role)
+                                          (or (equal (plist-get tweet :reply-to-id) focus-id)
+                                              (and parent (equal (plist-get parent :id) focus-id))))
+                  for grouped = (and parent (not role) (not direct-focus))
                   do (unless parent (clrhash chirp-render--reply-parents))
                   do (chirp-render--index-parent tweet chirp-render--reply-parents)
-                  collect (list tweet role parent grouped))))
+                  collect (list tweet role (unless direct-focus parent) grouped direct-focus))))
     (when (nth 3 (car items))
       (chirp-render--strip-trailing-separator))
     (cl-loop for tail on items
-             for (tweet role parent _grouped) = (car tail)
+             for (tweet role parent _grouped direct-focus) = (car tail)
              for next-grouped = (nth 3 (cadr tail))
              do (chirp-render-fit-entry
                  #'chirp-render--insert-tweet tweet
                  :prefix (and parent (not role) chirp-render-list-reply-prefix)
                  :reply-parent parent
-                 :show-reply-context t
+                 :show-reply-context (not direct-focus)
                  :article-mode (and focus-id (equal focus-id (plist-get tweet :id)) 'full)
                  :filtered-rule (cdr (assq tweet filtered))
                  :thread-role role
@@ -1687,14 +1707,37 @@ The first post in TAIL is the last previously displayed post."
 
 (defun chirp-render--insert-section-heading (title face &optional prop value)
   "Insert a centered section divider for TITLE in FACE.
-Optional PROP and VALUE are attached to the leading alignment character."
-  (let* ((rule (propertize "───" 'face 'chirp-reply-rail))
-         (label (concat rule "  " (propertize title 'face face) "  " rule))
-         (lead (propertize " "
-                           'display `(space :align-to (- center (,(/ (string-width label) 2.0) . width))))))
-    (when prop
-      (put-text-property 0 1 prop value lead))
-    (insert lead label (propertize "\n" 'line-spacing chirp-render-card-line-spacing))))
+Optional PROP and VALUE are attached at the start of the divider line."
+  (if (and chirp-show-entry-separators (chirp-render--graphic-p))
+      (let* ((padded (concat "  " title "  "))
+             (half (/ (string-width padded) 2.0))
+             start trail)
+        (chirp-render--strip-trailing-separator t)
+        (setq start (point))
+        (insert (propertize " " 'face 'chirp-entry-separator))
+        (when prop
+          (put-text-property start (1+ start) prop value))
+        (let ((ov-left (make-overlay start (1+ start) nil t)))
+          (overlay-put ov-left 'evaporate t)
+          (overlay-put ov-left 'after-string
+                       (propertize " " 'display `(space :align-to (- center (,half . width)))
+                                   'face 'chirp-entry-separator)))
+        (insert "  " (propertize title 'face face) " ")
+        (setq trail (point))
+        (insert " ")
+        (let ((ov-right (make-overlay trail (1+ trail) nil t)))
+          (overlay-put ov-right 'evaporate t)
+          (overlay-put ov-right 'after-string
+                       (propertize " " 'display '(space :align-to (- right 1))
+                                   'face 'chirp-entry-separator)))
+        (insert (propertize "\n" 'line-spacing chirp-render-card-line-spacing)))
+    (let* ((rule (propertize "───" 'face 'chirp-reply-rail))
+           (label (concat rule "  " (propertize title 'face face) "  " rule))
+           (lead (propertize " "
+                             'display `(space :align-to (- center (,(/ (string-width label) 2.0) . width))))))
+      (when prop
+        (put-text-property 0 1 prop value lead))
+      (insert lead label (propertize "\n" 'line-spacing chirp-render-card-line-spacing)))))
 
 (defun chirp-render-insert-replies-heading ()
   "Insert the centered heading separating a thread's focus post from replies."
