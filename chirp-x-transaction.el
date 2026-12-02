@@ -299,8 +299,18 @@ and RANDOM-BYTE override current time and the random mask byte for tests."
 
 (defun chirp-x-transaction--extract-body (stage request-status)
   "Extract bounded UTF-8 response body for STAGE given REQUEST-STATUS."
-  (let ((http-status (chirp-http-response-status request-status)))
-    (unless (eq http-status 200)
+  (let* ((http-status (chirp-http-response-status request-status))
+         (cached-header-end
+          (when (and (eq http-status 304) (equal stage "script"))
+            ;; url.el restores the cached response, but the status and header
+            ;; marker still refer to the 304. Find the cached header boundary.
+            (save-excursion
+              (goto-char (point-min))
+              (when (and (looking-at "HTTP/[0-9.]+ 200[ \t\r\n]")
+                         (re-search-forward "\r?\n\r?\n" nil t)
+                         (< (point) (point-max)))
+                (1- (point)))))))
+    (unless (or (eq http-status 200) cached-header-end)
       (error "X transaction %s retrieval failed%s"
              stage
              (cond
@@ -310,7 +320,8 @@ and RANDOM-BYTE override current time and the random mask byte for tests."
               (t ""))))
     (let* ((start (chirp-http-response-body-start
                    chirp-x-transaction--body-limit
-                   (format "X transaction %s response" stage)))
+                   (format "X transaction %s response" stage)
+                   cached-header-end))
            (raw (buffer-substring-no-properties start (point-max))))
       (if (multibyte-string-p raw)
           raw

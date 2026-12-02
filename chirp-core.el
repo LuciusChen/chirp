@@ -403,11 +403,11 @@ Return `(VISIBLE . VALID-APPEND-AFTER)'."
              (integerp (nth 2 error-data))
              (nth 2 error-data)))))
 
-(defun chirp-http-response-body-start (limit &optional label)
+(defun chirp-http-response-body-start (limit &optional label header-end)
   "Return HTTP body start position in the current buffer if within LIMIT bytes.
-Optional LABEL describes the response in size-limit error messages."
-  (let* ((header-end (and (boundp 'url-http-end-of-headers)
-                          url-http-end-of-headers))
+Optional LABEL describes the response in size-limit error messages.
+HEADER-END overrides the header boundary recorded by `url.el'."
+  (let* ((header-end (or header-end (bound-and-true-p url-http-end-of-headers)))
          (raw-pos
           (cond
            ((markerp header-end) (marker-position header-end))
