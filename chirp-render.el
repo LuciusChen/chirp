@@ -218,6 +218,9 @@ Return `(START . END)' when content was inserted, or nil."
                                  `((nil . 1.0)
                                    (nil . ,(+ 1.0 (if (floatp spacing) spacing (/ (float spacing) 16.0)))))))
             (setq pos next))))
+      ;; Emacs `show_mouse_face' highlights `line-prefix'/`wrap-prefix' from col 0
+      ;; on subsequent or wrapped lines, erasing stretch-glyph left rails.
+      (remove-text-properties start (point) '(mouse-face nil))
       (chirp-render-indent start (point) card-prefix)
       (add-face-text-property start (point) block-face 'append)
       (let ((prev (1- (point))))
@@ -318,13 +321,16 @@ Return `(START . END)' when content was inserted, or nil."
                         rear-nonsticky t))
     (put-text-property start (1+ start) 'chirp-entry-start t)))
 
-(defun chirp-render--mark-url-region (start end url)
-  "Mark the region from START to END as opening URL in a browser."
+(defun chirp-render--mark-url-region (start end url &optional no-mouse-face)
+  "Mark the region from START to END as opening URL in a browser.
+When NO-MOUSE-FACE is non-nil, omit `mouse-face' so left-rail cards keep
+their accent bar visible on hover."
   (when (and (< start end) (stringp url) (not (string-empty-p url)))
     (add-text-properties
      start end
-     `(chirp-link-url ,url mouse-face highlight pointer hand
-                      help-echo "RET, Mouse-1 or o: open in browser"))))
+     `(chirp-link-url ,url pointer hand
+                      help-echo "RET, Mouse-1 or o: open in browser"
+                      ,@(unless no-mouse-face '(mouse-face highlight))))))
 
 (defun chirp-render--mark-author-region (start end handle)
   "Mark the region from START to END as the avatar region for HANDLE."
@@ -600,7 +606,7 @@ A QUOTED card opens its post so the parent remains in view."
       (when bounds
         (add-text-properties
          (car bounds) (max (car bounds) (1- (cdr bounds)))
-         `(pointer hand mouse-face highlight help-echo "Read article"
+         `(pointer hand help-echo "Read article"
                    ,@(when expand (list 'chirp-expand-tweet-id expand))))))))
 
 (defun chirp-render--table-cells (line)
@@ -874,7 +880,7 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
                (chirp-render--insert-face-text (concat "↗ " domain) 'chirp-meta-face))))))
     (when bounds
       (chirp-render--mark-url-region
-       (car bounds) (max (car bounds) (1- (cdr bounds))) url))))
+       (car bounds) (max (car bounds) (1- (cdr bounds))) url t))))
 
 (defun chirp-render--verified-badge ()
   "Return a blue verification badge sized to the surrounding text."
@@ -940,7 +946,7 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
       (insert (propertize " · " 'face 'chirp-meta-face)
               (chirp-render-timestamp created-at)))
     (add-text-properties header-start (point)
-                         '(pointer hand mouse-face highlight help-echo "Open quoted post"))
+                         '(pointer hand help-echo "Open quoted post"))
     (insert (if mini-avatar
                 (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
               "\n"))))

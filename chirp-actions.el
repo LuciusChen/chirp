@@ -608,7 +608,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                            'face 'chirp-meta-face))))
            (header-line
             (if chirp-compose-target-url
-                (propertize heading 'mouse-face 'highlight 'pointer 'hand
+                (propertize heading 'pointer 'hand
                             'keymap chirp-compose--target-link-map
                             'help-echo (format "Click to open %s" chirp-compose-target-url))
               heading))

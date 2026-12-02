@@ -1475,7 +1475,7 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
            (chirp-test-make-tweet
             :id "11" :author-name "Bob" :author-handle "bob"
             :author-avatar-url "https://pbs.twimg.com/profile_images/bob.jpg"
-            :created-at "2026-12-01T12:00:00Z" :text "Quoted insight"
+            :created-at "2026-12-01T12:00:00Z" :text "Quoted insight @carol"
             :media '((:type "photo" :url "https://pbs.twimg.com/media/q.jpg")))))
          (link-post
           (chirp-test-make-tweet
@@ -1521,7 +1521,11 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
                                :strike-through nil :box nil :inherit ,border))))
             (when card-face-p
               (should (chirp-test--face-member-p
-                       'chirp-card-block (get-text-property (point) 'face))))))
+                       'chirp-card-block (get-text-property (match-beginning 0) 'face)))
+              (should (eq (get-text-property (match-beginning 0) 'pointer) 'hand)))
+            ;; Left-rail cards must avoid `mouse-face' so hover does not erase the bar.
+            (should-not (text-property-any (line-beginning-position) (line-end-position)
+                                           'mouse-face 'highlight))))
         ;; Article title spacing converts proportionally (not >1.5x line height).
         (let ((lh (get-text-property (line-end-position) 'line-height)))
           (should-not (get-text-property (line-end-position) 'line-spacing))
