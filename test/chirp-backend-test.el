@@ -1191,6 +1191,43 @@
       (chirp-x-transaction-prepare creds-b "UA" (lambda (m) (push m materials)) #'ert-fail)
       (should (= (length requests) 4)))))
 
+(ert-deftest chirp-x-transaction-prepare-reuses-revalidated-script ()
+  "A revalidated CDN script should use its cached body, not the 304 headers."
+  (let ((html (chirp-backend-test--transaction-html))
+        (script "parseInt(k[1], 16); parseInt(k[2], 16); parseInt(k[3], 16); parseInt(k[4], 16);")
+        (creds '(:auth-token "tok" :ct0 "csrf"))
+        (chirp-x-transaction--cache nil)
+        (chirp-x-transaction--pending nil)
+        (cached t)
+        material failure)
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (url callback &rest _)
+                 (let ((home (equal url "https://x.com/home")))
+                   (with-current-buffer
+                       (cond (home (chirp-test-make-http-buffer 200 html))
+                             (cached (chirp-test-make-http-buffer 200 script))
+                             (t (chirp-test-make-http-buffer 304 nil)))
+                     (unless home
+                       ;; url.el replaces the buffer with the cached response
+                       ;; without updating the 304 status or header marker.
+                       (setq-local url-http-response-status 304)
+                       (setq-local url-http-end-of-headers (point-min-marker)))
+                     (funcall callback nil))))))
+      (chirp-x-transaction-prepare
+       creds "UA" (lambda (value) (setq material value))
+       (lambda (reason) (setq failure reason)))
+      (should-not failure)
+      (should (equal material
+                     (chirp-x-transaction-material
+                      (chirp-x-transaction-bootstrap html) script)))
+      (chirp-x-transaction-clear-cache)
+      (setq cached nil material nil)
+      (chirp-x-transaction-prepare
+       creds "UA" (lambda (value) (setq material value))
+       (lambda (reason) (setq failure reason)))
+      (should-not material)
+      (should (string-match-p (regexp-quote "HTTP 304") failure)))))
+
 (ert-deftest chirp-x-credentials-unifies-env-auth-file-and-auth-source ()
   "Credentials should follow env > auth-file > auth-source and memoize lookups."
   (chirp-test-with-temp-dir dir "chirp-auth-"
