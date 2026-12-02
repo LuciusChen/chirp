@@ -37,6 +37,9 @@
 (defvar-local chirp-compose-target-handle nil
   "Target handle shown in the current Chirp compose buffer.")
 
+(defvar-local chirp-compose--parent-mention nil
+  "Styled @handle of the account the target post replied to.")
+
 (defvar-local chirp-compose-target-url nil
   "Target URL shown in the current Chirp compose buffer.")
 
@@ -613,12 +616,13 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                             'help-echo (format "Click to open %s" chirp-compose-target-url))
               heading))
            (inner-nl (propertize "\n" 'line-height t))
-           (body-lines
-            (when chirp-compose--target-preview
-              (mapcar (lambda (line) (propertize (concat bar line) 'wrap-prefix bar))
-                      (split-string chirp-compose--target-preview "\n"))))
-           (card (concat (propertize (concat bar header-line) 'wrap-prefix bar)
-                         (when body-lines (concat inner-nl (string-join body-lines inner-nl)))
+           (context (when (and (eq chirp-compose-kind 'quote) chirp-compose--parent-mention)
+                      (concat (propertize "Replying to " 'face 'chirp-meta-face)
+                              chirp-compose--parent-mention)))
+           (lines (append (delq nil (list header-line context))
+                          (and chirp-compose--target-preview (split-string chirp-compose--target-preview "\n"))))
+           (card (concat (mapconcat (lambda (line) (propertize (concat bar line) 'wrap-prefix bar))
+                                    lines inner-nl)
                          "\n")))
       (add-face-text-property 0 (length card) 'chirp-quoted-tweet-block-face 'append card)
       card)))
@@ -629,7 +633,10 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
         (target (if chirp-compose-target-handle
                     (propertize (concat "@" chirp-compose-target-handle) 'face 'chirp-handle-face)
                   (propertize (or chirp-compose-target-id "post") 'face 'chirp-meta-face))))
-    (concat rule " " (propertize prefix 'face 'chirp-thread-reply-context-face) target " " rule)))
+    (concat rule " " (propertize prefix 'face 'chirp-thread-reply-context-face) target
+            (when (and (eq chirp-compose-kind 'reply) chirp-compose--parent-mention)
+              (concat " and " chirp-compose--parent-mention))
+            " " rule)))
 
 (defun chirp-compose--attachments-string ()
   "Return the read-only attachment section, or nil when none are attached."
@@ -1018,6 +1025,12 @@ When TWEET is non-nil, use it as the reply or quote target."
                   chirp-compose-kind kind
                   chirp-compose-target-id (plist-get tweet :id)
                   chirp-compose-target-handle (plist-get tweet :author-handle)
+                  chirp-compose--parent-mention
+                  (when-let* ((parent (plist-get tweet :reply-to-handle)))
+                    (unless (and (eq kind 'reply)
+                                 (or (chirp-same-handle-p parent chirp-compose-target-handle)
+                                     (chirp-same-handle-p parent (chirp-backend-viewer-handle))))
+                      (propertize (concat "@" parent) 'face 'chirp-handle-face)))
                   chirp-compose-target-url (plist-get tweet :url)
                   chirp-compose--target-author-label
                   (when-let* ((name (chirp-first-nonblank (plist-get tweet :author-name))))

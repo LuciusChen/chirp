@@ -995,6 +995,7 @@ Return `(COMPOSE SOURCE FOREIGN)'."
          (compose (car (chirp-test--open-compose-from-foreign-current-buffer
                         'quote (list :kind 'tweet :id "123" :author-name "Alice"
                                      :author-handle "alice" :author-blue-verified-p t
+                                     :reply-to-handle "bob"
                                      :text "First line\nSecond line"
                                      :url "https://x.com/alice/status/123"
                                      :media '((:type "photo") (:type "photo")))))))
@@ -1004,7 +1005,7 @@ Return `(COMPOSE SOURCE FOREIGN)'."
       (should (string-prefix-p "\n\n── Quoting @alice ──\n▎ Alice ✪ @alice · 2 photos\n"
                                (buffer-string)))
       (should (string-match-p "C-c C-c" (chirp-compose--header-line)))
-      (should (string-match-p "▎ First line\n▎ Second line" (buffer-string)))
+      (should (string-match-p "▎ Replying to @bob\n▎ First line\n▎ Second line" (buffer-string)))
       (should-not (string-match-p "https://x.com/alice/status/123" (buffer-string)))
       (should-not (string-match-p "No images attached" (buffer-string)))
       (forward-line 1)
@@ -1019,13 +1020,14 @@ Return `(COMPOSE SOURCE FOREIGN)'."
   "Reply buffers should render the parent tweet card above the editable body."
   (let ((compose (car (chirp-test--open-compose-from-foreign-current-buffer
                        'reply '(:kind tweet :id "456" :author-name "Bob" :author-handle "bob"
+                                :reply-to-handle "alice"
                                 :text "Hello thread" :url "https://x.com/bob/status/456")))))
     (with-current-buffer compose
       (let ((body-start (marker-position chirp-compose-body-start-marker)))
         (should (> body-start (point-min)))
         (let ((header (buffer-substring-no-properties (point-min) body-start)))
           (should (string-match-p "▎ Bob @bob" header))
-          (should (string-match-p "── ↳ Replying to @bob ──" header)))
+          (should (string-match-p "── ↳ Replying to @bob and @alice ──" header)))
         (insert "Agreed")
         (should (equal (chirp-compose--current-body) "Agreed"))))))
 

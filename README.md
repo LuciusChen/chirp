@@ -114,7 +114,7 @@ Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary po
 
 ### Composing
 
-Drafts open below your timeline. Sending or cancelling restores the previous window layout. An image-only post can have an empty body. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
+Drafts open below your timeline. When you reply to a reply, the draft shows its author and the account they replied to. When you quote a reply, the preview shows who the quoted post was replying to. Sending or cancelling restores the previous window layout. An image-only post can have an empty body. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
 
 ![Compose buffer showing a quote draft below the timeline](screenshots/compose.png)
 
