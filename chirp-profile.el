@@ -77,7 +77,7 @@ starting with the last previously displayed tweet."
     (chirp-render-into-buffer
      buffer title refresh
      (lambda ()
-       (chirp-render-insert-user-summary user)
+       (chirp-render-insert-user-summary user t)
        (chirp-render-insert-profile-view-strip current-mode modes)
        (cond
         (tweets (chirp-render-insert-tweet-list tweets))
