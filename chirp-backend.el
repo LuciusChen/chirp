@@ -331,11 +331,12 @@ When zero or negative, the in-memory read cache is disabled."
          (display-warning 'chirp-backend
                           (format "Read callback failed: %s" (error-message-string err))))))))
 
-(defun chirp-backend--cached-read (key fetcher callback &optional errback)
+(defun chirp-backend--cached-read (key fetcher callback &optional errback ttl)
   "Fetch KEY via FETCHER and serve CALLBACK from the short-lived read cache.
 
 A nil KEY fetches without caching or coalescing.  ERRBACK handles failures.
-FETCHER is called with success and error callbacks."
+FETCHER is called with success and error callbacks.
+TTL overrides the lifetime in seconds when caching is enabled."
   (when key
     (let ((session (chirp-x-session-key)))
       (unless (equal session chirp-backend--read-session)
@@ -380,7 +381,7 @@ FETCHER is called with success and error callbacks."
                        (chirp-cache-put key
                                         (list :value (copy-tree value)
                                               :envelope (copy-tree envelope)
-                                              :expires-at (+ now chirp-backend-read-cache-ttl))
+                                              :expires-at (+ now (or ttl chirp-backend-read-cache-ttl)))
                                         chirp-backend--read-cache)))
                    (chirp-backend--dispatch-read (cdr taken) 'success value envelope)))
                #'fail)
@@ -1005,24 +1006,28 @@ ERRBACK receives request failures."
      ((not (and (integerp limit) (> limit 0)))
       (funcall error-fn "User search limit must be a positive integer"))
      (t
-      (chirp-x-api-request
-       'web "1.1/search/typeahead.json"
-       (lambda (payload)
-         (let ((seen (make-hash-table :test #'equal))
-               (matches (chirp-get payload "users"))
-               users)
-           (while (and (consp matches) (< (hash-table-count seen) limit))
-             (let* ((user (chirp-normalize-user (pop matches)))
-                    (key (or (plist-get user :id) (plist-get user :handle))))
-               (when (and key (not (gethash key seen)))
-                 (puthash key t seen)
-                 (push user users))))
-           (funcall callback (nreverse users) nil)))
-       :query `(("q" . ,clean-query)
-                ("src" . "search_box")
-                ("result_type" . "users")
-                ("count" . ,limit))
-       :errback error-fn)))))
+      (chirp-backend--cached-read
+       (list :user-search (downcase clean-query) limit)
+       (lambda (done fail)
+         (chirp-x-api-request
+          'web "1.1/search/typeahead.json"
+          (lambda (payload)
+            (let ((seen (make-hash-table :test #'equal))
+                  (matches (chirp-get payload "users"))
+                  users)
+              (while (and (consp matches) (< (hash-table-count seen) limit))
+                (let* ((user (chirp-normalize-user (pop matches)))
+                       (key (or (plist-get user :id) (plist-get user :handle))))
+                  (when (and key (not (gethash key seen)))
+                    (puthash key t seen)
+                    (push user users))))
+              (funcall done (nreverse users) nil)))
+          :query `(("q" . ,clean-query)
+                   ("src" . "search_box")
+                   ("result_type" . "users")
+                   ("count" . ,limit))
+          :errback fail))
+       callback error-fn (* 5 60))))))
 
 (defun chirp-backend-translate (tweet-id language callback &optional errback)
   "Translate TWEET-ID into LANGUAGE and call CALLBACK, or ERRBACK on failure."

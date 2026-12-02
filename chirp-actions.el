@@ -17,9 +17,12 @@
 
 (require 'chirp-x)
 (require 'chirp-render)
+(require 'chirp-media)
 (require 'chirp-spam-rules)
 (require 'chirp-timeline)
 (require 'chirp-thread)
+(defvar corfu-auto-commands)
+
 (declare-function chirp-me "chirp" ())
 (declare-function chirp-profile "chirp" (handle))
 (declare-function chirp-logout "chirp" ())
@@ -77,7 +80,14 @@
   "Modification tick and formatted character count of the current draft.")
 
 (defvar-local chirp-compose--mention-cache nil
-  "User completion results keyed by query in the current draft.")
+  "Draft-local entries (QUERY ROWS PENDING).
+PENDING is t during lookup, or the completion callback waiting for its result.")
+
+(defvar-local chirp-compose--source-authors nil
+  "Completion rows for authors in the view the draft was opened from.")
+
+(defvar-local chirp-compose--header-shortcuts nil
+  "Shortcut hints for this draft.")
 
 (defvar chirp-compose-mode-map
   (let ((map (make-sparse-keymap)))
@@ -88,7 +98,18 @@
     (define-key map (kbd "C-c C-a") #'chirp-compose-attach-image)
     (define-key map (kbd "C-c C-v") #'chirp-compose-paste-image)
     (define-key map (kbd "C-c C-d") #'chirp-compose-remove-image)
-    (define-key map (kbd "M-TAB") #'completion-at-point)
+    (define-key map (kbd "C-c C-l") #'chirp-compose-insert-post-link)
+    (define-key map [remap complete-symbol] #'chirp-compose-complete-mention)
+    (define-key map [remap completion-at-point] #'chirp-compose-complete-mention)
+    (define-key map [remap indent-for-tab-command]
+                '(menu-item "" chirp-compose-complete-mention
+                            :filter (lambda (command)
+                                      (and (eq tab-always-indent 'complete)
+                                           (not (use-region-p))
+                                           (chirp-compose--mention-query)
+                                           command))))
+    (define-key map [chirp-mention-refresh] #'chirp-compose--refresh-mentions)
+    (define-key map [chirp-mention-ready] #'chirp-compose-complete-mention)
     map)
   "Keymap for `chirp-compose-mode'.")
 
@@ -100,13 +121,16 @@
 
 (define-derived-mode chirp-compose-mode text-mode "Chirp-Compose"
   "Major mode for composing Chirp posts."
-  (setq-local header-line-format '(:eval (chirp-compose--header-line)))
+  (setq-local chirp-compose--header-shortcuts (chirp-compose--format-shortcuts)
+              header-line-format '(:eval (chirp-compose--header-line)))
   (add-hook 'kill-buffer-hook #'chirp-compose--cleanup-temp-attachments nil t)
   (setq-local require-final-newline nil)
   (setq-local line-spacing 0)
   (setq-local mode-line-process
               '(:eval (chirp-compose--count-label)))
-  (setq-local completion-ignore-case t)
+  (setq-local completion-ignore-case t
+              completion-category-defaults
+              (cons '(chirp-mention (styles basic)) completion-category-defaults))
   (setq-local chirp-compose--mention-cache nil)
   (add-hook 'completion-at-point-functions
             #'chirp-compose-mention-completion-at-point nil t)
@@ -125,57 +149,285 @@
                                (t label))))))
     (cdr chirp-compose--count-cache)))
 
+(defun chirp-compose--mention-bounds ()
+  "Return the bounds of the draft's @mention at or just before point."
+  (when (and chirp-compose-body-start-marker
+             (<= chirp-compose-body-start-marker (point) chirp-compose-body-end-marker))
+    (save-excursion
+      (save-restriction
+        (narrow-to-region chirp-compose-body-start-marker chirp-compose-body-end-marker)
+        (when (eq (char-after) ?@) (forward-char))
+        (skip-chars-forward "A-Za-z0-9_")
+        (save-match-data
+          (when (looking-back "\\(?:^\\|[^A-Za-z0-9_@]\\)\\(@[A-Za-z0-9_]+\\)"
+                              (line-beginning-position))
+            (cons (match-beginning 1) (point))))))))
+
 (defun chirp-compose--mention-query ()
   "Return the handle prefix at point when long enough for an X lookup."
-  (let ((body-start (and (markerp chirp-compose-body-start-marker)
-                         (marker-position chirp-compose-body-start-marker)))
-        (body-end (and (markerp chirp-compose-body-end-marker)
-                       (marker-position chirp-compose-body-end-marker))))
-    (when (and body-start body-end (<= body-start (point) body-end))
-      (save-restriction
-        (narrow-to-region body-start body-end)
-        (save-match-data
-          (when (and (looking-back "\\(?:\\`\\|[^A-Za-z0-9_@]\\)@\\([A-Za-z0-9_]+\\)"
-                                   (point-min))
-                     (>= (- (point) (match-beginning 1)) 2))
-            (buffer-substring-no-properties (match-beginning 1) (point))))))))
+  (when-let* ((bounds (chirp-compose--mention-bounds))
+              (start (1+ (car bounds)))
+              ((>= (- (point) start) 2)))
+    (buffer-substring-no-properties start (point))))
+
+(defun chirp-compose--collect-authors (source target)
+  "Collect authors from TARGET and the posts displayed in SOURCE."
+  (let (rows)
+    (cl-flet ((add (post)
+                (when-let* ((handle (plist-get post :author-handle)))
+                  (push (list handle (or (plist-get post :author-name) handle)) rows))))
+      (when-let* ((window (get-buffer-window source)))
+        (with-current-buffer source
+          (save-restriction
+            (narrow-to-region (window-start window) (window-end window t))
+            (add (get-text-property (point-min) 'chirp-entry-item))
+            (chirp-map-buffer-entries source (lambda (post)
+                                               (add post)
+                                               (add (plist-get post :quoted-tweet))) 'tweet))))
+      (add target))
+    (seq-uniq rows (lambda (a b) (string-equal-ignore-case (car a) (car b))))))
+
+(defun chirp-compose--mention-match-p (input row)
+  "Return non-nil if INPUT appears in the handle or name in ROW."
+  (let ((case-fold-search t) (pattern (regexp-quote input)))
+    (or (string-match-p pattern (car row)) (string-match-p pattern (cadr row)))))
+
+(defun chirp-compose--mention-entry (query &optional immediate)
+  "Return the entry for QUERY, skipping the typing delay when IMMEDIATE."
+  (or (assoc-string query chirp-compose--mention-cache t)
+      (let* ((buffer (current-buffer))
+             (prefix (seq-find (lambda (cached)
+                                 (and (cadr cached) (string-prefix-p (car cached) query t)))
+                               chirp-compose--mention-cache))
+             (local (seq-filter (apply-partially #'chirp-compose--mention-match-p query)
+                                chirp-compose--source-authors))
+             (entry (list query (or (cadr prefix) local) t)))
+        (push entry chirp-compose--mention-cache)
+        (run-at-time
+         (if immediate 0 0.12) nil
+         (lambda ()
+           (when (buffer-live-p buffer)
+             (with-current-buffer buffer
+               (if (not (equal query (chirp-compose--mention-query)))
+                   (setq chirp-compose--mention-cache (delq entry chirp-compose--mention-cache))
+                 (chirp-backend-search-users
+                  query
+                  (lambda (users _)
+                    (when (buffer-live-p buffer)
+                      (with-current-buffer buffer
+                        (let ((pending (nth 2 entry)))
+                          (setf (cadr entry)
+                                (append local
+                                        (cl-loop for user in users for h = (plist-get user :handle)
+                                                 when (and h (not (assoc-string h local t)))
+                                                 collect (list h (or (plist-get user :name) h))))
+                                (nth 2 entry) nil)
+                          (cond
+                           ((functionp pending) (funcall pending))
+                           ((and (bound-and-true-p corfu-mode) (bound-and-true-p corfu-auto)
+                                 (boundp 'corfu-auto-commands) (eq buffer (window-buffer))
+                                 (memq last-command '(self-insert-command delete-backward-char backward-delete-char-untabify))
+                                 (equal query (chirp-compose--mention-query)))
+                            (unless (memq #'chirp-compose--refresh-mentions corfu-auto-commands)
+                              (setq-local corfu-auto-commands
+                                          (cons #'chirp-compose--refresh-mentions corfu-auto-commands)))
+                            (push '(no-record . chirp-mention-refresh) unread-command-events)))))))
+                  (lambda (reason)
+                    (when (buffer-live-p buffer)
+                      (with-current-buffer buffer
+                        (setq chirp-compose--mention-cache (delq entry chirp-compose--mention-cache))))
+                    (message "Mention lookup: %s" reason))))))))
+        entry)))
+
+(defun chirp-compose--refresh-mentions ()
+  "Let Corfu auto-completion display the new results without editing the draft."
+  (interactive)
+  (when completion-in-region-mode (completion-in-region-mode -1)))
+
+;;;###autoload
+(defun chirp-compose-complete-mention ()
+  "Complete the account at point once its X search results arrive."
+  (interactive)
+  (let* ((query (chirp-compose--mention-query))
+         (entry (and query (chirp-compose--mention-entry query t))))
+    (if (not (nth 2 entry))
+        (completion-at-point)
+      (let ((buffer (current-buffer)) (window (selected-window))
+            (session (chirp-x-session-key)) (pos (point)) (tick (buffer-chars-modified-tick)))
+        (message "Searching X for @%s…" query)
+        (setf (nth 2 entry)
+              (lambda ()
+                (chirp-defer-in-view
+                 (lambda ()
+                   ;; Completion frontends display their popup after a command.
+                   (if (cadr entry)
+                       (push '(no-record . chirp-mention-ready) unread-command-events)
+                     (message "No matching X accounts for @%s" query)))
+                 :window window :buffer buffer :session session
+                 :check (lambda () (and (= pos (point)) (= tick (buffer-chars-modified-tick))
+                                        (not buffer-read-only))))))))))
+
+(defun chirp-compose--mention-table (entry)
+  "Complete to a handle in ENTRY by account name or handle."
+  (lambda (input pred action)
+    (pcase action
+      ('metadata `(metadata (category . chirp-mention) (display-sort-function . identity)
+                            (affixation-function
+                             . ,(lambda (cands)
+                                  (cl-loop for handle in cands for row = (assoc-string handle (cadr entry) t)
+                                           collect (list handle "@"
+                                                         (when row (concat "  " (propertize (cadr row) 'face 'chirp-author-face)))))))))
+      ((or 'nil 't 'lambda)
+       ;; A frontend keeps its table as the user types or backspaces.
+       (when-let* ((query (chirp-compose--mention-query))
+                   ((not (string-equal-ignore-case query (car entry)))))
+         (setq entry (chirp-compose--mention-entry query)))
+       (let* ((from-x (and (not (nth 2 entry)) (string-equal-ignore-case input (car entry))))
+              (handles (cl-loop for row in (cadr entry) for handle = (car row)
+                                when (and (or from-x (chirp-compose--mention-match-p input row))
+                                          (or (not pred) (funcall pred handle)))
+                                collect handle)))
+         (setq handles (delete-dups handles))
+         (cond
+          ((eq action t) handles)
+          ((eq action 'lambda) (member input handles))
+          ((null (cdr handles)) (or (equal input (car handles)) (car handles)))
+          (t (let ((prefix (try-completion "" handles)))
+               (if (string-prefix-p input prefix t) prefix input)))))))))
 
 (defun chirp-compose-mention-completion-at-point ()
   "Offer handle candidates as they arrive, using the active completion UI."
-  (when-let* ((query (chirp-compose--mention-query)))
-    (let ((entry (assoc-string query chirp-compose--mention-cache t)))
-      (unless entry
-        (let ((prefix (seq-find (lambda (cached)
-                                  (and (cdr cached) (string-prefix-p (car cached) query t)))
-                                chirp-compose--mention-cache))
-              (buffer (current-buffer)))
-          (setq entry (cons query (cdr prefix)))
-          (push entry chirp-compose--mention-cache)
-          (run-at-time
-           0.12 nil
-           (lambda ()
-             (when (buffer-live-p buffer)
-               (with-current-buffer buffer
-                 (if (not (equal query (chirp-compose--mention-query)))
-                     (setq chirp-compose--mention-cache (delq entry chirp-compose--mention-cache))
-                   (chirp-backend-search-users
-                    query
-                    (lambda (users _) (setcdr entry users))
-                    (lambda (reason)
-                      (when (buffer-live-p buffer)
-                        (with-current-buffer buffer
-                          (setq chirp-compose--mention-cache
-                                (delq entry chirp-compose--mention-cache))))
-                      (message "Mention lookup: %s" reason))))))))))
-      (list (- (point) (length query)) (point)
-            (completion-table-dynamic
-             (lambda (_) (delq nil (mapcar (lambda (user) (plist-get user :handle)) (cdr entry)))))
-            :annotation-function
-            (lambda (handle)
-              (when-let* ((user (seq-find (lambda (u) (equal handle (plist-get u :handle))) (cdr entry)))
-                          (name (plist-get user :name)))
-                (concat "  " name)))
-            :exclusive 'no))))
+  (when-let* ((query (chirp-compose--mention-query))
+              (entry (chirp-compose--mention-entry query)))
+    (list (- (point) (length query)) (point) (chirp-compose--mention-table entry)
+          :exclusive 'no)))
+
+(defun chirp-compose--post-text (tweet)
+  "Return the full locally available text of TWEET for preview."
+  (or (chirp-first-nonblank (plist-get tweet :text))
+      (chirp-compose--target-media-summary tweet)
+      (car (chirp-tweet-candidate-urls tweet))))
+
+(defun chirp-compose--preview-post (choices)
+  "Return the highlighted post from minibuffer CHOICES."
+  (or (when-let* ((window (get-buffer-window "*Completions*"))
+                  ((eq (buffer-local-value 'completion-reference-buffer (window-buffer window))
+                       (current-buffer))))
+        (get-text-property (window-point window) 'chirp-post (window-buffer window)))
+      (cdr (assoc
+            (if (eq (command-remapping #'kill-ring-save) 'vertico-save)
+                ;; Use the frontend's copy command without touching the clipboard.
+                (catch 'candidate
+                  (let ((mark-active nil) (transient-mark-mode t)
+                        (kill-transform-function (lambda (s) (throw 'candidate s))))
+                    (call-interactively (command-remapping #'kill-ring-save))))
+              (car (completion-all-sorted-completions)))
+            choices))
+      (and (string-empty-p (minibuffer-contents-no-properties)) (cdar choices))))
+
+(defun chirp-compose--pick-post (choices table handle)
+  "Read a post from HANDLE using CHOICES and completion TABLE."
+  (let (preview last scroll-window)
+    (cl-labels
+        ((show ()
+           (let ((tweet (chirp-compose--preview-post choices)))
+             (unless (eq tweet last)
+               (setq last tweet)
+               (with-current-buffer preview
+                 (let ((inhibit-read-only t))
+                   (erase-buffer)
+                   (when tweet
+                     (when-let* ((name (chirp-first-nonblank (plist-get tweet :author-name))))
+                       (insert (propertize name 'face 'chirp-author-face) " "))
+                     (insert (propertize (concat "@" (plist-get tweet :author-handle))
+                                         'face 'chirp-handle-face)
+                             "\n\n" (chirp-compose--post-text tweet)))
+                   (goto-char (point-min))))
+               (when-let* ((win (get-buffer-window preview)))
+                 (set-window-start win 1)))))
+         (close ()
+           (when (buffer-live-p preview)
+             (quit-windows-on preview)
+             (kill-buffer preview)
+             (setq minibuffer-scroll-window scroll-window))
+           (setq preview nil last nil))
+         (toggle ()
+           (interactive)
+           (if preview
+               (progn (remove-hook 'post-command-hook #'show t) (close))
+             (setq preview (generate-new-buffer "*Chirp post preview*"))
+             (with-current-buffer preview (special-mode) (visual-line-mode 1))
+             (setq scroll-window minibuffer-scroll-window
+                   minibuffer-scroll-window
+                   (display-buffer-in-side-window preview '((side . right))))
+             (add-hook 'post-command-hook #'show 90 t)
+             (show))))
+      (unwind-protect
+          (minibuffer-with-setup-hook
+              (lambda ()
+                (use-local-map (make-composed-keymap
+                                (define-keymap "C-c C-p" #'toggle) (current-local-map))))
+            (cdr (assoc (completing-read (format "Post from @%s (C-c C-p preview): " handle)
+                                         table nil t)
+                        choices)))
+        (close)))))
+
+(defun chirp-compose--read-post (handle tweets)
+  "Choose one of HANDLE's posts from TWEETS, newest first."
+  (let* ((own (seq-filter (lambda (tweet)
+                            (chirp-same-handle-p handle (plist-get tweet :author-handle)))
+                          tweets))
+         (recent (cl-stable-sort own (lambda (a b) (time-less-p b a))
+                                 :key (lambda (tweet)
+                                        (if-let* ((date (plist-get tweet :created-at)))
+                                            (date-to-time date) 0))))
+         (choices
+          (cl-loop for tweet in recent for n from 1
+                   for url = (car (chirp-tweet-candidate-urls tweet))
+                   when url collect
+                   (cons (propertize
+                          (format "%02d  %s  %s" n
+                                  (if-let* ((date (plist-get tweet :created-at)))
+                                      (chirp-render-timestamp date) "")
+                                  (truncate-string-to-width
+                                   (string-clean-whitespace (chirp-compose--post-text tweet))
+                                   100 nil nil "…"))
+                          'chirp-post tweet)
+                         tweet))))
+    (unless choices (user-error "No recent posts by @%s" handle))
+    (chirp-compose--pick-post
+     choices (lambda (string pred action)
+               (if (eq action 'metadata)
+                   '(metadata (display-sort-function . identity))
+                 (complete-with-action action choices string pred)))
+     handle)))
+
+;;;###autoload
+(defun chirp-compose-insert-post-link ()
+  "Replace the @mention at point with a link to one of that account's posts."
+  (interactive)
+  (barf-if-buffer-read-only)
+  (let* ((bounds (or (chirp-compose--mention-bounds)
+                     (user-error "Place point on an @handle in the draft")))
+         (handle (buffer-substring-no-properties (1+ (car bounds)) (cdr bounds)))
+         (draft (current-buffer)) (window (selected-window))
+         (session (chirp-x-session-key)) (tick (buffer-chars-modified-tick)))
+    (message "Loading posts from @%s…" handle)
+    (chirp-backend-user-posts
+     handle
+     (lambda (tweets _envelope)
+       (chirp-defer-in-view
+        (lambda ()
+          (when-let* ((tweet (chirp-compose--read-post handle tweets))
+                      ((eq (current-buffer) draft)) ((= tick (buffer-chars-modified-tick))))
+            (atomic-change-group
+              (delete-region (car bounds) (cdr bounds))
+              (goto-char (car bounds))
+              (insert (car (chirp-tweet-candidate-urls tweet))))))
+        :window window :buffer draft :session session
+        :check (lambda () (and (not buffer-read-only) (= tick (buffer-chars-modified-tick))
+                               (<= (car bounds) (point) (cdr bounds))))))
+     #'chirp-actions--show-error)))
 
 (defun chirp-actions--tweet-at-point (&optional listed)
   "Return the tweet at point, using the enclosing entry when LISTED is non-nil."
@@ -552,7 +804,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (chirp-browse-externally chirp-compose-target-url)
     (user-error "No target URL for this draft")))
 
-(defconst chirp-compose--header-shortcuts
+(defun chirp-compose--format-shortcuts ()
+  "Format the compose header shortcuts when opening a draft."
   (concat
    " "
    (mapconcat
@@ -560,10 +813,10 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (concat (propertize (car pair) 'face 'help-key-binding)
               " "
               (propertize (cdr pair) 'face 'shadow)))
-    '(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach")
-      ("C-c C-v" . "paste") ("M-TAB" . "mention"))
-    "  "))
-  "Pre-rendered shortcut hint shown in the compose buffer header line.")
+    `(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach")
+      ("C-c C-v" . "paste") (,(if (eq tab-always-indent 'complete) "TAB" "M-TAB") . "mention")
+      ("C-c C-l" . "post link"))
+    "  ")))
 
 (defun chirp-compose--header-line ()
   "Return the header-line string for the current compose buffer."
@@ -1009,6 +1262,7 @@ When TWEET is non-nil, use it as the reply or quote target."
     (user-error (if (eq kind 'reply) "Replies are restricted on this post"
                   "This protected post cannot be quoted")))
   (let* ((source (chirp-compose--source-buffer))
+         (source-authors (chirp-compose--collect-authors source tweet))
          (session (with-current-buffer source (chirp-actions--write-session)))
          (buffer (generate-new-buffer "*chirp compose*")))
     (pop-to-buffer buffer chirp-compose--display-action)
@@ -1036,6 +1290,7 @@ When TWEET is non-nil, use it as the reply or quote target."
                   chirp-compose--target-media-summary (chirp-compose--target-media-summary tweet)
                   chirp-compose--notice nil
                   chirp-compose-source-buffer source
+                  chirp-compose--source-authors source-authors
                   chirp-compose-attachments nil
                   chirp-compose-temp-attachments nil
                   chirp-compose-sending nil)

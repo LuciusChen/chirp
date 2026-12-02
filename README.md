@@ -122,7 +122,8 @@ Drafts open below your timeline. Sending or cancelling restores the previous win
 | --- | --- |
 | `C-c C-a` / `C-c C-d` | Attach an image (up to four per post) / remove an attachment. |
 | `C-c C-v` | Paste a clipboard image using Windows PowerShell, `pngpaste` or AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11. |
-| `M-TAB` | Complete an `@handle` at point. |
+| `M-TAB` (also `TAB` with `tab-always-indent` set to `complete`) | After `@` and two characters, match visible authors first and search X by name or handle, including accounts you don’t follow. Each row shows the account’s display name. Select a row to insert its `@handle`. X results are cached for five minutes across drafts. |
+| `C-c C-l` | On an `@handle`, choose a post by that account, newest first. The list shows short excerpts. Toggle the highlighted post’s full text with `C-c C-p`. Selecting a post replaces the mention with its URL. |
 | `C-c C-c` | Send in the background. From a Chirp view, `x v` opens the confirmed post. |
 | `C-c C-o` | Open your profile to check whether a post appeared before retrying. |
 | `C-c C-k` | Cancel the draft. Chirp asks before discarding text or images. |
@@ -190,7 +191,7 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 | `chirp-video-player-command` / `chirp-video-player-window-size` | `mpv` if found / `nil` | Choose the player (`nil` opens the browser) and initial mpv size, e.g. `'(1280 . 720)`. |
 | `chirp-media-download-directory` | `~/Downloads/` | Where to save downloaded files. |
 | `chirp-media-render-from-cache-only` / `chirp-media-prefetch-images` | `t` / `t` | Show cached images immediately and fetch missing previews in the background. Chirp groups downloads so curl can reuse connections. |
-| `chirp-backend-read-cache-ttl` | `15` | Seconds to cache thread, profile, and article reads. |
+| `chirp-backend-read-cache-ttl` | `15` | Seconds to cache thread, profile, and article reads. Set to zero to disable read caching, including account searches. |
 
 Run `M-x customize-group RET chirp` to see all options and faces. Run `M-x chirp-media-prune-cache` to trim the media cache manually, or `M-x chirp-backend-clear-cache` to drop cached reads.
 
