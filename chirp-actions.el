@@ -79,8 +79,8 @@
 (defvar-local chirp-compose--count-cache nil
   "Modification tick and formatted character count of the current draft.")
 
-(defvar-local chirp-compose--mention-cache nil
-  "Draft-local entries (QUERY ROWS PENDING).
+(defvar-local chirp-compose--mention nil
+  "Current completion (QUERY ROWS PENDING).
 PENDING is t during lookup, or the completion callback waiting for its result.")
 
 (defvar-local chirp-compose--source-authors nil
@@ -99,7 +99,7 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
     (define-key map (kbd "C-c C-v") #'chirp-compose-paste-image)
     (define-key map (kbd "C-c C-d") #'chirp-compose-remove-image)
     (define-key map (kbd "C-c C-l") #'chirp-compose-insert-post-link)
-    (define-key map [remap complete-symbol] #'chirp-compose-complete-mention)
+    (define-key map (kbd "M-TAB") #'chirp-compose-complete-mention)
     (define-key map [remap completion-at-point] #'chirp-compose-complete-mention)
     (define-key map [remap indent-for-tab-command]
                 '(menu-item "" chirp-compose-complete-mention
@@ -109,7 +109,7 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
                                            (chirp-compose--mention-query)
                                            command))))
     (define-key map [chirp-mention-refresh] #'chirp-compose--refresh-mentions)
-    (define-key map [chirp-mention-ready] #'chirp-compose-complete-mention)
+    (define-key map [chirp-mention-ready] #'chirp-compose--complete-current-mention)
     map)
   "Keymap for `chirp-compose-mode'.")
 
@@ -131,7 +131,6 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
   (setq-local completion-ignore-case t
               completion-category-defaults
               (cons '(chirp-mention (styles basic)) completion-category-defaults))
-  (setq-local chirp-compose--mention-cache nil)
   (add-hook 'completion-at-point-functions
             #'chirp-compose-mention-completion-at-point nil t)
   (visual-line-mode 1))
@@ -193,65 +192,76 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
     (or (string-match-p pattern (car row)) (string-match-p pattern (cadr row)))))
 
 (defun chirp-compose--mention-entry (query &optional immediate)
-  "Return the entry for QUERY, skipping the typing delay when IMMEDIATE."
-  (or (assoc-string query chirp-compose--mention-cache t)
+  "Look up QUERY, skipping the typing delay when IMMEDIATE."
+  (let* ((previous chirp-compose--mention)
+         (same (equal query (car previous)))
+         (local (seq-filter (apply-partially #'chirp-compose--mention-match-p query)
+                            chirp-compose--source-authors)))
+    (if (and same (nth 2 previous)) previous
       (let* ((buffer (current-buffer))
-             (prefix (seq-find (lambda (cached)
-                                 (and (cadr cached) (string-prefix-p (car cached) query t)))
-                               chirp-compose--mention-cache))
-             (local (seq-filter (apply-partially #'chirp-compose--mention-match-p query)
-                                chirp-compose--source-authors))
-             (entry (list query (or (cadr prefix) local) t)))
-        (push entry chirp-compose--mention-cache)
-        (run-at-time
-         (if immediate 0 0.12) nil
-         (lambda ()
-           (when (buffer-live-p buffer)
-             (with-current-buffer buffer
-               (if (not (equal query (chirp-compose--mention-query)))
-                   (setq chirp-compose--mention-cache (delq entry chirp-compose--mention-cache))
-                 (chirp-backend-search-users
-                  query
-                  (lambda (users _)
-                    (when (buffer-live-p buffer)
-                      (with-current-buffer buffer
-                        (let ((pending (nth 2 entry)))
-                          (setf (cadr entry)
-                                (append local
-                                        (cl-loop for user in users for h = (plist-get user :handle)
-                                                 when (and h (not (assoc-string h local t)))
-                                                 collect (list h (or (plist-get user :name) h))))
-                                (nth 2 entry) nil)
-                          (cond
-                           ((functionp pending) (funcall pending))
-                           ((and (bound-and-true-p corfu-mode) (bound-and-true-p corfu-auto)
-                                 (boundp 'corfu-auto-commands) (eq buffer (window-buffer))
-                                 (memq last-command '(self-insert-command delete-backward-char backward-delete-char-untabify))
-                                 (equal query (chirp-compose--mention-query)))
-                            (unless (memq #'chirp-compose--refresh-mentions corfu-auto-commands)
-                              (setq-local corfu-auto-commands
-                                          (cons #'chirp-compose--refresh-mentions corfu-auto-commands)))
-                            (push '(no-record . chirp-mention-refresh) unread-command-events)))))))
-                  (lambda (reason)
-                    (when (buffer-live-p buffer)
-                      (with-current-buffer buffer
-                        (setq chirp-compose--mention-cache (delq entry chirp-compose--mention-cache))))
-                    (message "Mention lookup: %s" reason))))))))
-        entry)))
+             (entry (if same previous
+                      (list query (or (and previous (string-prefix-p (car previous) query t)
+                                           (cadr previous)) local) t))))
+        (setq chirp-compose--mention entry)
+        (setf (nth 2 entry) t)
+        (cl-labels
+            ((finish (users _)
+               (when (and (buffer-live-p buffer)
+                          (eq entry (buffer-local-value 'chirp-compose--mention buffer)))
+                 (with-current-buffer buffer
+                   (let ((waiter (nth 2 entry)) (old (cadr entry)))
+                     (setf (cadr entry)
+                           (append local (cl-loop for user in users for h = (plist-get user :handle)
+                                                  when (and h (not (assoc-string h local t)))
+                                                  collect (list h (or (plist-get user :name) h))))
+                           (nth 2 entry) nil)
+                     (cond
+                      ((functionp waiter) (funcall waiter))
+                      ((and (not (equal old (cadr entry))) (bound-and-true-p corfu-mode)
+                            (bound-and-true-p corfu-auto) (boundp 'corfu-auto-commands)
+                            (eq buffer (window-buffer)) (equal query (chirp-compose--mention-query))
+                            (memq last-command '(self-insert-command delete-backward-char backward-delete-char-untabify)))
+                       (unless (memq #'chirp-compose--refresh-mentions corfu-auto-commands)
+                         (setq-local corfu-auto-commands
+                                     (cons #'chirp-compose--refresh-mentions corfu-auto-commands)))
+                       (push '(no-record . chirp-mention-refresh) unread-command-events)))))))
+             (lookup ()
+               (when (and (buffer-live-p buffer)
+                          (eq entry (buffer-local-value 'chirp-compose--mention buffer)))
+                 (with-current-buffer buffer
+                   (if (equal query (chirp-compose--mention-query))
+                       (chirp-backend-search-users
+                        query #'finish (lambda (reason) (finish nil nil)
+                                         (message "Mention lookup: %s" reason)))
+                     (setq chirp-compose--mention nil))))))
+          (if (or immediate same) (lookup) (run-at-time 0.12 nil #'lookup)))
+        entry))))
 
 (defun chirp-compose--refresh-mentions ()
   "Let Corfu auto-completion display the new results without editing the draft."
   (interactive)
   (when completion-in-region-mode (completion-in-region-mode -1)))
 
+(defun chirp-compose--complete-current-mention ()
+  "Complete the current mention using the results already at hand."
+  (interactive)
+  (let ((completion-at-point-functions
+         (list (apply-partially #'chirp-compose-mention-completion-at-point chirp-compose--mention))))
+    (completion-at-point)))
+
 ;;;###autoload
 (defun chirp-compose-complete-mention ()
-  "Complete the account at point once its X search results arrive."
+  "Complete a visible account at point or wait for X search results."
   (interactive)
   (let* ((query (chirp-compose--mention-query))
          (entry (and query (chirp-compose--mention-entry query t))))
-    (if (not (nth 2 entry))
-        (completion-at-point)
+    (cond
+     ((not query) (completion-at-point))
+     ((or (not (nth 2 entry))
+          (seq-some (apply-partially #'chirp-compose--mention-match-p query)
+                    chirp-compose--source-authors))
+      (chirp-compose--complete-current-mention))
+     (t
       (let ((buffer (current-buffer)) (window (selected-window))
             (session (chirp-x-session-key)) (pos (point)) (tick (buffer-chars-modified-tick)))
         (message "Searching X for @%s…" query)
@@ -265,7 +275,7 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
                      (message "No matching X accounts for @%s" query)))
                  :window window :buffer buffer :session session
                  :check (lambda () (and (= pos (point)) (= tick (buffer-chars-modified-tick))
-                                        (not buffer-read-only))))))))))
+                                        (not buffer-read-only)))))))))))
 
 (defun chirp-compose--mention-table (entry)
   "Complete to a handle in ENTRY by account name or handle."
@@ -295,10 +305,11 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
           (t (let ((prefix (try-completion "" handles)))
                (if (string-prefix-p input prefix t) prefix input)))))))))
 
-(defun chirp-compose-mention-completion-at-point ()
-  "Offer handle candidates as they arrive, using the active completion UI."
+(defun chirp-compose-mention-completion-at-point (&optional entry)
+  "Offer handles at point, using ENTRY when completing a finished lookup."
   (when-let* ((query (chirp-compose--mention-query))
-              (entry (chirp-compose--mention-entry query)))
+              (entry (if entry (and (equal query (car entry)) entry)
+                       (chirp-compose--mention-entry query))))
     (list (- (point) (length query)) (point) (chirp-compose--mention-table entry)
           :exclusive 'no)))
 
