@@ -237,7 +237,7 @@ Return `(START . END)' when content was inserted, or nil."
   :group 'chirp)
 
 (defface chirp-profile-view-active-face
-  '((t :inherit (mode-line-emphasis link)))
+  '((t :inherit font-lock-keyword-face :weight bold :slant normal :inverse-video t))
   "Face used for the active profile subview label."
   :group 'chirp)
 
@@ -347,17 +347,16 @@ their accent bar visible on hover."
 
 CURRENT-MODE marks the active entry."
   (when modes
-    (dolist (mode modes)
-      (insert (propertize (capitalize (symbol-name mode))
-                          'face (if (eq mode current-mode)
-                                    'chirp-profile-view-active-face
-                                  'chirp-profile-view-inactive-face)
-                          'chirp-profile-view-mode mode
-                          'pointer 'hand
-                          'help-echo "RET/TAB: switch profile view"))
-      (unless (eq mode (car (last modes)))
-        (insert (propertize "  " 'face 'shadow))))
-    (insert "\n\n")))
+    (insert (mapconcat
+             (lambda (mode)
+               (propertize (format " %s " (capitalize (symbol-name mode)))
+                           'face (if (eq mode current-mode)
+                                     'chirp-profile-view-active-face
+                                   'chirp-profile-view-inactive-face)
+                           'chirp-profile-view-mode mode 'mouse-face 'highlight
+                           'pointer 'hand 'help-echo "RET: select tab"))
+             modes " ")
+            "\n\n")))
 
 (defun chirp-render-insert-empty (message)
   "Insert MESSAGE for an empty state."
@@ -985,7 +984,7 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
 
 (defun chirp-render--insert-avatar (url size)
   "Insert the cached avatar for URL or reserve SIZE pixels while loading."
-  (if-let* ((image (chirp-media-avatar-image url)))
+  (if-let* ((image (chirp-media-avatar-image url size)))
       (insert-image image " ")
     (insert (propertize " " 'display `(space :width (,size))))))
 
@@ -1021,10 +1020,11 @@ Use an avatar-sized heart on graphical displays and a text heart in terminals."
     (insert (propertize "♥ " 'face 'chirp-liked-metric-face))
     (concat prefix (make-string (string-width "♥ ") ?\s))))
 
-(defun chirp-render-insert-author (name handle avatar-url &optional blue-verified-p)
-  "Insert an author header with NAME, HANDLE, AVATAR-URL and BLUE-VERIFIED-P."
+(defun chirp-render-insert-author (name handle avatar-url &optional blue-verified-p avatar-size)
+  "Insert NAME and HANDLE with the avatar from AVATAR-URL.
+BLUE-VERIFIED-P adds a badge.  AVATAR-SIZE overrides the default pixel width."
   (let ((start (point)))
-    (when-let* ((size (chirp-render--author-avatar-size)))
+    (when-let* ((size (or avatar-size (chirp-render--author-avatar-size))))
       (chirp-render--pad-before-media)
       (chirp-render--insert-avatar avatar-url size)
       (insert " "))
@@ -1760,43 +1760,56 @@ Optional PROP and VALUE are attached at the start of the divider line."
                       'help-echo "RET or click to toggle filtered replies")
           "\n\n"))
 
-(defun chirp-render-insert-user-summary (user)
-  "Insert USER summary and update its avatar when it arrives."
-  (chirp-render-fit-entry #'chirp-render--insert-user-summary user))
+(defun chirp-render-insert-user-summary (user &optional profile-header)
+  "Insert USER's summary, using the profile layout when PROFILE-HEADER is non-nil."
+  (chirp-render-fit-entry #'chirp-render--insert-user-summary user profile-header))
 
-(defun chirp-render--insert-user-summary (user)
-  "Draw the summary for USER."
+(defun chirp-render--follow-control (user profile-header)
+  "Return USER's follow control for a list row or PROFILE-HEADER."
+  (when (and (plist-get user :handle) (not (plist-get user :self-p)))
+    (let* ((following (plist-get user :viewer-following-p))
+           (requested (plist-get user :follow-requested-p))
+           (follows-you (plist-get user :viewer-followed-by-p))
+           (label (cond (following "Following") (requested "Requested")
+                        (follows-you "Follow back")
+                        (t "Follow"))))
+      (concat (propertize (if profile-header (format "[%s]" label) label)
+                          'face (if (and profile-header (or following requested))
+                                    'chirp-profile-action-secondary-face
+                                  'chirp-profile-action-face)
+                          'chirp-profile-action 'toggle-follow
+                          'chirp-profile-action-handle (plist-get user :handle)
+                          'pointer 'hand 'help-echo "RET: toggle follow")
+              (when (and following follows-you)
+                (propertize "  Mutuals" 'face 'chirp-profile-action-secondary-face))))))
+
+(defun chirp-render--insert-user-summary (user profile-header)
+  "Draw USER in a list row or as a PROFILE-HEADER."
   (let* ((start (point))
          (avatar-size (chirp-render--author-avatar-size))
-         (prefix (chirp-render--author-prefix avatar-size))
          (handle (plist-get user :handle))
-         (action-label (cond ((plist-get user :self-p) nil)
-                             ((plist-get user :viewer-following-p) "Following")
-                             ((plist-get user :follow-requested-p) "Requested")
-                             ((plist-get user :viewer-followed-by-p) "Follow back")
-                             (t "Follow"))))
+         (url (plist-get user :profile-url))
+         (follow (chirp-render--follow-control user profile-header)))
     (chirp-render-insert-author (plist-get user :name) handle
-                                (plist-get user :avatar-url) (plist-get user :blue-verified-p))
+                                (plist-get user :avatar-url) (plist-get user :blue-verified-p)
+                                (and profile-header avatar-size (round (* 1.5 avatar-size))))
+    (when (and profile-header handle url)
+      (chirp-render--mark-url-region (- (point) 1 (length handle)) (point) url))
+    (when (and profile-header follow) (insert "  " follow))
     (insert (if avatar-size
                 (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
               "\n"))
     (when-let* ((bio (plist-get user :bio)) ((not (string-empty-p bio))))
       (chirp-render--insert-filled-text bio))
-    (when (and action-label handle)
-      (insert (propertize action-label 'face 'chirp-profile-action-face
-                          'chirp-profile-action 'toggle-follow
-                          'chirp-profile-action-handle handle
-                          'pointer 'hand 'help-echo "RET: toggle follow"))
-      (when (and (plist-get user :viewer-following-p)
-                 (plist-get user :viewer-followed-by-p))
-        (insert (propertize "  Mutuals" 'face 'chirp-profile-action-secondary-face)))
-      (insert "\n"))
+    (when (and follow (not profile-header)) (insert follow "\n"))
     (pcase-dolist (`(,kind ,label ,key ,hint)
                    '((following "Following" :following "RET: open following")
                      (followers "Followers" :followers "RET: open followers")))
       (when (eq kind 'followers) (insert "   "))
-      (let ((text (propertize (format "%s %s" label (chirp-format-count (plist-get user key)))
-                              'face 'chirp-action-metric-face)))
+      (let* ((count (chirp-format-count (plist-get user key)))
+             (text (if profile-header
+                       (concat (propertize count 'face 'bold) " " label)
+                     (propertize (concat label " " count) 'face 'chirp-action-metric-face))))
         (when handle
           (add-text-properties
            0 (length text)
@@ -1805,7 +1818,8 @@ Optional PROP and VALUE are attached at the start of the divider line."
            text))
         (insert text)))
     (insert "\n"
-            (propertize (format "Posts %s" (chirp-format-count (plist-get user :posts)))
+            (propertize (format (if profile-header "%s posts" "Posts %s")
+                                (chirp-format-count (plist-get user :posts)))
                         'face 'chirp-meta-face))
     (when-let* ((joined (plist-get user :joined)))
       (insert (propertize
@@ -1815,14 +1829,15 @@ Optional PROP and VALUE are attached at the start of the divider line."
                          (error joined)))
                'face 'chirp-meta-face)))
     (insert "\n")
-    (when-let* ((url (plist-get user :profile-url)))
+    (when (and url (not (and profile-header handle)))
       (let ((url-start (point)))
         (insert (propertize url 'face 'link))
         (chirp-render--mark-url-region url-start (point) url))
       (insert "\n"))
     (insert "\n")
-    (chirp-render-indent start (point) prefix)
-    (put-text-property start (1+ start) 'line-prefix nil)
+    (unless profile-header
+      (chirp-render-indent start (point) (chirp-render--author-prefix avatar-size))
+      (put-text-property start (1+ start) 'line-prefix nil))
     (chirp-render-mark-entry start (point) user)))
 
 (provide 'chirp-render)

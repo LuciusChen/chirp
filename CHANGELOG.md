@@ -37,5 +37,6 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Reuse HTTP connections for background image downloads via parallel `curl` with automatic fallback on older `curl` versions.
 - Fix session isolation across account switches and environment credential changes (clearing caches, pending reads, block overrides, and last-sent state, and deferring async login prompts when a minibuffer is active).
 - Harden error redaction, format-string safety, media download atomic writes, external subprocess protocol/argument restrictions, self-post spam exemptions, spam-rule encoding of comments/blank lines, and linear-time URL length counting on long posts.
+- Enlarge the profile header avatar, put the follow button next to the handle, and show counts before their labels.
 - Display thread ancestor context above the focused reply, align post/profile/notification text with the avatar column, and separate read-only metrics (view counts, `Posts`/`Joined`) from clickable buttons.
 - Recognize confirmed post IDs in partial GraphQL write responses, surface X rate-limit/quota headers, and report uncertain write outcomes without auto-retrying.

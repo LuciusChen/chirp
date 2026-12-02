@@ -291,7 +291,7 @@
                  '(image :type svg :data "<svg xmlns='http://www.w3.org/2000/svg'/>")))
               ((symbol-function 'chirp-render--media-grid-max-width) (lambda (&rest _) width))
               ((symbol-function 'chirp-media-avatar-image)
-               (lambda (url) (push url shown) '(image :type png :file "avatar.png")))
+               (lambda (url &optional _) (push url shown) '(image :type png :file "avatar.png")))
               ((symbol-function 'chirp-profile-open) (lambda (handle &rest _) (setq opened handle))))
       (with-temp-buffer
         (chirp-view-mode)

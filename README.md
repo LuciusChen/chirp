@@ -106,7 +106,7 @@ Threads group recommendations under **Related tweets**, after the conversation a
 
 ![Thread view with inline photos, replies, and related posts](screenshots/thread.png)
 
-Profiles show **Posts**, **Replies**, **Highlights**, and **Media** tabs (plus **Likes** on your own profile); press `RET` or click the header's follower counts or follow button to open those lists or toggle follow.
+Profiles show **Posts**, **Replies**, **Highlights**, and **Media** tabs (plus **Likes** on your own profile). The follow button sits beside `@username`. Press `RET` or click the handle to open the profile in your browser, or a count to open its account list.
 
 Long posts open as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently.
 
