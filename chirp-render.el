@@ -107,7 +107,7 @@
 
 (defface chirp-reply-rail
   '((t :inherit shadow))
-  "Face used for thread connectors and section divider rules."
+  "Face used for section divider rules."
   :group 'chirp)
 
 (defface chirp-entry-separator
@@ -1488,14 +1488,16 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
                         'help-echo "RET: open profile  x +: list member"))))
 
 (cl-defun chirp-render--insert-tweet
-    (tweet &key prefix show-reply-context article-mode reply-parent filtered-rule thread-role)
+    (tweet &key prefix show-reply-context article-mode reply-parent filtered-rule
+           thread-role (separator t))
   "Insert TWEET at point, optionally prefixed for thread rendering.
 
 Use PREFIX for indentation.  When SHOW-REPLY-CONTEXT is
 non-nil, show the reply target.  A string supplies context when no target
 handle is available.  ARTICLE-MODE controls full article rendering, and
 REPLY-PARENT supplies the visible parent.  FILTERED-RULE labels a revealed
-reply with its matched rule.  THREAD-ROLE is `ancestor', `focus', or nil."
+reply with its matched rule.  THREAD-ROLE is `ancestor', `focus', or nil.
+When SEPARATOR is nil, omit the trailing entry divider line."
   (let* ((start (point))
          (outer-prefix prefix)
          (avatar-size (chirp-render--author-avatar-size))
@@ -1568,20 +1570,22 @@ reply with its matched rule.  THREAD-ROLE is `ancestor', `focus', or nil."
     ;; The avatar is content on the header line and a gutter on its wraps.
     (put-text-property header-start (1+ header-start) 'line-prefix outer-prefix)
     (let ((sep-start (point)))
-      (cond
-       ((eq thread-role 'ancestor)
-        (insert (if avatar-size
-                    (propertize " " 'display `(space :width (,(max 0 (/ (- avatar-size 2) 2)))))
-                  "")
-                (chirp-render--pixel-bar 'chirp-reply-rail 2 "│") "\n")
-        (when outer-prefix (put-text-property sep-start (point) 'line-prefix outer-prefix)))
-       ((or (eq thread-role 'focus) (not (and chirp-show-entry-separators (chirp-render--graphic-p))))
-        (insert "\n"))
-       (t
-        (insert (propertize " " 'display '(space :align-to (- right 1))
-                            'face 'chirp-entry-separator)
-                "\n")
-        (when outer-prefix (put-text-property sep-start (point) 'line-prefix outer-prefix)))))
+      (if (and separator
+               (not (memq thread-role '(ancestor focus)))
+               chirp-show-entry-separators
+               (chirp-render--graphic-p))
+          (progn
+            ;; Put the stretched rule in an evaporating overlay `after-string' so
+            ;; point on the separator line stays on a 1-cell space and never blinks
+            ;; or stretches the full horizontal rule.
+            (insert (propertize " " 'face 'chirp-entry-separator) "\n")
+            (let ((ov (make-overlay sep-start (1+ sep-start) nil t)))
+              (overlay-put ov 'evaporate t)
+              (overlay-put ov 'after-string
+                           (propertize " " 'display '(space :align-to (- right 1))
+                                       'face 'chirp-entry-separator)))
+            (when outer-prefix (put-text-property sep-start (point) 'line-prefix outer-prefix)))
+        (insert "\n")))
     (chirp-render-mark-entry start (point) tweet)
     (put-text-property meta-start (point) 'rear-nonsticky t)))
 
@@ -1617,6 +1621,21 @@ Indent the card with PREFIX."
 
 (add-hook 'chirp--before-render-hook #'chirp-render--reset-render-state)
 
+(defun chirp-render--strip-trailing-separator ()
+  "Remove a graphical entry separator immediately before point."
+  (let ((sep (- (point) 2)))
+    (when (and (>= sep (point-min))
+               (eq (char-after sep) ?\s)
+               (eq (char-after (1+ sep)) ?\n)
+               (eq (get-text-property sep 'face) 'chirp-entry-separator))
+      (delete-region sep (1+ sep))
+      (remove-text-properties sep (point) '(line-prefix nil))
+      (when-let* ((fit (get-text-property sep 'chirp-render--fit))
+                  (args (nth 3 fit)))
+        (setf (nth 3 fit)
+              (cons (car args)
+                    (plist-put (copy-sequence (cdr args)) :separator nil)))))))
+
 (defun chirp-render-insert-tweet-list
     (tweets &optional previous focus-id filtered thread-roles)
   "Insert TWEETS, continuing the adjacent reply chain ending at PREVIOUS.
@@ -1627,25 +1646,35 @@ THREAD-ROLES is an alist mapping tweet objects to `ancestor' or `focus'."
     (setq chirp-render--last-tweet previous
           chirp-render--reply-parents (make-hash-table :test #'equal))
     (when previous (chirp-render--index-parent previous chirp-render--reply-parents)))
-  (dolist (tweet tweets)
-    (let* ((role (cdr (assq tweet thread-roles)))
-           (key (or (plist-get tweet :reply-to-id)
-                    (when-let* ((conversation (plist-get tweet :conversation-id))
-                                (handle (plist-get tweet :reply-to-handle)))
-                      (cons conversation (downcase handle)))))
-           (parent (and key (gethash key chirp-render--reply-parents))))
-      (unless parent
-        (clrhash chirp-render--reply-parents))
-      (chirp-render-fit-entry
-       #'chirp-render--insert-tweet tweet
-       :prefix (and parent (not role) chirp-render-list-reply-prefix)
-       :reply-parent parent
-       :show-reply-context t
-       :article-mode (and focus-id (equal focus-id (plist-get tweet :id)) 'full)
-       :filtered-rule (cdr (assq tweet filtered))
-       :thread-role role)
-      (chirp-render--index-parent tweet chirp-render--reply-parents)
-      (setq chirp-render--last-tweet tweet))))
+  (let ((items
+         (cl-loop for tweet in tweets
+                  for role = (cdr (assq tweet thread-roles))
+                  for key = (or (plist-get tweet :reply-to-id)
+                                (when-let* ((conversation (plist-get tweet :conversation-id))
+                                            (handle (plist-get tweet :reply-to-handle)))
+                                  (cons conversation (downcase handle))))
+                  for parent = (and key (gethash key chirp-render--reply-parents))
+                  for grouped = (and parent (not role)
+                                     (not (and focus-id
+                                               (equal (plist-get parent :id) focus-id))))
+                  do (unless parent (clrhash chirp-render--reply-parents))
+                  do (chirp-render--index-parent tweet chirp-render--reply-parents)
+                  collect (list tweet role parent grouped))))
+    (when (nth 3 (car items))
+      (chirp-render--strip-trailing-separator))
+    (cl-loop for tail on items
+             for (tweet role parent _grouped) = (car tail)
+             for next-grouped = (nth 3 (cadr tail))
+             do (chirp-render-fit-entry
+                 #'chirp-render--insert-tweet tweet
+                 :prefix (and parent (not role) chirp-render-list-reply-prefix)
+                 :reply-parent parent
+                 :show-reply-context t
+                 :article-mode (and focus-id (equal focus-id (plist-get tweet :id)) 'full)
+                 :filtered-rule (cdr (assq tweet filtered))
+                 :thread-role role
+                 :separator (not next-grouped))
+             do (setq chirp-render--last-tweet tweet))))
 
 (defun chirp-render-append-tweet-list (buffer tail)
   "Append the new posts in TAIL to BUFFER, preserving point and reply context.
