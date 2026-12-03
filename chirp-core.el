@@ -19,6 +19,7 @@
 (require 'face-remap)
 
 (autoload 'chirp-x-session-key "chirp-x")
+(autoload 'chirp-help "chirp-actions" nil t)
 (autoload 'chirp-dispatch "chirp-actions" nil t)
 
 (declare-function chirp-open-url "chirp" (url &optional new-window))
@@ -557,7 +558,7 @@ When the view is no longer active or a minibuffer is open, call ON-INACTIVE."
     (define-key map (kbd "m") #'chirp-open-primary-media)
     (define-key map (kbd "D") #'chirp-media-download-at-point)
     (define-key map (kbd "x") #'chirp-dispatch)
-    (define-key map (kbd "?") #'chirp-dispatch)
+    (define-key map (kbd "?") #'chirp-help)
     (define-key map (kbd "o") #'chirp-browse-at-point)
     (define-key map (kbd "q") #'chirp-quit-current-buffer)
     map)

@@ -1555,28 +1555,73 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                                (plist-get entry :handle)))))
 
 (transient-define-prefix chirp-dispatch ()
-  "Show Chirp views, compose, and entry actions."
-  [["Go to" :pad-keys t
+  "Show additional Chirp actions."
+  [["Views"
     ("h" "Switch timeline" chirp-switch-timeline)
-    ("g a" "Pin timeline" chirp-add-timeline)
-    ("i" "Notifications" chirp-notifications)
+    ("p" "Pin timeline" chirp-add-timeline)
     ("b" "Bookmarks" chirp-bookmarks)
-    ("g l" "Likes" chirp-likes)
+    ("l" "Likes" chirp-likes)
     ("u" "Me" chirp-me)
     ("@" "Open profile" chirp-profile)
-    ("/" "Search" chirp-search)
     ("v" "Last sent post" chirp-open-last-sent
      :inapt-if (lambda () (not (and (cdr chirp-actions--last-sent)
                                     (equal (car chirp-actions--last-sent)
-                                           (or chirp-view-session (chirp-x-session-key)))))))
-    ("TAB" chirp-cycle-subview
+                                           (or chirp-view-session (chirp-x-session-key)))))))]
+   ["Lists & Moderation"
+    ("m" "My lists" chirp-list)
+    ("e" "Edit list" chirp-edit-list)
+    ("+" "List member (C-u removes)" chirp-add-to-list-at-point
+     :inapt-if (lambda () (not (chirp-actions--list-target-handle))))
+    ("k" chirp-toggle-block-at-point
+     :inapt-if (lambda () (or (not (chirp-actions--relationship-key))
+                              (chirp-actions--self-author-p (chirp-entry-at-point))))
+     :description (lambda ()
+                    (pcase (chirp-actions--relationship-state (chirp-actions--relationship-key))
+                      ('blocked "Unblock on X") ('unblocked "Block on X")
+                      ('pending "Updating block…") (_ "Block / Unblock on X"))))
+    ("z" chirp-toggle-mute-at-point
+     :inapt-if (lambda () (or (not (chirp-actions--relationship-key))
+                              (chirp-actions--self-author-p (chirp-entry-at-point))))
+     :description (lambda ()
+                    (pcase (chirp-actions--relationship-state (chirp-actions--relationship-key t))
+                      ('muted "Unmute on X") ('unmuted "Mute on X")
+                      ('pending "Updating mute…") (_ "Mute / Unmute on X"))))
+    ("d" "Delete post" chirp-delete-at-point
+     :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
+                            (or (not (eq (plist-get entry :kind) 'tweet))
+                                (eq (chirp-actions--post-owner entry) 'other)))))]
+   ["Rules & Account"
+    ("s" "Add mute rule" chirp-thread-add-spam-rule)
+    ("f" "Edit content rules" chirp-thread-edit-spam-rules)
+    ("i" "Sign in" chirp-login)
+    ("o" "Sign out" chirp-logout)
+    ("q" "Close menu" transient-quit-one)]]
+  ["Thread" :if (lambda () (eq (car-safe chirp--timeline-kind) 'thread))
+    ("r" "Replies" chirp-view-replies
+     :inapt-if (lambda () (eq chirp-thread--tab 'replies)))
+    ("Q" "Quote Tweets" chirp-view-quotes
+     :inapt-if (lambda () (eq chirp-thread--tab 'quotes)))
+    ("t" "Retweets" chirp-view-reposts
+     :inapt-if (lambda () (eq chirp-thread--tab 'reposts)))])
+
+(transient-define-prefix chirp-help ()
+  "Show direct shortcuts for the current Chirp view."
+  [["Navigate" :pad-keys t
+    ("n" "Next entry" chirp-next-entry)
+    ("p" "Previous entry" chirp-previous-entry)
+    ("N" "Load more" chirp-load-more)
+    ("g" "Refresh" chirp-refresh)
+    ("RET" "Open" chirp-open-at-point)
+    ("TAB" "Expand / next tab" chirp-toggle-expand-at-point)
+    ("<backtab>" chirp-cycle-subview
      :inapt-if (lambda () (not (chirp-subview-tab-p)))
      :description (lambda ()
                     (pcase chirp--timeline-kind
                       (`(search ,_ "Latest") "Top search results")
                       (`(search . ,_) "Latest search results")
                       (`(notifications . ,_) "Next notifications tab")
-                      (_ "Next view tab"))))]
+                      (_ "Next view tab"))))
+    ("q" "Close menu" transient-quit-one)]
    ["Post"
     ("c" "New post" chirp-compose-post)
     ("r" "Reply" chirp-reply-at-point
@@ -1598,12 +1643,8 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                                      (plist-get (chirp-entry-at-point) :bookmarked-p))
                                  "Remove bookmark" "Bookmark")))
     ("t" "Translate" chirp-translate-at-point
-     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p))))
-    ("d" "Delete post" chirp-delete-at-point
-     :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
-                            (or (not (eq (plist-get entry :kind) 'tweet))
-                                (eq (chirp-actions--post-owner entry) 'other)))))]
-   ["User"
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p))))]
+   ["User, Media & Views"
     ("a" "Author profile" chirp-open-author-at-point
      :inapt-if (lambda () (not (chirp-actions--handle-at-point t))))
     ("f" chirp-toggle-follow-user-at-point
@@ -1612,31 +1653,6 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
      :description (lambda ()
                     (pcase (chirp-actions--follow-state (chirp-entry-at-point))
                       ('following "Unfollow") ('requested "Cancel follow request") (_ "Follow"))))
-    ("k" chirp-toggle-block-at-point
-     :inapt-if (lambda () (or (not (chirp-actions--relationship-key))
-                              (chirp-actions--self-author-p (chirp-entry-at-point))))
-     :description (lambda ()
-                    (pcase (chirp-actions--relationship-state (chirp-actions--relationship-key))
-                      ('blocked "Unblock on X") ('unblocked "Block on X")
-                      ('pending "Updating block…") (_ "Block / Unblock on X"))))
-    ("z" chirp-toggle-mute-at-point
-     :inapt-if (lambda () (or (not (chirp-actions--relationship-key))
-                              (chirp-actions--self-author-p (chirp-entry-at-point))))
-     :description (lambda ()
-                    (pcase (chirp-actions--relationship-state (chirp-actions--relationship-key t))
-                      ('muted "Unmute on X") ('unmuted "Mute on X")
-                      ('pending "Updating mute…") (_ "Mute / Unmute on X"))))
-    ("+" "List member (C-u removes)" chirp-add-to-list-at-point
-     :inapt-if (lambda () (not (chirp-actions--list-target-handle))))]]
-  [["Thread" :pad-keys t
-    :if (lambda () (eq (car-safe chirp--timeline-kind) 'thread))
-    ("g r" "Replies" chirp-view-replies
-     :inapt-if (lambda () (eq chirp-thread--tab 'replies)))
-    ("g q" "Quote Tweets" chirp-view-quotes
-     :inapt-if (lambda () (eq chirp-thread--tab 'quotes)))
-    ("g t" "Retweets" chirp-view-reposts
-     :inapt-if (lambda () (eq chirp-thread--tab 'reposts)))]
-   ["Media & Links"
     ("m" "Open media" chirp-open-primary-media
      :inapt-if (lambda () (not (chirp-media-target-at-point))))
     ("D" "Download media" chirp-media-download-at-point
@@ -1646,15 +1662,10 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                             (not (and (eq (plist-get entry :kind) 'tweet)
                                       (car (chirp-tweet-candidate-urls entry)))))))
     ("o" "Open in browser" chirp-browse-at-point
-     :inapt-if (lambda () (not (chirp-browse-url-at-point))))]
-   ["Lists" :pad-keys t
-    ("g m" "My lists" chirp-list)
-    ("g e" "Edit list" chirp-edit-list)]
-   ["Settings" :pad-keys t
-    ("s m" "Add mute rule" chirp-thread-add-spam-rule)
-    ("s f" "Edit rules" chirp-thread-edit-spam-rules)
-    ("s i" "Sign in" chirp-login)
-    ("s o" "Sign out" chirp-logout)]])
+     :inapt-if (lambda () (not (chirp-browse-url-at-point))))
+    ("/" "Search" chirp-search)
+    ("i" "Notifications" chirp-notifications)
+    ("x" "More actions…" chirp-dispatch)]])
 
 (provide 'chirp-actions)
 

@@ -394,7 +394,7 @@
               (chirp-profile-open "alice" (current-buffer) 'likes))
             (goto-char (point-min))
             (search-forward "Quoted body")
-            (execute-kbd-macro (kbd "x l"))
+            (execute-kbd-macro (kbd "? l"))
             (should (equal write '("UnfavoriteTweet" "123")))
             (funcall reject "Rejected")
             (should (chirp-goto-entry-id "123"))
