@@ -2,7 +2,7 @@
 
 This file records user-visible Chirp changes from 2026-08-01 onward. Earlier history remains available in Git.
 
-## Unreleased
+## 0.1.0 — 2026-12-03
 
 ### Breaking Changes
 
@@ -15,9 +15,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 - Switch between Replies (`x g r`), Quote Tweets (`x g q`), and Retweets (`x g t`) in a thread.
 - Mute or unmute an account on X with `x z`.
-
 - Prefetch the focused timeline’s first page for manual refresh after an idle pause.
-
 - Native X signing (`X-Client-Transaction-Id`) across GraphQL, REST, and media upload endpoints, in-process GnuTLS Chromium cookie decryption, and `chirp-x-query-id-overrides` / `chirp-x-feature-overrides` / `chirp-x-field-toggle-overrides` for API rotations.
 - Dedicated per-account buffers for Home, Following, and pinned timelines (`x h` to switch, `x g a` to pin topics/lists/communities, `x g m` for owned/followed lists) with preserved reading position across switches.
 - Automatic pagination when scrolling near the end of timelines, bookmarks, searches, lists, profiles, threads, notifications, and follower lists (`chirp-auto-load-distance`, or `N` manually).
@@ -35,7 +33,6 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 ### Fixed
 
 - Keep point on the selected tab when switching thread or profile views.
-
 - Reuse the cached X transaction script when Emacs receives HTTP 304 instead of failing the action.
 - Show who the original post replied to when replying to it or quoting it.
 - Disable `url-automatic-caching` for authenticated X requests while still allowing the public X transaction script to use Emacs's HTTP cache.
