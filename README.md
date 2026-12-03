@@ -200,7 +200,7 @@ Run `M-x customize-group RET chirp` to see all options and faces. Run `M-x chirp
 
 ## X API notes
 
-Chirp can reuse the X transaction script from Emacs’s HTTP cache when the server returns `304 Not Modified`. You do not need to turn off `url-automatic-caching`.
+Chirp disables `url-automatic-caching` for authenticated X requests while still allowing Emacs’s HTTP cache to reuse the public X transaction script on `304 Not Modified`, so you do not need to turn off `url-automatic-caching`.
 
 If adding a bookmark returns HTTP 404, open the post on X to bookmark it; reading bookmarks still works in Chirp. If X rotates a GraphQL query ID, feature flag, or field toggle, override them with `chirp-x-query-id-overrides`, `chirp-x-feature-overrides`, and `chirp-x-field-toggle-overrides`.
 

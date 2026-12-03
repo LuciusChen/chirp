@@ -339,6 +339,7 @@ Call ON-SUCCESS with the decoded response body or ON-ERROR with a message."
    :accept (or accept "*/*")
    :timeout chirp-x-transaction--timeout
    :keepalive t
+   :allow-cache (equal stage "script")
    :on-response
    (lambda (status)
      (let ((result

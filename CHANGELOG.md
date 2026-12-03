@@ -38,6 +38,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 - Reuse the cached X transaction script when Emacs receives HTTP 304 instead of failing the action.
 - Show who the original post replied to when replying to it or quoting it.
+- Disable `url-automatic-caching` for authenticated X requests while still allowing the public X transaction script to use Emacs's HTTP cache.
 - Add vertical spacing between text and graphical media (inline images, link cards, X Article covers, avatar rows, and compose previews) without introducing blank lines or seams between image slices.
 - Preserve active minor modes across redraws (such as `text-scale-mode` and `visual-line-mode`), avoid prompting for block confirmation inside HTTP callbacks, and redraw only the affected post on like, repost, bookmark, and translation updates.
 - Reduce timeline bandwidth and redraw overhead by loading smaller thumbnails in feeds (keeping originals for full-screen viewing and downloads), fetching single quoted posts directly, caching media and credential lookups, and debouncing window-resize refits.
