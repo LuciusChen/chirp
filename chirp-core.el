@@ -825,12 +825,13 @@ revisited later."
     (run-hooks 'chirp--after-render-hook)))
 
 (defun chirp-open-paged-list
-    (buffer title refresh fetch key insert-row empty &optional prefetch kind cycle-subview)
+    (buffer title refresh fetch key insert-row empty &optional prefetch kind cycle-subview header)
   "Open BUFFER with TITLE and REFRESH for a cursor-paginated list.
 FETCH accepts success and error callbacks and a cursor.  KEY identifies
 each item, INSERT-ROW renders it, and EMPTY describes an empty list.
 Optional PREFETCH loads media for each new item in BUFFER.
-KIND identifies the view.  Optional CYCLE-SUBVIEW cycles subview tabs."
+KIND identifies the view.  Optional CYCLE-SUBVIEW cycles subview tabs.
+HEADER, when supplied, inserts a heading above the rows."
   (let ((token (chirp-begin-background-request buffer title))
         (seen (make-hash-table :test #'equal))
         rows cursor loading)
@@ -838,22 +839,26 @@ KIND identifies the view.  Optional CYCLE-SUBVIEW cycles subview tabs."
         ((redraw ()
            (let ((inhibit-read-only t))
              (erase-buffer)
+             (when header (funcall header))
              (mapc insert-row rows)
-             (when (bobp) (insert empty "\n"))))
+             (unless rows (insert empty "\n"))))
          (receive (items envelope)
            (when (chirp-request-current-p buffer token)
              (let* ((new (cl-loop for item in items for id = (funcall key item)
                                   unless (gethash id seen)
                                   collect item and do (puthash id t seen)))
+                    (had-rows rows)
                     (page cursor)
                     (next (chirp-backend-envelope-next-cursor envelope)))
                (setq rows (nconc rows new) loading nil)
                (with-current-buffer buffer
                  (cond
                   ((not page)
-                   (chirp-render-into-buffer buffer title refresh #'redraw)
-                   (chirp-display-buffer buffer t))
-                  ((chirp--entry-position-forward (point-min))
+                   (let ((anchor (and header (chirp--tab-anchor-at-point))))
+                     (chirp-render-into-buffer buffer title refresh #'redraw)
+                     (chirp-restore-point-anchor anchor))
+                   (unless header (chirp-display-buffer buffer t)))
+                  (had-rows
                    (let ((inhibit-read-only t))
                      (save-excursion (goto-char (point-max)) (mapc insert-row new))))
                   (t (redraw) (goto-char (point-min))))
@@ -866,7 +871,7 @@ KIND identifies the view.  Optional CYCLE-SUBVIEW cycles subview tabs."
                        chirp--cycle-subview-function cycle-subview
                        chirp--rerender-function (and prefetch #'redraw)))
                (cond ((and page (null cursor)) (chirp-set-status buffer "End of list" 'info))
-                     ((and page (null new))
+                     ((and page (null new) (not (eq (car-safe kind) 'thread)))
                       (chirp-set-status buffer "No new entries on this page · N continues" 'info))
                      (t (chirp-clear-status buffer)))
                (when prefetch (dolist (item new) (funcall prefetch item buffer))))))
@@ -1014,10 +1019,17 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
   (cond ((or (eq (car-safe kind) 'likes) (eq profile-mode 'likes)) :liked-p)
         ((eq kind 'bookmarks) :bookmarked-p)))
 
+(defun chirp--tab-anchor-at-point ()
+  "Return an anchor for the profile or thread tab at point."
+  (when-let* ((tab (get-text-property (point) 'chirp-profile-view-mode)))
+    (list :tab tab)))
+
 (defun chirp-capture-point-anchor ()
   "Return a stable anchor describing the current point location."
-  (if (get-text-property (point) 'chirp-replies-heading)
-      'chirp-replies-heading
+  (cond
+   ((chirp--tab-anchor-at-point))
+   ((get-text-property (point) 'chirp-replies-heading) 'chirp-replies-heading)
+   (t
     (if-let* ((entry-start (chirp--current-entry-start))
               (entry (get-text-property entry-start 'chirp-entry-item)))
         (let ((key (chirp-collection-state-key chirp--timeline-kind chirp--profile-view-mode)))
@@ -1031,12 +1043,14 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
                                                   (not (chirp--post-removed-p post key chirp-view-session)))
                                         return (plist-get post :id)))
             (list :entry-id (plist-get entry :id) :offset (- (point) entry-start))))
-      (list :position (point)))))
+      (list :position (point))))))
 
 (defun chirp-point-position-from-anchor (anchor)
   "Return a buffer position for ANCHOR, or nil when it cannot be restored."
   (cond
    ((null anchor) nil)
+   ((and (listp anchor) (plist-get anchor :tab))
+    (text-property-any (point-min) (point-max) 'chirp-profile-view-mode (plist-get anchor :tab)))
    ((eq anchor 'chirp-replies-heading)
     (text-property-any (point-min) (point-max) 'chirp-replies-heading t))
    ((and (listp anchor)
@@ -1950,6 +1964,7 @@ schedules an incremental redraw for TWEET-ID."
          (id (chirp-first-nonblank
               (chirp-get user "rest_id" "id_str" "id")
               (chirp-get legacy "id_str")))
+         (muting (chirp--user-relationship user "muting" :unknown))
          (blocking (chirp--user-relationship user "blocking" :unknown)))
     (when (or handle id name)
       (list :kind 'user
@@ -1986,6 +2001,7 @@ schedules an incremental redraw for TWEET-ID."
             :viewer-following-p (chirp--user-relationship user "following")
             :viewer-followed-by-p (chirp--user-relationship user "followed_by")
             :viewer-blocking-p (eq blocking t)
+            :mute-state (pcase muting ('t 'muted) ('nil 'unmuted))
             :block-state (pcase blocking ('t 'blocked) ('nil 'unblocked))
             :viewer-muting-p (chirp--user-relationship user "muting")
             :posts (chirp-coalesce
@@ -2332,6 +2348,7 @@ schedules an incremental redraw for TWEET-ID."
               :author-blue-verified-p (plist-get author-user :blue-verified-p)
               :author-avatar-url (plist-get author-user :avatar-url)
               :author-bio (plist-get author-user :bio)
+              :mute-state (plist-get author-user :mute-state)
               :block-state (plist-get author-user :block-state)
               :author-following-p (plist-get author-user :viewer-following-p)
               :author-self-p (plist-get author-user :self-p)

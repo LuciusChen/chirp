@@ -115,11 +115,6 @@
   "Face used for the horizontal line between entries."
   :group 'chirp)
 
-(defface chirp-thread-section
-  '((t :inherit (shadow bold)))
-  "Face used for thread section headings such as Replies."
-  :group 'chirp)
-
 (defface chirp-quoted-tweet-face
   '((t :inherit (bold font-lock-doc-face)))
   "Face used for quoted-tweet author names."
@@ -349,7 +344,10 @@ CURRENT-MODE marks the active entry."
   (when modes
     (insert (mapconcat
              (lambda (mode)
-               (propertize (format " %s " (capitalize (symbol-name mode)))
+               (propertize (format " %s " (pcase mode
+                                          ('quotes "Quote Tweets")
+                                          ('reposts "Retweets")
+                                          (_ (capitalize (symbol-name mode)))))
                            'face (if (eq mode current-mode)
                                      'chirp-profile-view-active-face
                                    'chirp-profile-view-inactive-face)
@@ -489,10 +487,10 @@ When ACTIVE is non-nil, emphasize the metric."
   "Insert TEXT using FACE and end the line."
   (insert (propertize text 'face face) "\n"))
 
-(defun chirp-render--insert-tweet-body (tweet &optional quoted)
-  "Insert the text and translation of TWEET, using a shorter preview if QUOTED."
+(defun chirp-render--insert-tweet-body (tweet &optional mode)
+  "Insert TWEET and its translation.  MODE is `full', `quote', or nil."
   (let* ((id (plist-get tweet :id))
-         (limit (and id (not (chirp--tweet-expanded-p tweet)) (if quoted 140 280)))
+         (limit (and id (pcase mode ('full nil) ('quote 140) (_ 280))))
          (text (or (plist-get tweet :text) ""))
          (end (length text))
          (trailing (and (> end 0) (get-text-property (1- end) 'chirp-link-url text)))
@@ -524,7 +522,7 @@ When ACTIVE is non-nil, emphasize the metric."
       (unless (string-empty-p text)
         (setq text (preview text (and limit (min limit (or (plist-get tweet :preview-length) limit)))))
         (chirp-render--insert-filled-text
-         (if (and quoted limit) (replace-regexp-in-string "[ \t\n\r]+" " " text t) text)))
+         (if (and (eq mode 'quote) limit) (replace-regexp-in-string "[ \t\n\r]+" " " text t) text)))
       (when translation
         (chirp-render--insert-face-text
          (if lang (format "Translation · %s" lang) "Translation") 'chirp-meta-face)
@@ -1486,13 +1484,13 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
                         'help-echo "RET: open profile  x +: list member"))))
 
 (cl-defun chirp-render--insert-tweet
-    (tweet &key prefix show-reply-context article-mode reply-parent filtered-rule
+    (tweet &key prefix show-reply-context expanded reply-parent filtered-rule
            thread-role (separator t))
   "Insert TWEET at point, optionally prefixed for thread rendering.
 
 Use PREFIX for indentation.  When SHOW-REPLY-CONTEXT is
 non-nil, show the reply target.  A string supplies context when no target
-handle is available.  ARTICLE-MODE controls full article rendering, and
+handle is available.  EXPANDED shows the full post and article, and
 REPLY-PARENT supplies the visible parent.  FILTERED-RULE labels a revealed
 reply with its matched rule.  THREAD-ROLE is `ancestor', `focus', or nil.
 When SEPARATOR is nil, omit the divider hairline and leave a blank line;
@@ -1506,11 +1504,7 @@ fused section divider)."
          (handle (plist-get tweet :author-handle))
          (retweeted-by (plist-get tweet :retweeted-by))
          (created-at (plist-get tweet :created-at))
-         (article-mode
-          (if (or (eq article-mode 'full)
-                  (chirp--tweet-expanded-p tweet))
-              'full
-            article-mode))
+         (expanded (or expanded (chirp--tweet-expanded-p tweet)))
          header-start
          meta-start)
     (when filtered-rule
@@ -1543,8 +1537,8 @@ fused section divider)."
             (insert "\n"))
         (when (stringp show-reply-context)
           (chirp-render--insert-face-text show-reply-context 'chirp-thread-reply-context-face))))
-    (chirp-render--insert-tweet-body tweet)
-    (if (and (eq article-mode 'full) (chirp-tweet-article-body tweet))
+    (chirp-render--insert-tweet-body tweet (and expanded 'full))
+    (if (and expanded (chirp-tweet-article-body tweet))
         (chirp-render--insert-article-body tweet prefix)
       (chirp-render--insert-article-card tweet prefix))
     (when-let* ((card (chirp-media-tweet-link-card tweet)))
@@ -1557,7 +1551,7 @@ fused section divider)."
                   prefix 'chirp-quote-border 'chirp-quoted-tweet-block-face
                   (lambda (quoted-prefix)
                     (chirp-render--insert-quoted-header quoted)
-                    (chirp-render--insert-tweet-body quoted t)
+                    (chirp-render--insert-tweet-body quoted (if (chirp--tweet-expanded-p quoted) 'full 'quote))
                     (chirp-render--insert-article-card quoted quoted-prefix t)
                     (chirp-render-insert-media-strip (plist-get quoted :media) quoted-prefix)
                     (when-let* ((qcard (chirp-media-tweet-link-card quoted)))
@@ -1658,7 +1652,7 @@ preceding entry's trailing blank line so a fused section divider replaces it."
 (defun chirp-render-insert-tweet-list
     (tweets &optional previous focus-id filtered thread-roles)
   "Insert TWEETS, continuing the adjacent reply chain ending at PREVIOUS.
-In a thread, FOCUS-ID identifies the post whose article opens in full.
+In a thread, FOCUS-ID identifies the post to show in full.
 FILTERED associates revealed tweets with their matched rule labels.
 THREAD-ROLES is an alist mapping tweet objects to `ancestor' or `focus'."
   (unless (and previous (eq previous chirp-render--last-tweet))
@@ -1690,7 +1684,7 @@ THREAD-ROLES is an alist mapping tweet objects to `ancestor' or `focus'."
                  :prefix (and parent (not role) chirp-render-list-reply-prefix)
                  :reply-parent parent
                  :show-reply-context (not direct-focus)
-                 :article-mode (and focus-id (equal focus-id (plist-get tweet :id)) 'full)
+                 :expanded (and focus-id (equal focus-id (plist-get tweet :id)))
                  :filtered-rule (cdr (assq tweet filtered))
                  :thread-role role
                  :separator (not next-grouped))
@@ -1705,49 +1699,35 @@ The first post in TAIL is the last previously displayed post."
         (goto-char (point-max))
         (chirp-render-insert-tweet-list (cdr tail) (car tail))))))
 
-(defun chirp-render--insert-section-heading (title face &optional prop value)
-  "Insert a centered section divider for TITLE in FACE.
-Optional PROP and VALUE are attached at the start of the divider line."
-  (if (and chirp-show-entry-separators (chirp-render--graphic-p))
-      (let* ((padded (concat "  " title "  "))
-             (half (/ (string-width padded) 2.0))
-             start trail)
-        (chirp-render--strip-trailing-separator t)
-        (setq start (point))
-        (insert (propertize " " 'face 'chirp-entry-separator))
-        (when prop
-          (put-text-property start (1+ start) prop value))
-        (let ((ov-left (make-overlay start (1+ start) nil t)))
-          (overlay-put ov-left 'evaporate t)
-          (overlay-put ov-left 'after-string
-                       (propertize " " 'display `(space :align-to (- center (,half . width)))
-                                   'face 'chirp-entry-separator)))
-        (insert "  " (propertize title 'face face) " ")
-        (setq trail (point))
-        (insert " ")
-        (let ((ov-right (make-overlay trail (1+ trail) nil t)))
-          (overlay-put ov-right 'evaporate t)
-          (overlay-put ov-right 'after-string
-                       (propertize " " 'display '(space :align-to (- right 1))
-                                   'face 'chirp-entry-separator)))
-        (insert (propertize "\n" 'line-spacing chirp-render-card-line-spacing)))
-    (let* ((rule (propertize "───" 'face 'chirp-reply-rail))
-           (label (concat rule "  " (propertize title 'face face) "  " rule))
-           (lead (propertize " "
-                             'display `(space :align-to (- center (,(/ (string-width label) 2.0) . width))))))
-      (when prop
-        (put-text-property 0 1 prop value lead))
-      (insert lead label (propertize "\n" 'line-spacing chirp-render-card-line-spacing)))))
-
-(defun chirp-render-insert-replies-heading ()
-  "Insert the centered heading separating a thread's focus post from replies."
-  (chirp-render--insert-section-heading
-   "Replies" 'chirp-thread-section 'chirp-replies-section-heading t))
-
 (defun chirp-render-insert-related-heading ()
   "Insert the centered heading for a thread's related tweets."
-  (chirp-render--insert-section-heading
-   "Related tweets" 'chirp-thread-related-context 'chirp-related-heading t))
+  (let ((title (propertize "Related tweets" 'face 'chirp-thread-related-context)))
+    (if (and chirp-show-entry-separators (chirp-render--graphic-p))
+        (let* ((padded (concat "  " title "  "))
+               (half (/ (string-width padded) 2.0))
+               start trail)
+          (chirp-render--strip-trailing-separator t)
+          (setq start (point))
+          (insert (propertize " " 'face 'chirp-entry-separator 'chirp-related-heading t))
+          (let ((ov-left (make-overlay start (1+ start) nil t)))
+            (overlay-put ov-left 'evaporate t)
+            (overlay-put ov-left 'after-string
+                         (propertize " " 'display `(space :align-to (- center (,half . width)))
+                                     'face 'chirp-entry-separator)))
+          (insert "  " title " ")
+          (setq trail (point))
+          (insert " ")
+          (let ((ov-right (make-overlay trail (1+ trail) nil t)))
+            (overlay-put ov-right 'evaporate t)
+            (overlay-put ov-right 'after-string
+                         (propertize " " 'display '(space :align-to (- right 1))
+                                     'face 'chirp-entry-separator)))
+          (insert (propertize "\n" 'line-spacing chirp-render-card-line-spacing)))
+      (let* ((rule (propertize "───" 'face 'chirp-reply-rail))
+             (label (concat rule "  " title "  " rule))
+             (lead (propertize " " 'chirp-related-heading t
+                               'display `(space :align-to (- center (,(/ (string-width label) 2.0) . width))))))
+        (insert lead label (propertize "\n" 'line-spacing chirp-render-card-line-spacing))))))
 
 (defun chirp-render-insert-filter-toggle (count expanded)
   "Insert the control for COUNT filtered replies, currently shown if EXPANDED."
@@ -1760,12 +1740,12 @@ Optional PROP and VALUE are attached at the start of the divider line."
                       'help-echo "RET or click to toggle filtered replies")
           "\n\n"))
 
-(defun chirp-render-insert-user-summary (user &optional profile-header)
-  "Insert USER's summary, using the profile layout when PROFILE-HEADER is non-nil."
-  (chirp-render-fit-entry #'chirp-render--insert-user-summary user profile-header))
+(defun chirp-render-insert-user-summary (user &optional layout)
+  "Insert USER using LAYOUT: t for profiles, compact for repost rows."
+  (chirp-render-fit-entry #'chirp-render--insert-user-summary user layout))
 
-(defun chirp-render--follow-control (user profile-header)
-  "Return USER's follow control for a list row or PROFILE-HEADER."
+(defun chirp-render--follow-control (user inline)
+  "Return USER's follow control with INLINE styling when requested."
   (when (and (plist-get user :handle) (not (plist-get user :self-p)))
     (let* ((following (plist-get user :viewer-following-p))
            (requested (plist-get user :follow-requested-p))
@@ -1773,8 +1753,8 @@ Optional PROP and VALUE are attached at the start of the divider line."
            (label (cond (following "Following") (requested "Requested")
                         (follows-you "Follow back")
                         (t "Follow"))))
-      (concat (propertize (if profile-header (format "[%s]" label) label)
-                          'face (if (and profile-header (or following requested))
+      (concat (propertize (if inline (format "[%s]" label) label)
+                          'face (if (and inline (or following requested))
                                     'chirp-profile-action-secondary-face
                                   'chirp-profile-action-face)
                           'chirp-profile-action 'toggle-follow
@@ -1783,57 +1763,59 @@ Optional PROP and VALUE are attached at the start of the divider line."
               (when (and following follows-you)
                 (propertize "  Mutuals" 'face 'chirp-profile-action-secondary-face))))))
 
-(defun chirp-render--insert-user-summary (user profile-header)
-  "Draw USER in a list row or as a PROFILE-HEADER."
-  (let* ((start (point))
+(defun chirp-render--insert-user-summary (user layout)
+  "Draw USER with the requested LAYOUT."
+  (let* ((profile-header (eq layout t))
+         (start (point))
          (avatar-size (chirp-render--author-avatar-size))
          (handle (plist-get user :handle))
          (url (plist-get user :profile-url))
-         (follow (chirp-render--follow-control user profile-header)))
+         (follow (chirp-render--follow-control user layout)))
     (chirp-render-insert-author (plist-get user :name) handle
                                 (plist-get user :avatar-url) (plist-get user :blue-verified-p)
                                 (and profile-header avatar-size (round (* 1.5 avatar-size))))
     (when (and profile-header handle url)
       (chirp-render--mark-url-region (- (point) 1 (length handle)) (point) url))
-    (when (and profile-header follow) (insert "  " follow))
+    (when (and layout follow) (insert "  " follow))
     (insert (if avatar-size
                 (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
               "\n"))
     (when-let* ((bio (plist-get user :bio)) ((not (string-empty-p bio))))
       (chirp-render--insert-filled-text bio))
-    (when (and follow (not profile-header)) (insert follow "\n"))
-    (pcase-dolist (`(,kind ,label ,key ,hint)
-                   '((following "Following" :following "RET: open following")
-                     (followers "Followers" :followers "RET: open followers")))
-      (when (eq kind 'followers) (insert "   "))
-      (let* ((count (chirp-format-count (plist-get user key)))
-             (text (if profile-header
-                       (concat (propertize count 'face 'bold) " " label)
-                     (propertize (concat label " " count) 'face 'chirp-action-metric-face))))
-        (when handle
-          (add-text-properties
-           0 (length text)
-           (list 'chirp-profile-list-kind kind 'chirp-profile-list-handle handle
-                 'mouse-face 'highlight 'pointer 'hand 'help-echo hint)
-           text))
-        (insert text)))
-    (insert "\n"
-            (propertize (format (if profile-header "%s posts" "Posts %s")
-                                (chirp-format-count (plist-get user :posts)))
-                        'face 'chirp-meta-face))
-    (when-let* ((joined (plist-get user :joined)))
-      (insert (propertize
-               (format " · Joined %s"
-                       (condition-case nil
-                           (format-time-string "%b %Y" (date-to-time joined))
-                         (error joined)))
-               'face 'chirp-meta-face)))
-    (insert "\n")
-    (when (and url (not (and profile-header handle)))
-      (let ((url-start (point)))
-        (insert (propertize url 'face 'link))
-        (chirp-render--mark-url-region url-start (point) url))
-      (insert "\n"))
+    (unless (eq layout 'compact)
+      (when (and follow (not layout)) (insert follow "\n"))
+      (pcase-dolist (`(,kind ,label ,key ,hint)
+                     '((following "Following" :following "RET: open following")
+                       (followers "Followers" :followers "RET: open followers")))
+        (when (eq kind 'followers) (insert "   "))
+        (let* ((count (chirp-format-count (plist-get user key)))
+               (text (if profile-header
+                         (concat (propertize count 'face 'bold) " " label)
+                       (propertize (concat label " " count) 'face 'chirp-action-metric-face))))
+          (when handle
+            (add-text-properties
+             0 (length text)
+             (list 'chirp-profile-list-kind kind 'chirp-profile-list-handle handle
+                   'mouse-face 'highlight 'pointer 'hand 'help-echo hint)
+             text))
+          (insert text)))
+      (insert "\n"
+              (propertize (format (if profile-header "%s posts" "Posts %s")
+                                  (chirp-format-count (plist-get user :posts)))
+                          'face 'chirp-meta-face))
+      (when-let* ((joined (plist-get user :joined)))
+        (insert (propertize
+                 (format " · Joined %s"
+                         (condition-case nil
+                             (format-time-string "%b %Y" (date-to-time joined))
+                           (error joined)))
+                 'face 'chirp-meta-face)))
+      (insert "\n")
+      (when (and url (not (and profile-header handle)))
+        (let ((url-start (point)))
+          (insert (propertize url 'face 'link))
+          (chirp-render--mark-url-region url-start (point) url))
+        (insert "\n")))
     (insert "\n")
     (unless profile-header
       (chirp-render-indent start (point) (chirp-render--author-prefix avatar-size))

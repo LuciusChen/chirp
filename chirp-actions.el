@@ -17,9 +17,12 @@
 
 (require 'chirp-x)
 (require 'chirp-render)
+(require 'chirp-media)
 (require 'chirp-spam-rules)
 (require 'chirp-timeline)
 (require 'chirp-thread)
+(declare-function vertico--candidate "ext:vertico" (&optional hl))
+
 (declare-function chirp-me "chirp" ())
 (declare-function chirp-profile "chirp" (handle))
 (declare-function chirp-logout "chirp" ())
@@ -36,6 +39,9 @@
 
 (defvar-local chirp-compose-target-handle nil
   "Target handle shown in the current Chirp compose buffer.")
+
+(defvar-local chirp-compose--parent-mention nil
+  "Styled @handle of the account the target post replied to.")
 
 (defvar-local chirp-compose-target-url nil
   "Target URL shown in the current Chirp compose buffer.")
@@ -76,8 +82,15 @@
 (defvar-local chirp-compose--count-cache nil
   "Modification tick and formatted character count of the current draft.")
 
-(defvar-local chirp-compose--mention-cache nil
-  "User completion results keyed by query in the current draft.")
+(defvar-local chirp-compose--mention nil
+  "Current completion (QUERY ROWS PENDING).
+PENDING is t during lookup, or the completion callback waiting for its result.")
+
+(defvar-local chirp-compose--source-authors nil
+  "Completion rows for authors in the view the draft was opened from.")
+
+(defvar-local chirp-compose--header-shortcuts nil
+  "Shortcut hints for this draft.")
 
 (defvar chirp-compose-mode-map
   (let ((map (make-sparse-keymap)))
@@ -88,7 +101,17 @@
     (define-key map (kbd "C-c C-a") #'chirp-compose-attach-image)
     (define-key map (kbd "C-c C-v") #'chirp-compose-paste-image)
     (define-key map (kbd "C-c C-d") #'chirp-compose-remove-image)
-    (define-key map (kbd "M-TAB") #'completion-at-point)
+    (define-key map (kbd "C-c C-l") #'chirp-compose-insert-post-link)
+    (define-key map (kbd "M-TAB") #'chirp-compose-complete-mention)
+    (define-key map [remap completion-at-point] #'chirp-compose-complete-mention)
+    (define-key map [remap indent-for-tab-command]
+                '(menu-item "" chirp-compose-complete-mention
+                            :filter (lambda (command)
+                                      (and (eq tab-always-indent 'complete)
+                                           (not (use-region-p))
+                                           (chirp-compose--mention-query)
+                                           command))))
+    (define-key map [chirp-mention-ready] #'chirp-compose--complete-current-mention)
     map)
   "Keymap for `chirp-compose-mode'.")
 
@@ -100,14 +123,16 @@
 
 (define-derived-mode chirp-compose-mode text-mode "Chirp-Compose"
   "Major mode for composing Chirp posts."
-  (setq-local header-line-format '(:eval (chirp-compose--header-line)))
+  (setq-local chirp-compose--header-shortcuts (chirp-compose--format-shortcuts)
+              header-line-format '(:eval (chirp-compose--header-line)))
   (add-hook 'kill-buffer-hook #'chirp-compose--cleanup-temp-attachments nil t)
   (setq-local require-final-newline nil)
   (setq-local line-spacing 0)
   (setq-local mode-line-process
               '(:eval (chirp-compose--count-label)))
-  (setq-local completion-ignore-case t)
-  (setq-local chirp-compose--mention-cache nil)
+  (setq-local completion-ignore-case t
+              completion-category-defaults
+              (cons '(chirp-mention (styles basic)) completion-category-defaults))
   (add-hook 'completion-at-point-functions
             #'chirp-compose-mention-completion-at-point nil t)
   (visual-line-mode 1))
@@ -125,57 +150,279 @@
                                (t label))))))
     (cdr chirp-compose--count-cache)))
 
+(defun chirp-compose--mention-bounds ()
+  "Return the bounds of the draft's @mention at or just before point."
+  (when (and chirp-compose-body-start-marker
+             (<= chirp-compose-body-start-marker (point) chirp-compose-body-end-marker))
+    (save-excursion
+      (save-restriction
+        (narrow-to-region chirp-compose-body-start-marker chirp-compose-body-end-marker)
+        (when (eq (char-after) ?@) (forward-char))
+        (skip-chars-forward "A-Za-z0-9_")
+        (save-match-data
+          (when (looking-back "\\(?:^\\|[^A-Za-z0-9_@]\\)\\(@[A-Za-z0-9_]+\\)"
+                              (line-beginning-position))
+            (cons (match-beginning 1) (point))))))))
+
 (defun chirp-compose--mention-query ()
   "Return the handle prefix at point when long enough for an X lookup."
-  (let ((body-start (and (markerp chirp-compose-body-start-marker)
-                         (marker-position chirp-compose-body-start-marker)))
-        (body-end (and (markerp chirp-compose-body-end-marker)
-                       (marker-position chirp-compose-body-end-marker))))
-    (when (and body-start body-end (<= body-start (point) body-end))
-      (save-restriction
-        (narrow-to-region body-start body-end)
-        (save-match-data
-          (when (and (looking-back "\\(?:\\`\\|[^A-Za-z0-9_@]\\)@\\([A-Za-z0-9_]+\\)"
-                                   (point-min))
-                     (>= (- (point) (match-beginning 1)) 2))
-            (buffer-substring-no-properties (match-beginning 1) (point))))))))
+  (when-let* ((bounds (chirp-compose--mention-bounds))
+              (start (1+ (car bounds)))
+              ((>= (- (point) start) 2)))
+    (buffer-substring-no-properties start (point))))
 
-(defun chirp-compose-mention-completion-at-point ()
-  "Offer handle candidates as they arrive, using the active completion UI."
-  (when-let* ((query (chirp-compose--mention-query)))
-    (let ((entry (assoc-string query chirp-compose--mention-cache t)))
-      (unless entry
-        (let ((prefix (seq-find (lambda (cached)
-                                  (and (cdr cached) (string-prefix-p (car cached) query t)))
-                                chirp-compose--mention-cache))
-              (buffer (current-buffer)))
-          (setq entry (cons query (cdr prefix)))
-          (push entry chirp-compose--mention-cache)
-          (run-at-time
-           0.12 nil
-           (lambda ()
-             (when (buffer-live-p buffer)
-               (with-current-buffer buffer
-                 (if (not (equal query (chirp-compose--mention-query)))
-                     (setq chirp-compose--mention-cache (delq entry chirp-compose--mention-cache))
-                   (chirp-backend-search-users
-                    query
-                    (lambda (users _) (setcdr entry users))
-                    (lambda (reason)
-                      (when (buffer-live-p buffer)
-                        (with-current-buffer buffer
-                          (setq chirp-compose--mention-cache
-                                (delq entry chirp-compose--mention-cache))))
-                      (message "Mention lookup: %s" reason))))))))))
-      (list (- (point) (length query)) (point)
-            (completion-table-dynamic
-             (lambda (_) (delq nil (mapcar (lambda (user) (plist-get user :handle)) (cdr entry)))))
-            :annotation-function
-            (lambda (handle)
-              (when-let* ((user (seq-find (lambda (u) (equal handle (plist-get u :handle))) (cdr entry)))
-                          (name (plist-get user :name)))
-                (concat "  " name)))
-            :exclusive 'no))))
+(defun chirp-compose--collect-authors (source target)
+  "Collect authors from TARGET and the posts displayed in SOURCE."
+  (let (rows)
+    (cl-flet ((add (post)
+                (when-let* ((handle (plist-get post :author-handle)))
+                  (push (list handle (or (plist-get post :author-name) handle)) rows))))
+      (when-let* ((window (get-buffer-window source)))
+        (with-current-buffer source
+          (save-restriction
+            (narrow-to-region (window-start window) (window-end window t))
+            (add (get-text-property (point-min) 'chirp-entry-item))
+            (chirp-map-buffer-entries source (lambda (post)
+                                               (add post)
+                                               (add (plist-get post :quoted-tweet))) 'tweet))))
+      (add target))
+    (seq-uniq rows (lambda (a b) (string-equal-ignore-case (car a) (car b))))))
+
+(defun chirp-compose--mention-match-p (input row)
+  "Return non-nil if INPUT appears in the handle or name in ROW."
+  (let ((case-fold-search t) (pattern (regexp-quote input)))
+    (or (string-match-p pattern (car row)) (string-match-p pattern (cadr row)))))
+
+(defun chirp-compose--mention-entry (query &optional immediate)
+  "Look up QUERY, skipping the typing delay when IMMEDIATE."
+  (let* ((previous chirp-compose--mention)
+         (same (equal query (car previous))))
+    (if (and same (nth 2 previous)) previous
+      (let* ((buffer (current-buffer))
+             (local (seq-filter (apply-partially #'chirp-compose--mention-match-p query)
+                                chirp-compose--source-authors))
+             (entry (if same previous
+                      (list query (or (and previous (string-prefix-p (car previous) query t)
+                                           (cadr previous)) local) nil))))
+        (setq chirp-compose--mention entry)
+        (setf (nth 2 entry) t)
+        (cl-labels
+            ((finish (users _)
+               (when (and (buffer-live-p buffer)
+                          (eq entry (buffer-local-value 'chirp-compose--mention buffer)))
+                 (with-current-buffer buffer
+                   (let ((waiter (nth 2 entry)))
+                     (setf (cadr entry)
+                           (append local (cl-loop for user in users for h = (plist-get user :handle)
+                                                  when (and h (not (assoc-string h local t)))
+                                                  collect (list h (or (plist-get user :name) h))))
+                           (nth 2 entry) nil)
+                     (when (functionp waiter) (funcall waiter))))))
+             (lookup ()
+               (when (and (buffer-live-p buffer)
+                          (eq entry (buffer-local-value 'chirp-compose--mention buffer)))
+                 (with-current-buffer buffer
+                   (if (equal query (chirp-compose--mention-query))
+                       (chirp-backend-search-users
+                        query #'finish (lambda (reason) (finish nil nil)
+                                         (message "Mention lookup: %s" reason)))
+                     (setq chirp-compose--mention nil))))))
+          (if (or immediate same) (lookup) (run-at-time 0.12 nil #'lookup)))
+        entry))))
+
+(defun chirp-compose--complete-current-mention ()
+  "Complete the current mention using the results already at hand."
+  (interactive)
+  (let ((completion-at-point-functions
+         (list (apply-partially #'chirp-compose-mention-completion-at-point chirp-compose--mention))))
+    (completion-at-point)))
+
+;;;###autoload
+(defun chirp-compose-complete-mention ()
+  "Complete a visible account at point or wait for X search results."
+  (interactive)
+  (let* ((query (chirp-compose--mention-query))
+         (entry (and query (chirp-compose--mention-entry query t))))
+    (cond
+     ((not query) (completion-at-point))
+     ((or (not (nth 2 entry))
+          (seq-some (apply-partially #'chirp-compose--mention-match-p query)
+                    chirp-compose--source-authors))
+      (chirp-compose--complete-current-mention))
+     (t
+      (let ((buffer (current-buffer)) (window (selected-window))
+            (session (chirp-x-session-key)) (pos (point)) (tick (buffer-chars-modified-tick)))
+        (message "Searching X for @%s…" query)
+        (setf (nth 2 entry)
+              (lambda ()
+                (chirp-defer-in-view
+                 (lambda ()
+                   ;; Completion frontends display their popup after a command.
+                   (if (cadr entry)
+                       (push '(no-record . chirp-mention-ready) unread-command-events)
+                     (message "No matching X accounts for @%s" query)))
+                 :window window :buffer buffer :session session
+                 :check (lambda () (and (= pos (point)) (= tick (buffer-chars-modified-tick))
+                                        (not buffer-read-only)))))))))))
+
+(defun chirp-compose--mention-table (entry)
+  "Complete to a handle in ENTRY by account name or handle."
+  (lambda (input pred action)
+    (pcase action
+      ('metadata `(metadata (category . chirp-mention) (display-sort-function . identity)
+                            (affixation-function
+                             . ,(lambda (cands)
+                                  (cl-loop for handle in cands for row = (assoc-string handle (cadr entry) t)
+                                           collect (list handle "@"
+                                                         (when row (concat "  " (propertize (cadr row) 'face 'chirp-author-face)))))))))
+      ((or 'nil 't 'lambda)
+       ;; A frontend keeps its table as the user types or backspaces.
+       (when-let* ((query (chirp-compose--mention-query))
+                   ((not (string-equal-ignore-case query (car entry)))))
+         (setq entry (chirp-compose--mention-entry query)))
+       (let* ((from-x (and (not (nth 2 entry)) (string-equal-ignore-case input (car entry))))
+              (handles (cl-loop for row in (cadr entry) for handle = (car row)
+                                when (and (or from-x (chirp-compose--mention-match-p input row))
+                                          (or (not pred) (funcall pred handle)))
+                                collect handle)))
+         (setq handles (delete-dups handles))
+         (cond
+          ((eq action t) handles)
+          ((eq action 'lambda) (member input handles))
+          ((null (cdr handles)) (or (equal input (car handles)) (car handles)))
+          (t (let ((prefix (try-completion "" handles)))
+               (if (string-prefix-p input prefix t) prefix input)))))))))
+
+(defun chirp-compose-mention-completion-at-point (&optional entry)
+  "Offer handles at point, using ENTRY when completing a finished lookup."
+  (when-let* ((query (chirp-compose--mention-query))
+              (entry (if entry (and (equal query (car entry)) entry)
+                       (chirp-compose--mention-entry query))))
+    (list (- (point) (length query)) (point) (chirp-compose--mention-table entry)
+          :exclusive 'no)))
+
+(defun chirp-compose--post-text (tweet)
+  "Return the full locally available text of TWEET for preview."
+  (or (chirp-first-nonblank (plist-get tweet :text))
+      (chirp-compose--target-media-summary tweet)
+      (car (chirp-tweet-candidate-urls tweet))))
+
+(defun chirp-compose--preview-post (choices)
+  "Return the highlighted post from minibuffer CHOICES."
+  (or (when-let* ((window (get-buffer-window "*Completions*"))
+                  ((eq (buffer-local-value 'completion-reference-buffer (window-buffer window))
+                       (current-buffer))))
+        (get-text-property (window-point window) 'chirp-post (window-buffer window)))
+      (cdr (assoc
+            (if (and (bound-and-true-p vertico--input) (fboundp 'vertico--candidate))
+                (vertico--candidate)
+              (car (completion-all-sorted-completions)))
+            choices))
+      (and (string-empty-p (minibuffer-contents-no-properties)) (cdar choices))))
+
+(defun chirp-compose--pick-post (choices table handle)
+  "Read a post from HANDLE using CHOICES and completion TABLE."
+  (let (preview last scroll-window)
+    (cl-labels
+        ((show ()
+           (let ((tweet (chirp-compose--preview-post choices)))
+             (unless (eq tweet last)
+               (setq last tweet)
+               (with-current-buffer preview
+                 (let ((inhibit-read-only t))
+                   (erase-buffer)
+                   (when tweet
+                     (when-let* ((name (chirp-first-nonblank (plist-get tweet :author-name))))
+                       (insert (propertize name 'face 'chirp-author-face) " "))
+                     (insert (propertize (concat "@" (plist-get tweet :author-handle))
+                                         'face 'chirp-handle-face)
+                             "\n\n" (chirp-compose--post-text tweet)))
+                   (goto-char (point-min))))
+               (when-let* ((win (get-buffer-window preview)))
+                 (set-window-start win 1)))))
+         (close ()
+           (when (buffer-live-p preview)
+             (quit-windows-on preview)
+             (kill-buffer preview)
+             (setq minibuffer-scroll-window scroll-window))
+           (setq preview nil last nil))
+         (toggle ()
+           (interactive)
+           (if preview
+               (progn (remove-hook 'post-command-hook #'show t) (close))
+             (setq preview (generate-new-buffer "*Chirp post preview*"))
+             (with-current-buffer preview (special-mode) (visual-line-mode 1))
+             (setq scroll-window minibuffer-scroll-window
+                   minibuffer-scroll-window
+                   (display-buffer-in-side-window preview '((side . right))))
+             (add-hook 'post-command-hook #'show 90 t)
+             (show))))
+      (unwind-protect
+          (minibuffer-with-setup-hook
+              (lambda ()
+                (use-local-map (make-composed-keymap
+                                (define-keymap "C-c C-p" #'toggle) (current-local-map))))
+            (cdr (assoc (completing-read (format "Post from @%s (C-c C-p preview): " handle)
+                                         table nil t)
+                        choices)))
+        (close)))))
+
+(defun chirp-compose--read-post (handle tweets)
+  "Choose one of HANDLE's posts from TWEETS, newest first."
+  (let* ((own (seq-filter (lambda (tweet)
+                            (chirp-same-handle-p handle (plist-get tweet :author-handle)))
+                          tweets))
+         (recent (cl-stable-sort own (lambda (a b) (time-less-p b a))
+                                 :key (lambda (tweet)
+                                        (if-let* ((date (plist-get tweet :created-at)))
+                                            (date-to-time date) 0))))
+         (choices
+          (cl-loop for tweet in recent for n from 1
+                   for url = (car (chirp-tweet-candidate-urls tweet))
+                   when url collect
+                   (cons (propertize
+                          (format "%02d  %s  %s" n
+                                  (if-let* ((date (plist-get tweet :created-at)))
+                                      (chirp-render-timestamp date) "")
+                                  (truncate-string-to-width
+                                   (string-clean-whitespace (chirp-compose--post-text tweet))
+                                   100 nil nil "…"))
+                          'chirp-post tweet)
+                         tweet))))
+    (unless choices (user-error "No recent posts by @%s" handle))
+    (chirp-compose--pick-post
+     choices (lambda (string pred action)
+               (if (eq action 'metadata)
+                   '(metadata (display-sort-function . identity))
+                 (complete-with-action action choices string pred)))
+     handle)))
+
+;;;###autoload
+(defun chirp-compose-insert-post-link ()
+  "Replace the @mention at point with a link to one of that account's posts."
+  (interactive)
+  (barf-if-buffer-read-only)
+  (let* ((bounds (or (chirp-compose--mention-bounds)
+                     (user-error "Place point on an @handle in the draft")))
+         (handle (buffer-substring-no-properties (1+ (car bounds)) (cdr bounds)))
+         (draft (current-buffer)) (window (selected-window))
+         (session (chirp-x-session-key)) (tick (buffer-chars-modified-tick)))
+    (message "Loading posts from @%s…" handle)
+    (chirp-backend-user-posts
+     handle
+     (lambda (tweets _envelope)
+       (chirp-defer-in-view
+        (lambda ()
+          (when-let* ((tweet (chirp-compose--read-post handle tweets))
+                      ((eq (current-buffer) draft)) ((= tick (buffer-chars-modified-tick))))
+            (atomic-change-group
+              (delete-region (car bounds) (cdr bounds))
+              (goto-char (car bounds))
+              (insert (car (chirp-tweet-candidate-urls tweet))))))
+        :window window :buffer draft :session session
+        :check (lambda () (and (not buffer-read-only) (= tick (buffer-chars-modified-tick))
+                               (<= (car bounds) (point) (cdr bounds))))))
+     #'chirp-actions--show-error)))
 
 (defun chirp-actions--tweet-at-point (&optional listed)
   "Return the tweet at point, using the enclosing entry when LISTED is non-nil."
@@ -399,94 +646,109 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   (interactive)
   (chirp-actions--set-follow (not (chirp-actions--follow-state (chirp-entry-at-point)))))
 
-(defvar chirp-actions--block-states (make-hash-table :test #'equal)
+(defvar chirp-actions--relationship-states (make-hash-table :test #'equal)
   "Confirmed or pending changes keyed by view session and author handle.")
 
 (defvar chirp-actions--last-sent nil
   "Cons of (SESSION . TWEET-ID) for the most recent confirmed post.")
 
 (defun chirp-actions-reset-session ()
-  "Clear per-session action state and cached block overrides."
-  (chirp-cache-clear chirp-actions--block-states)
+  "Clear per-session action and relationship state."
+  (chirp-cache-clear chirp-actions--relationship-states)
   (setq chirp-actions--last-sent nil))
 
-(defun chirp-actions--block-state (key)
-  "Return the most recent block state for the author at point with KEY."
-  (gethash key chirp-actions--block-states (plist-get (chirp-entry-at-point) :block-state)))
+(defun chirp-actions--relationship-state (key)
+  "Return the cached or displayed relationship state for KEY."
+  (gethash key chirp-actions--relationship-states
+           (plist-get (chirp-entry-at-point) (nth 2 key))))
 
-(defun chirp-actions--block-key ()
-  "Return the session and author handle at point, or nil for a non-author row."
+(defun chirp-actions--relationship-key (&optional mute)
+  "Return the MUTE or block cache key for the author at point."
   (when-let* ((handle (chirp-actions--handle-at-point t)))
-    (cons chirp-view-session (downcase handle))))
+    (list chirp-view-session (downcase handle) (if mute :mute-state :block-state))))
 
 ;;;###autoload
 (defun chirp-toggle-block-at-point ()
   "Toggle the block on the author at point after confirmation."
   (interactive)
-  (let* ((key (or (chirp-actions--block-key) (user-error "No author at point")))
-         (handle (cdr key))
+  (chirp-actions--toggle-relationship nil))
+
+;;;###autoload
+(defun chirp-toggle-mute-at-point ()
+  "Toggle the mute on the author at point after confirmation."
+  (interactive)
+  (chirp-actions--toggle-relationship t))
+
+(defun chirp-actions--toggle-relationship (mute)
+  "Toggle account muting when MUTE is non-nil, otherwise blocking."
+  (let* ((key (or (chirp-actions--relationship-key mute) (user-error "No author at point")))
+         (handle (cadr key))
+         (verb (if mute "Mute" "Block"))
+         (undo (if mute "Unmute" "Unblock"))
+         (on (if mute 'muted 'blocked))
+         (off (if mute 'unmuted 'unblocked))
          (session (chirp-actions--write-session))
          (generation chirp--session-generation)
          (buffer (current-buffer))
          (window (selected-window))
-         (previous (gethash key chirp-actions--block-states))
-         (state (chirp-actions--block-state key)))
+         (previous (gethash key chirp-actions--relationship-states))
+         (state (chirp-actions--relationship-state key)))
     (if (eq state 'pending)
-        (message "Updating block for @%s…" handle)
+        (message "Updating %s for @%s…" (downcase verb) handle)
       (cl-labels
           ((restore ()
              (when (= generation chirp--session-generation)
                (if previous
-                   (chirp-cache-put key previous chirp-actions--block-states)
-                 (remhash key chirp-actions--block-states))))
+                   (chirp-cache-put key previous chirp-actions--relationship-states)
+                 (remhash key chirp-actions--relationship-states))))
            (fail (reason)
              (restore)
              (chirp-actions--show-error reason))
            (submit (unblock)
              (if (not (equal session (chirp-x-session-key)))
                  (progn (fail "X account changed") nil)
-               (chirp-cache-put key 'pending chirp-actions--block-states)
+               (chirp-cache-put key 'pending chirp-actions--relationship-states)
                (chirp-actions--perform
-                (list (if unblock "unblock" "block") handle)
+                (list (downcase (if unblock undo verb)) handle)
                 (lambda (_data _envelope)
                   (when (= generation chirp--session-generation)
-                    (chirp-cache-put key (if unblock 'unblocked 'blocked)
-                                     chirp-actions--block-states))
+                    (chirp-cache-put key (if unblock off on)
+                                     chirp-actions--relationship-states))
                   (chirp-timeline-reload-primary)
                   (when (and (eq buffer (window-buffer (selected-window)))
                              (not (chirp--persistent-timeline-buffer-p buffer))
                              (buffer-live-p buffer))
                     (with-current-buffer buffer
                       (when chirp--refresh-function (funcall chirp--refresh-function))))
-                  (message "%s @%s on X." (if unblock "Unblocked" "Blocked") handle))
+                  (message "%s @%s on X." (capitalize (symbol-name (if unblock off on))) handle))
                 #'fail session)
                t))
            (prompt-and-submit (current)
-             (let ((unblock (eq current 'blocked))
+             (let ((unblock (eq current on))
                    submitted)
                (unwind-protect
                    (cond
                     ((not (equal session (chirp-x-session-key)))
                      (chirp-actions--show-error "X account changed"))
-                    ((y-or-n-p (format "%s @%s on X? " (if unblock "Unblock" "Block") handle))
+                    ((y-or-n-p (format "%s @%s on X? " (if unblock undo verb) handle))
                      (setq submitted (submit unblock))))
                  (unless submitted (restore)))))
            (confirm-and-submit (current &optional async)
              (if async
-                 (let ((unblock (eq current 'blocked)))
+                 (let ((unblock (eq current on)))
                    (chirp-defer-in-view
                     (lambda () (prompt-and-submit current))
                     :window window :buffer buffer :session session
-                    :check (lambda () (equal key (chirp-actions--block-key)))
+                    :check (lambda () (equal key (chirp-actions--relationship-key mute)))
                     :on-inactive
                     (lambda ()
                       (if (and (= generation chirp--session-generation)
                                (equal session (chirp-x-session-key)))
                           (progn
-                            (chirp-cache-put key current chirp-actions--block-states)
+                            (chirp-cache-put key current chirp-actions--relationship-states)
                             (when (buffer-live-p buffer)
-                              (message "Confirm %s @%s from the Chirp view."
-                                       (if unblock "unblocking" "blocking") handle)))
+                              (message "Confirm %s for @%s from the Chirp view."
+                                       (downcase (if unblock undo verb)) handle)))
                         (restore)
                         (unless (equal session (chirp-x-session-key))
                           (chirp-actions--show-error "X account changed"))))))
@@ -494,9 +756,9 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
         (condition-case err
             (if state
                 (confirm-and-submit state)
-              (chirp-cache-put key 'pending chirp-actions--block-states)
-              (chirp-backend-block-state
-               handle
+              (chirp-cache-put key 'pending chirp-actions--relationship-states)
+              (chirp-backend-relationship-state
+               handle mute
                (lambda (current) (confirm-and-submit current t))
                #'fail))
           (error (fail (error-message-string err))))))))
@@ -552,7 +814,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (chirp-browse-externally chirp-compose-target-url)
     (user-error "No target URL for this draft")))
 
-(defconst chirp-compose--header-shortcuts
+(defun chirp-compose--format-shortcuts ()
+  "Format the compose header shortcuts when opening a draft."
   (concat
    " "
    (mapconcat
@@ -560,10 +823,10 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (concat (propertize (car pair) 'face 'help-key-binding)
               " "
               (propertize (cdr pair) 'face 'shadow)))
-    '(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach")
-      ("C-c C-v" . "paste") ("M-TAB" . "mention"))
-    "  "))
-  "Pre-rendered shortcut hint shown in the compose buffer header line.")
+    `(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach")
+      ("C-c C-v" . "paste") (,(if (eq tab-always-indent 'complete) "TAB" "M-TAB") . "mention")
+      ("C-c C-l" . "post link"))
+    "  ")))
 
 (defun chirp-compose--header-line ()
   "Return the header-line string for the current compose buffer."
@@ -613,12 +876,13 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                             'help-echo (format "Click to open %s" chirp-compose-target-url))
               heading))
            (inner-nl (propertize "\n" 'line-height t))
-           (body-lines
-            (when chirp-compose--target-preview
-              (mapcar (lambda (line) (propertize (concat bar line) 'wrap-prefix bar))
-                      (split-string chirp-compose--target-preview "\n"))))
-           (card (concat (propertize (concat bar header-line) 'wrap-prefix bar)
-                         (when body-lines (concat inner-nl (string-join body-lines inner-nl)))
+           (context (when (and (eq chirp-compose-kind 'quote) chirp-compose--parent-mention)
+                      (concat (propertize "Replying to " 'face 'chirp-meta-face)
+                              chirp-compose--parent-mention)))
+           (lines (append (delq nil (list header-line context))
+                          (and chirp-compose--target-preview (split-string chirp-compose--target-preview "\n"))))
+           (card (concat (mapconcat (lambda (line) (propertize (concat bar line) 'wrap-prefix bar))
+                                    lines inner-nl)
                          "\n")))
       (add-face-text-property 0 (length card) 'chirp-quoted-tweet-block-face 'append card)
       card)))
@@ -629,7 +893,10 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
         (target (if chirp-compose-target-handle
                     (propertize (concat "@" chirp-compose-target-handle) 'face 'chirp-handle-face)
                   (propertize (or chirp-compose-target-id "post") 'face 'chirp-meta-face))))
-    (concat rule " " (propertize prefix 'face 'chirp-thread-reply-context-face) target " " rule)))
+    (concat rule " " (propertize prefix 'face 'chirp-thread-reply-context-face) target
+            (when (and (eq chirp-compose-kind 'reply) chirp-compose--parent-mention)
+              (concat " and " chirp-compose--parent-mention))
+            " " rule)))
 
 (defun chirp-compose--attachments-string ()
   "Return the read-only attachment section, or nil when none are attached."
@@ -1009,6 +1276,7 @@ When TWEET is non-nil, use it as the reply or quote target."
     (user-error (if (eq kind 'reply) "Replies are restricted on this post"
                   "This protected post cannot be quoted")))
   (let* ((source (chirp-compose--source-buffer))
+         (source-authors (chirp-compose--collect-authors source tweet))
          (session (with-current-buffer source (chirp-actions--write-session)))
          (buffer (generate-new-buffer "*chirp compose*")))
     (pop-to-buffer buffer chirp-compose--display-action)
@@ -1018,6 +1286,12 @@ When TWEET is non-nil, use it as the reply or quote target."
                   chirp-compose-kind kind
                   chirp-compose-target-id (plist-get tweet :id)
                   chirp-compose-target-handle (plist-get tweet :author-handle)
+                  chirp-compose--parent-mention
+                  (when-let* ((parent (plist-get tweet :reply-to-handle)))
+                    (unless (and (eq kind 'reply)
+                                 (or (chirp-same-handle-p parent chirp-compose-target-handle)
+                                     (chirp-same-handle-p parent (chirp-backend-viewer-handle))))
+                      (propertize (concat "@" parent) 'face 'chirp-handle-face)))
                   chirp-compose-target-url (plist-get tweet :url)
                   chirp-compose--target-author-label
                   (when-let* ((name (chirp-first-nonblank (plist-get tweet :author-name))))
@@ -1036,6 +1310,7 @@ When TWEET is non-nil, use it as the reply or quote target."
                   chirp-compose--target-media-summary (chirp-compose--target-media-summary tweet)
                   chirp-compose--notice nil
                   chirp-compose-source-buffer source
+                  chirp-compose--source-authors source-authors
                   chirp-compose-attachments nil
                   chirp-compose-temp-attachments nil
                   chirp-compose-sending nil)
@@ -1265,34 +1540,36 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
 
 (transient-define-prefix chirp-dispatch ()
   "Show Chirp views, compose, and entry actions."
-  [["Views"
+  [["Go to" :pad-keys t
     ("h" "Switch timeline" chirp-switch-timeline)
-    ("s" "Add timeline" chirp-add-timeline)
+    ("g a" "Pin timeline" chirp-add-timeline)
     ("i" "Notifications" chirp-notifications)
     ("b" "Bookmarks" chirp-bookmarks)
-    ("L" "Likes" chirp-likes)
+    ("g l" "Likes" chirp-likes)
     ("u" "Me" chirp-me)
     ("@" "Open profile" chirp-profile)
-    ("M" "My lists" chirp-list)
     ("/" "Search" chirp-search)
-    ("TAB" chirp-cycle-subview
+    ("v" "Last sent post" chirp-open-last-sent
+     :inapt-if (lambda () (not (and (cdr chirp-actions--last-sent)
+                                    (equal (car chirp-actions--last-sent)
+                                           (or chirp-view-session (chirp-x-session-key)))))))
+    ("RET" "Open" chirp-open-at-point)
+    ("TAB" "Expand / next tab" chirp-toggle-expand-at-point)
+    ("<backtab>" chirp-cycle-subview
      :inapt-if (lambda () (not (chirp-subview-tab-p)))
      :description (lambda ()
                     (pcase chirp--timeline-kind
                       (`(search ,_ "Latest") "Top search results")
                       (`(search . ,_) "Latest search results")
                       (`(notifications . ,_) "Next notifications tab")
-                      (_ "Next view tab"))))]
+                      (_ "Next view tab"))))
+    ("q" "Close menu" transient-quit-one)]
    ["Post"
     ("c" "New post" chirp-compose-post)
     ("r" "Reply" chirp-reply-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'reply))))
     ("Q" "Quote" chirp-quote-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'quote))))
-    ("v" "View last sent" chirp-open-last-sent
-     :inapt-if (lambda () (not (and (cdr chirp-actions--last-sent)
-                                    (equal (car chirp-actions--last-sent)
-                                           (or chirp-view-session (chirp-x-session-key)))))))
     ("l" chirp-toggle-like-at-point
      :inapt-if (lambda () (not (chirp-actions--tweet-entry-p (chirp-actions--listed-state-p :liked-p))))
      :description (lambda () (if (or (chirp-actions--listed-state-p :liked-p)
@@ -1308,8 +1585,12 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                                      (plist-get (chirp-entry-at-point) :bookmarked-p))
                                  "Remove bookmark" "Bookmark")))
     ("t" "Translate" chirp-translate-at-point
-     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p))))]
-   ["User & Lists"
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p))))
+    ("d" "Delete post" chirp-delete-at-point
+     :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
+                            (or (not (eq (plist-get entry :kind) 'tweet))
+                                (eq (chirp-actions--post-owner entry) 'other)))))]
+   ["User"
     ("a" "Author profile" chirp-open-author-at-point
      :inapt-if (lambda () (not (chirp-actions--handle-at-point t))))
     ("f" chirp-toggle-follow-user-at-point
@@ -1318,17 +1599,31 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
      :description (lambda ()
                     (pcase (chirp-actions--follow-state (chirp-entry-at-point))
                       ('following "Unfollow") ('requested "Cancel follow request") (_ "Follow"))))
-    ("+" "List member (C-u removes)" chirp-add-to-list-at-point
-     :inapt-if (lambda () (not (chirp-actions--list-target-handle))))
-    ("e" "Edit list" chirp-edit-list)
     ("k" chirp-toggle-block-at-point
-     :inapt-if (lambda () (or (not (chirp-actions--block-key))
+     :inapt-if (lambda () (or (not (chirp-actions--relationship-key))
                               (chirp-actions--self-author-p (chirp-entry-at-point))))
      :description (lambda ()
-                    (pcase (chirp-actions--block-state (chirp-actions--block-key))
+                    (pcase (chirp-actions--relationship-state (chirp-actions--relationship-key))
                       ('blocked "Unblock on X") ('unblocked "Block on X")
-                      ('pending "Updating block…") (_ "Block / Unblock on X"))))]
-   ["More"
+                      ('pending "Updating block…") (_ "Block / Unblock on X"))))
+    ("z" chirp-toggle-mute-at-point
+     :inapt-if (lambda () (or (not (chirp-actions--relationship-key))
+                              (chirp-actions--self-author-p (chirp-entry-at-point))))
+     :description (lambda ()
+                    (pcase (chirp-actions--relationship-state (chirp-actions--relationship-key t))
+                      ('muted "Unmute on X") ('unmuted "Mute on X")
+                      ('pending "Updating mute…") (_ "Mute / Unmute on X"))))
+    ("+" "List member (C-u removes)" chirp-add-to-list-at-point
+     :inapt-if (lambda () (not (chirp-actions--list-target-handle))))]]
+  [["Thread" :pad-keys t
+    :if (lambda () (eq (car-safe chirp--timeline-kind) 'thread))
+    ("g r" "Replies" chirp-view-replies
+     :inapt-if (lambda () (eq chirp-thread--tab 'replies)))
+    ("g q" "Quote Tweets" chirp-view-quotes
+     :inapt-if (lambda () (eq chirp-thread--tab 'quotes)))
+    ("g t" "Retweets" chirp-view-reposts
+     :inapt-if (lambda () (eq chirp-thread--tab 'reposts)))]
+   ["Media & Links"
     ("m" "Open media" chirp-open-primary-media
      :inapt-if (lambda () (not (chirp-media-target-at-point))))
     ("D" "Download media" chirp-media-download-at-point
@@ -1338,15 +1633,15 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                             (not (and (eq (plist-get entry :kind) 'tweet)
                                       (car (chirp-tweet-candidate-urls entry)))))))
     ("o" "Open in browser" chirp-browse-at-point
-     :inapt-if (lambda () (not (chirp-browse-url-at-point))))
-    ("S" "Add mute rule" chirp-thread-add-spam-rule)
-    ("F" "Edit content rules" chirp-thread-edit-spam-rules)
-    ("d" "Delete post" chirp-delete-at-point
-     :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
-                            (or (not (eq (plist-get entry :kind) 'tweet))
-                                (eq (chirp-actions--post-owner entry) 'other)))))
-    ("I" "Sign in" chirp-login)
-    ("O" "Sign out" chirp-logout)]])
+     :inapt-if (lambda () (not (chirp-browse-url-at-point))))]
+   ["Lists" :pad-keys t
+    ("g m" "My lists" chirp-list)
+    ("g e" "Edit list" chirp-edit-list)]
+   ["Settings" :pad-keys t
+    ("s m" "Add mute rule" chirp-thread-add-spam-rule)
+    ("s f" "Edit rules" chirp-thread-edit-spam-rules)
+    ("s i" "Sign in" chirp-login)
+    ("s o" "Sign out" chirp-logout)]])
 
 (provide 'chirp-actions)
 

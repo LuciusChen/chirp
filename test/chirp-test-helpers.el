@@ -158,7 +158,7 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
            (chirp-response-session nil)
            (chirp-search-history nil)
            (chirp--url-origin nil)
-           (chirp-actions--block-states (make-hash-table :test #'equal))
+           (chirp-actions--relationship-states (make-hash-table :test #'equal))
            (chirp-actions--last-sent nil)
            (chirp-timeline--pin-request nil)
            (chirp--login-attempt nil)

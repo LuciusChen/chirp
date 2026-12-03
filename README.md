@@ -82,10 +82,10 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `n` / `p` | Move to the next or previous entry. At the end, `n` loads the next page. |
 | `N` / `g` | Load an older page or retry it / refresh the current view. |
 | `RET` | Open the item at point. In a thread or reply chain, activate a "↳ replying to ..." line to jump to the parent post. |
-| `TAB` | Expand or collapse **Show more**, article previews, or filtered replies at point; otherwise cycle profile, notification, or Top/Latest search tabs. |
-| `S-TAB` or `x TAB` | Cycle profile, notification, or Top/Latest search tabs even when point is on a long post. |
-| `x h` / `x s` | Switch timelines / add a pinned timeline. |
-| `x M` / `x @` | Browse a list you own or follow / open a profile by handle. |
+| `TAB` | Expand or collapse **Show more**, article previews, or filtered replies at point; otherwise cycle thread, profile, notification, or Top/Latest search tabs. |
+| `S-TAB` | Cycle thread, profile, notification, or Top/Latest search tabs even when point is on a long post. In threads and profiles, point follows the selected tab. |
+| `x h` / `x g a` | Switch timelines / pin a timeline. |
+| `x g m` / `x @` | Browse a list you own or follow / open a profile by handle. |
 | `/` / `i` | Search X with minibuffer history / open notifications. |
 | `q` | Leave the view. Timeline menu buffers keep their position and loaded pages for the current account. |
 | `c` / `r` / `Q` | Compose a post, reply, or quote. |
@@ -95,10 +95,11 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `m` / `D` | Open the first media item / download the item at point or choose one from the post. |
 | `y` / `o` | Copy the post URL / open the item in your browser. |
 | `x +` / `x C-u +` | Add or remove the author or @mention at point from one of your lists. |
-| `x e` | Edit the name, description, or visibility of a list you own. |
+| `x g e` | Edit the name, description, or visibility of a list you own. |
 | `x k` / `x d` | Block or unblock the author / delete your own post (both ask for confirmation). |
-| `x S` / `x F` | Add a personal mute rule / edit reply filters and mutes. |
-| `x` or `?` | Show the views and actions menu. |
+| `x z` | Mute or unmute the author on X. |
+| `x s m` / `x s f` | Add a personal mute rule / edit reply filters and mutes. |
+| `x` or `?` | Show the same menu of views and actions. Common actions such as `r` (reply) also work directly in the buffer. |
 
 Open timelines keep their position and loaded pages. Press `g` for fresh posts. Paging starts within `chirp-auto-load-distance` characters of the end (`160` by default). Use `0` to wait for the bottom or `nil` for manual paging with `N`.
 
@@ -108,13 +109,15 @@ Threads group recommendations under **Related tweets**, after the conversation a
 
 Profiles show **Posts**, **Replies**, **Highlights**, and **Media** tabs (plus **Likes** on your own profile). The follow button sits beside `@username`. Press `RET` or click the handle to open the profile in your browser, or a count to open its account list.
 
-Long posts open as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently.
+Opening a post shows its full text and translation. Long posts in feeds and replies start as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently. Thread tabs show Replies (`x g r`) with related posts, Quote Tweets (`x g q`), or Retweets (`x g t`).
 
 Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point, while handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable. To change the color of links in post text, customize `chirp-link-face`.
 
+After two idle seconds in a focused For You, Following, topic, list, or community timeline, Chirp can fetch the first page for your next `g`. Posts appear when you refresh. Set `chirp-timeline-prefetch-interval` to the minimum interval in seconds (default 180), or to `nil` to disable prefetching.
+
 ### Composing
 
-Drafts open below your timeline. Sending or cancelling restores the previous window layout. An image-only post can have an empty body. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
+Drafts open below your timeline. When you reply to a reply, the draft shows its author and the account they replied to. When you quote a reply, the preview shows who the quoted post was replying to. Sending or cancelling restores the previous window layout. An image-only post can have an empty body. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
 
 ![Compose buffer showing a quote draft below the timeline](screenshots/compose.png)
 
@@ -122,7 +125,8 @@ Drafts open below your timeline. Sending or cancelling restores the previous win
 | --- | --- |
 | `C-c C-a` / `C-c C-d` | Attach an image (up to four per post) / remove an attachment. |
 | `C-c C-v` | Paste a clipboard image using Windows PowerShell, `pngpaste` or AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11. |
-| `M-TAB` | Complete an `@handle` at point. |
+| `M-TAB` (also `TAB` with `tab-always-indent` set to `complete`) | After `@` and two characters, match visible authors first and search X by name or handle, including accounts you don’t follow. Each row shows the account’s display name. Select a row to insert its `@handle`. X results are cached for five minutes across drafts. |
+| `C-c C-l` | On an `@handle`, choose a post by that account, newest first. The list shows short excerpts. Toggle the highlighted post’s full text with `C-c C-p`. Selecting a post replaces the mention with its URL. |
 | `C-c C-c` | Send in the background. From a Chirp view, `x v` opens the confirmed post. |
 | `C-c C-o` | Open your profile to check whether a post appeared before retrying. |
 | `C-c C-k` | Cancel the draft. Chirp asks before discarding text or images. |
@@ -154,7 +158,7 @@ A base language code covers its regional variants, so `"en"` also covers `"en-GB
 
 Built-in rules hide spam replies in threads while exempting the focus post, the thread author's replies, related posts, your own posts, and accounts you follow; use **Show N filtered replies** to inspect what matched. Personal mutes apply to Home, Following, Search, List, and thread replies, whereas Likes and Bookmarks always show everything.
 
-Press `x S` on a post to add a mute (selected text or a link domain prefills the prompt), or press `x F` to edit **Reply filters** and **Content mutes** together and save with `C-x C-s`.
+Press `x s m` on a post to add a mute (selected text or a link domain prefills the prompt), or press `x s f` to edit **Reply filters** and **Content mutes** together and save with `C-x C-s`.
 
 | Rule | Matches |
 | --- | --- |
@@ -190,7 +194,7 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 | `chirp-video-player-command` / `chirp-video-player-window-size` | `mpv` if found / `nil` | Choose the player (`nil` opens the browser) and initial mpv size, e.g. `'(1280 . 720)`. |
 | `chirp-media-download-directory` | `~/Downloads/` | Where to save downloaded files. |
 | `chirp-media-render-from-cache-only` / `chirp-media-prefetch-images` | `t` / `t` | Show cached images immediately and fetch missing previews in the background. Chirp groups downloads so curl can reuse connections. |
-| `chirp-backend-read-cache-ttl` | `15` | Seconds to cache thread, profile, and article reads. |
+| `chirp-backend-read-cache-ttl` | `15` | Seconds to cache thread, profile, and article reads. Set to zero to disable read caching, including account searches. |
 
 Run `M-x customize-group RET chirp` to see all options and faces. Run `M-x chirp-media-prune-cache` to trim the media cache manually, or `M-x chirp-backend-clear-cache` to drop cached reads.
 

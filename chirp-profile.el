@@ -188,6 +188,7 @@ When TARGET is `:next', cycle through the available profile modes."
                             modes))
                    target))))
     (unless (eq mode (buffer-local-value 'chirp--profile-view-mode buffer))
+      (with-current-buffer buffer (chirp-restore-point-anchor (list :tab mode)))
       (chirp-profile-open handle buffer mode))))
 
 (defun chirp-profile-open (handle &optional buffer mode)
@@ -230,7 +231,9 @@ MODE selects the active profile subview and defaults to `posts'."
            (when user-ready
              (chirp-profile--render
               buffer title refresh saved-user saved-tweets mode available-modes
-              :anchor-id (and displayed (with-current-buffer buffer (chirp-capture-point-anchor)))
+              :anchor-id (with-current-buffer buffer
+                           (if displayed (chirp-capture-point-anchor)
+                             (chirp--tab-anchor-at-point)))
               :timeline-ready timeline-ready :next-cursor timeline-next-cursor
               :paging-pending (not whoami-ready)
               :status-message (and timeline-ready timeline-error-message))
