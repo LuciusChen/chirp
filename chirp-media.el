@@ -1249,9 +1249,8 @@ finally { $img.Dispose() }"
       (chirp-display-buffer buffer)
       (let* ((total (length media-list))
              (alt (chirp-first-nonblank (plist-get media :alt)))
-             (hint (if (> total 1)
-                       "n/p: switch · c: copy · D: download · o: browser · q: back"
-                     "c: copy · D: download · o: browser · q: back")))
+             (hint (concat (when (> total 1) "n/p: next/previous · ")
+                           "c: copy image · D: download · o: open in browser · q: back")))
         (message "%s (%d/%d)%s  [%s]"
                  title (1+ index) total
                  (if alt (format " — %s" (truncate-string-to-width alt 80 nil nil "…")) "")

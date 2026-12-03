@@ -362,7 +362,7 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
               (lambda ()
                 (use-local-map (make-composed-keymap
                                 (define-keymap "C-c C-p" #'toggle) (current-local-map))))
-            (cdr (assoc (completing-read (format "Post from @%s (C-c C-p preview): " handle)
+            (cdr (assoc (completing-read (format "Choose a post by @%s (C-c C-p toggles preview): " handle)
                                          table nil t)
                         choices)))
         (close)))))
@@ -823,9 +823,9 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (concat (propertize (car pair) 'face 'help-key-binding)
               " "
               (propertize (cdr pair) 'face 'shadow)))
-    `(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach")
-      ("C-c C-v" . "paste") (,(if (eq tab-always-indent 'complete) "TAB" "M-TAB") . "mention")
-      ("C-c C-l" . "post link"))
+    '(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach image")
+      ("C-c C-v" . "paste image")
+      ("C-c C-l" . "link to @handle's post"))
     "  ")))
 
 (defun chirp-compose--header-line ()
@@ -1613,7 +1613,7 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                     (pcase (chirp-actions--relationship-state (chirp-actions--relationship-key t))
                       ('muted "Unmute on X") ('unmuted "Mute on X")
                       ('pending "Updating mute…") (_ "Mute / Unmute on X"))))
-    ("+" "List member (C-u removes)" chirp-add-to-list-at-point
+    ("+" "Add to list (C-u removes)" chirp-add-to-list-at-point
      :inapt-if (lambda () (not (chirp-actions--list-target-handle))))]]
   [["Thread" :pad-keys t
     :if (lambda () (eq (car-safe chirp--timeline-kind) 'thread))

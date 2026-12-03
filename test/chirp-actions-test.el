@@ -771,7 +771,7 @@ Return `(COMPOSE SOURCE FOREIGN)'."
                      (funcall ok mine))))
           (dolist (spot spots)
             (goto-char (car spot))
-            (should (string-match-p "x \\+: list member" (get-text-property (point) 'help-echo)))
+            (should (string-match-p "x \\+: add to list" (get-text-property (point) 'help-echo)))
             (call-interactively #'chirp-add-to-list-at-point)
             (should (equal (car requests)
                            `("1.1/lists/members/create.json"

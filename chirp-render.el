@@ -335,7 +335,7 @@ their accent bar visible on hover."
      `(chirp-author-handle ,handle
                            chirp-author-profile-url ,(format "https://x.com/%s" handle)
                            pointer hand
-                           help-echo "RET: open author profile  x +: list member  o: browser"))))
+                           help-echo "RET: open author profile  x +: add to list  o: open in browser"))))
 
 (defun chirp-render-insert-profile-view-strip (current-mode modes)
   "Insert a lightweight profile subview strip for MODES.
@@ -479,7 +479,7 @@ When ACTIVE is non-nil, emphasize the metric."
                    (match-beginning 1) (match-end 1)
                    (list (if mention 'chirp-mention 'chirp-hashtag) tag
                          'face 'chirp-handle-face 'pointer 'hand 'mouse-face 'highlight
-                         'help-echo (if mention "RET: open profile  x +: list member" "Search hashtag")))))))
+                         'help-echo (if mention "RET: open profile  x +: add to list" "Search hashtag")))))))
           (chirp-render--mark-text-links start end)))
       (insert "\n"))))
 
@@ -1180,7 +1180,7 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
                       chirp-media-index ,index
                       chirp-media-list ,media-list
                       pointer hand
-                      help-echo "RET: open media  D: download  o: browser")))
+                      help-echo "RET: open media  D: download  o: open in browser")))
 
 (defun chirp-render--narrowest-window-spec (windows)
   "Return `(UNIT . WIDTH)' for WINDOWS (`px' when graphical, `cols' for TTY)."
@@ -1481,7 +1481,7 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
                         'chirp-mention tag
                         'mouse-face 'highlight
                         'pointer 'hand
-                        'help-echo "RET: open profile  x +: list member"))))
+                        'help-echo "RET: open profile  x +: add to list"))))
 
 (cl-defun chirp-render--insert-tweet
     (tweet &key prefix show-reply-context expanded reply-parent filtered-rule
