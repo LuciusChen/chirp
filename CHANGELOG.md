@@ -34,6 +34,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Fixed
 
+- Keep point on the selected tab when switching thread or profile views.
+
 - Reuse the cached X transaction script when Emacs receives HTTP 304 instead of failing the action.
 - Show who the original post replied to when replying to it or quoting it.
 - Add vertical spacing between text and graphical media (inline images, link cards, X Article covers, avatar rows, and compose previews) without introducing blank lines or seams between image slices.

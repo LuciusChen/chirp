@@ -47,7 +47,14 @@
           (should (search-forward "hello" nil t))
           (should-not chirp--status-text)
           (should (functionp chirp--timeline-load-more-function))
-          (should (equal chirp--timeline-next-cursor "next")))))))
+          (should (equal chirp--timeline-next-cursor "next"))
+          (cl-letf (((symbol-function 'chirp-backend-user-replies)
+                     (lambda (_ ok &rest _) (setq posts ok))))
+            (chirp-cycle-subview)
+            (funcall user '(:kind user :handle "alice" :name "Alice") nil)
+            (should (eq (get-text-property (point) 'chirp-profile-view-mode) 'replies))
+            (funcall posts nil nil)
+            (should (eq (get-text-property (point) 'chirp-profile-view-mode) 'replies))))))))
 
 (ert-deftest chirp-profile-load-more-appends-to-the-active-tab ()
   "Profile paging should append, report retryable errors, and stop on stale cursors."

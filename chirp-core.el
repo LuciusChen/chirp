@@ -854,7 +854,9 @@ HEADER, when supplied, inserts a heading above the rows."
                (with-current-buffer buffer
                  (cond
                   ((not page)
-                   (chirp-render-into-buffer buffer title refresh #'redraw)
+                   (let ((anchor (and header (chirp--tab-anchor-at-point))))
+                     (chirp-render-into-buffer buffer title refresh #'redraw)
+                     (chirp-restore-point-anchor anchor))
                    (unless header (chirp-display-buffer buffer t)))
                   (had-rows
                    (let ((inhibit-read-only t))
@@ -1017,10 +1019,17 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
   (cond ((or (eq (car-safe kind) 'likes) (eq profile-mode 'likes)) :liked-p)
         ((eq kind 'bookmarks) :bookmarked-p)))
 
+(defun chirp--tab-anchor-at-point ()
+  "Return an anchor for the profile or thread tab at point."
+  (when-let* ((tab (get-text-property (point) 'chirp-profile-view-mode)))
+    (list :tab tab)))
+
 (defun chirp-capture-point-anchor ()
   "Return a stable anchor describing the current point location."
-  (if (get-text-property (point) 'chirp-replies-heading)
-      'chirp-replies-heading
+  (cond
+   ((chirp--tab-anchor-at-point))
+   ((get-text-property (point) 'chirp-replies-heading) 'chirp-replies-heading)
+   (t
     (if-let* ((entry-start (chirp--current-entry-start))
               (entry (get-text-property entry-start 'chirp-entry-item)))
         (let ((key (chirp-collection-state-key chirp--timeline-kind chirp--profile-view-mode)))
@@ -1034,12 +1043,14 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
                                                   (not (chirp--post-removed-p post key chirp-view-session)))
                                         return (plist-get post :id)))
             (list :entry-id (plist-get entry :id) :offset (- (point) entry-start))))
-      (list :position (point)))))
+      (list :position (point))))))
 
 (defun chirp-point-position-from-anchor (anchor)
   "Return a buffer position for ANCHOR, or nil when it cannot be restored."
   (cond
    ((null anchor) nil)
+   ((and (listp anchor) (plist-get anchor :tab))
+    (text-property-any (point-min) (point-max) 'chirp-profile-view-mode (plist-get anchor :tab)))
    ((eq anchor 'chirp-replies-heading)
     (text-property-any (point-min) (point-max) 'chirp-replies-heading t))
    ((and (listp anchor)
