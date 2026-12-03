@@ -107,7 +107,7 @@
                   (chirp-render-insert-tweet-list
                    (list root parent reply) nil "3" nil
                    (list (cons root 'ancestor) (cons parent 'ancestor) (cons reply 'focus)))
-                  (chirp-render-insert-replies-heading)
+                  (chirp-thread--insert-tabs reply 'replies)
                   (chirp-render-insert-tweet-list (list child) reply "3")
                   (should (equal-including-properties context (buffer-string)))))
               (search-forward "↳ replying to @me")

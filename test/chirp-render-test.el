@@ -865,9 +865,13 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
         (search-forward "56 posts")
         (should-not (get-text-property (match-beginning 0) 'chirp-profile-list-kind))
         (erase-buffer)
-        (chirp-render-insert-user-summary (list :kind 'user :handle "bob" :viewer-followed-by-p t))
+        (chirp-render-insert-user-summary (list :kind 'user :handle "bob" :viewer-followed-by-p t
+                                                :bio "Hello" :posts 12) 'compact)
         (goto-char (point-min))
-        (search-forward "Follow back")
+        (search-forward "@bob")
+        (should (search-forward "[Follow back]" (line-end-position) t))
+        (should (string-match-p "\nHello\n" (buffer-string)))
+        (should-not (string-search "Posts 12" (buffer-string)))
         (goto-char (match-beginning 0))
         (chirp-open-at-point)
         (should (equal result '("follow" "bob")))))))
@@ -1541,7 +1545,7 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
           (let ((inhibit-read-only t))
             (chirp-render-insert-tweet-list
              (list ancestor focus) nil "2" nil (list (cons ancestor 'ancestor) (cons focus 'focus)))
-            (chirp-render-insert-replies-heading)
+            (chirp-render-insert-profile-view-strip 'replies '(replies quotes reposts))
             (chirp-render-insert-tweet-list (list reply sub-reply) focus "2")
             (chirp-render-insert-related-heading)
             (chirp-render-insert-tweet-list (list related) nil "2"))
@@ -1555,17 +1559,7 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
           (let ((lp (or (get-text-property (line-beginning-position) 'line-prefix) "")))
             (should-not (string-search "▎" lp))
             (should-not (string-search "│" lp)))
-          ;; Replies heading is fused into a full-width horizontal divider.
-          (should (search-forward "  Replies  " nil t))
-          (let* ((bol (line-beginning-position))
-                 (eol (line-end-position))
-                 (ov-l (car (overlays-at bol)))
-                 (ov-r (car (overlays-at (1- eol)))))
-            (should (get-text-property bol 'chirp-replies-section-heading))
-            (should (equal (get-text-property 0 'face (overlay-get ov-l 'after-string))
-                           'chirp-entry-separator))
-            (should (equal (get-text-property 0 'display (overlay-get ov-r 'after-string))
-                           '(space :align-to (- right 1)))))
+          (goto-char (text-property-any (point) (point-max) 'chirp-profile-view-mode 'replies))
           ;; Direct reply to focus is full-width without a redundant replying-to line;
           ;; its follow-up sub-reply indents, links via `↳ replying to @leaf', and omits the divider.
           (should (search-forward "Child reply" nil t))

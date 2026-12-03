@@ -16,6 +16,17 @@
 (require 'chirp-spam-rules)
 (require 'chirp-x)
 
+(defcustom chirp-timeline-prefetch-interval 180
+  "Seconds between prefetches for the focused timeline, or nil to disable."
+  :type '(choice (const :tag "Disabled" nil) (natnum :tag "Seconds"))
+  :group 'chirp)
+
+(cl-defstruct chirp-timeline--preview key page waiter)
+(defvar-local chirp-timeline--preview nil)
+(defvar-local chirp-timeline--prefetch-after 0)
+(defvar chirp-timeline--idle-timer nil
+  "Pending idle timer and its (WINDOW BUFFER SESSION) target.")
+
 (defvar-local chirp-timeline--unfiltered nil
   "Loaded posts before local rules, including posts hidden on older pages.")
 
@@ -104,8 +115,9 @@ UNFILTERED includes loaded posts hidden by local rules."
        (if tweets
            (chirp-render-insert-tweet-list tweets)
          (chirp-render-insert-empty
-          (if (eq kind 'bookmarks) "No saved bookmarks.  x actions · g refresh"
-            "No posts returned.  x actions · g refresh"))))))
+          (pcase kind
+            ('bookmarks "No saved bookmarks.  x actions · g refresh")
+            (_ "No posts returned.  x actions · g refresh")))))))
   (with-current-buffer buffer
     (setq chirp--timeline-kind kind
           chirp--timeline-limit limit
@@ -119,6 +131,12 @@ UNFILTERED includes loaded posts hidden by local rules."
                (chirp-timeline-open-search
                 query (unless chirp--menu-view (current-buffer))
                 (unless (equal order '("Latest")) "Latest"))))))
+    (when (and (chirp-timeline--feed-p kind)
+               (not (memq #'chirp-timeline--schedule-prefetch post-command-hook)))
+      (add-hook 'post-command-hook #'chirp-timeline--schedule-prefetch nil t)
+      (add-hook 'window-selection-change-functions #'chirp-timeline--schedule-prefetch nil t)
+      (add-hook 'window-buffer-change-functions #'chirp-timeline--schedule-prefetch nil t)
+      (add-function :after after-focus-change-function #'chirp-timeline--schedule-prefetch))
     (cl-flet ((redraw (visible)
                 (chirp-timeline--render
                  buffer title refresh visible :kind kind :limit limit
@@ -243,29 +261,109 @@ keeps the selected window."
     (when to-prepare
       (chirp-render-prepare-tweets to-prepare buffer))))
 
+(defun chirp-timeline--fetch (kind fetch-count page success failure)
+  "Fetch KIND with FETCH-COUNT and PAGE, calling SUCCESS or FAILURE."
+  (pcase kind
+    ('bookmarks (chirp-backend-bookmarks success failure fetch-count page))
+    ((or 'home 'following)
+     (chirp-backend-feed success (eq kind 'following) failure fetch-count page))
+    (`(topic ,tag ,_)
+     (chirp-backend-feed success nil failure fetch-count page tag))
+    (`(search ,query)
+     (chirp-backend-search query success failure fetch-count page))
+    (`(search ,query ,product)
+     (chirp-backend-search query success failure fetch-count page product))
+    (_ (funcall (pcase (car kind)
+                  ('list #'chirp-backend-list)
+                  ('community #'chirp-backend-community)
+                  ('likes #'chirp-backend-likes))
+                (cadr kind) success failure fetch-count page))))
+
+(defun chirp-timeline--feed-p (kind)
+  "Return non-nil if KIND is a timeline eligible for prefetch."
+  (or (memq kind '(home following)) (memq (car-safe kind) '(topic list community))))
+
+(defun chirp-timeline--head-count (kind limit)
+  "Return the manual refresh count for KIND with view LIMIT."
+  (if (and (memq kind '(home following)) chirp-timeline-refresh-max-results)
+      (min limit (max 1 chirp-timeline-refresh-max-results))
+    limit))
+
+(defun chirp-timeline--prefetch-due-p ()
+  "Return non-nil if the current feed may prefetch a head page."
+  (and chirp-timeline-prefetch-interval chirp--timeline-limit chirp-view-session
+       (chirp-timeline--feed-p chirp--timeline-kind)
+       (not chirp--request-token)
+       (null chirp-timeline--preview)
+       (>= (float-time) chirp-timeline--prefetch-after)))
+
+(defun chirp-timeline--schedule-prefetch (&rest _)
+  "Schedule one idle check for the selected timeline."
+  (let* ((window (selected-window))
+         (target (with-current-buffer (window-buffer window)
+                   (when (and (eq t (frame-focus-state)) (chirp-timeline--prefetch-due-p))
+                     (list window (current-buffer) chirp-view-session)))))
+    (unless (equal target (cdr chirp-timeline--idle-timer))
+      (when chirp-timeline--idle-timer (cancel-timer (car chirp-timeline--idle-timer)))
+      (setq chirp-timeline--idle-timer
+            (when target
+              (cons (apply #'run-with-idle-timer (+ 2 (float-time (or (current-idle-time) 0)))
+                           nil #'chirp-timeline--prefetch target)
+                    target))))))
+
+(defun chirp-timeline--prefetch (window buffer session)
+  "Fetch the first page if WINDOW, BUFFER, and SESSION still match."
+  (setq chirp-timeline--idle-timer nil)
+  (when (and (eq window (selected-window)) (eq buffer (window-buffer window))
+             (eq t (frame-focus-state)) (not (active-minibuffer-window)))
+    (with-current-buffer buffer
+      (when (and (chirp-timeline--prefetch-due-p) (equal session chirp-view-session)
+                 (equal session (chirp-x-session-key)))
+        (let* ((kind chirp--timeline-kind)
+               (count (chirp-timeline--head-count kind chirp--timeline-limit))
+               (preview (make-chirp-timeline--preview :key (list session kind count))))
+          (setq chirp-timeline--preview preview)
+          (chirp-timeline--fetch
+           kind count nil
+           (lambda (tweets envelope)
+             (chirp-timeline--finish-prefetch buffer preview t (list tweets envelope)))
+           (lambda (reason)
+             (chirp-timeline--finish-prefetch buffer preview nil (list reason)))))))))
+
+(defun chirp-timeline--finish-prefetch (buffer preview success args)
+  "Finish BUFFER's PREVIEW with SUCCESS and backend callback ARGS."
+  (when (and (buffer-live-p buffer)
+             (eq preview (buffer-local-value 'chirp-timeline--preview buffer)))
+    (with-current-buffer buffer
+      (let ((waiter (chirp-timeline--preview-waiter preview)))
+        (unless (equal (car (chirp-timeline--preview-key preview)) (chirp-x-session-key))
+          (setq success nil args '("Account changed during refresh")))
+        (setq chirp-timeline--prefetch-after
+              (+ (float-time) (if success (or chirp-timeline-prefetch-interval 0) 900)))
+        (if (and success (not waiter))
+            (setf (chirp-timeline--preview-page preview) args)
+          (setq chirp-timeline--preview nil)
+          (when waiter (apply (if success (car waiter) (cdr waiter)) args)))))))
+
 (cl-defun chirp-timeline--open
-    (kind &key limit anchor-id buffer loading-more refreshing cursor)
+    (kind &key limit anchor-id buffer loading-more refreshing cursor manual)
   "Open timeline KIND with LIMIT posts.
 
 When ANCHOR-ID is non-nil, restore point to that entry after rendering.
 When BUFFER is non-nil, render into that existing buffer.
 When LOADING-MORE is non-nil, keep the current buffer visible while fetching.
 When REFRESHING is non-nil, merge newer tweets at the top on success.  CURSOR
-requests a specific pagination page."
+requests a specific pagination page.  MANUAL allows reuse of a prefetched head."
   (let* ((buffer (or buffer (chirp-buffer)))
          (title (chirp-timeline--title kind))
          (limit (or limit chirp-default-max-results))
-         (refresh-count (and refreshing
-                             (or (and chirp-timeline-refresh-max-results
-                                      (max 1 chirp-timeline-refresh-max-results))
-                                 limit)))
          (fetch-count (cond (loading-more (max 1 chirp-timeline-load-more-step))
-                            (refreshing (min limit refresh-count))
+                            (refreshing (chirp-timeline--head-count kind limit))
                             (t limit)))
          (refresh (lambda ()
                     (chirp-timeline--open
                      kind :limit (or chirp--timeline-limit chirp-default-max-results)
-                     :anchor-id (chirp-capture-point-anchor) :buffer buffer
+                     :anchor-id (chirp-capture-point-anchor) :buffer buffer :manual t
                      :refreshing (and chirp--timeline-limit (memq kind '(home following))
                                       (equal chirp-view-session (chirp-x-session-key))))))
          (previous-tweets (and (or refreshing loading-more)
@@ -294,21 +392,7 @@ requests a specific pagination page."
       (cl-labels
           ((fetch (page)
              (push page visited)
-             (pcase kind
-               ('bookmarks (chirp-backend-bookmarks #'success #'failure fetch-count page))
-               ((or 'home 'following)
-                (chirp-backend-feed #'success (eq kind 'following) #'failure fetch-count page))
-               (`(topic ,tag ,_)
-                (chirp-backend-feed #'success nil #'failure fetch-count page tag))
-               (`(search ,query)
-                (chirp-backend-search query #'success #'failure fetch-count page))
-               (`(search ,query ,product)
-                (chirp-backend-search query #'success #'failure fetch-count page product))
-               (_ (funcall (pcase (car kind)
-                             ('list #'chirp-backend-list)
-                             ('community #'chirp-backend-community)
-                             ('likes #'chirp-backend-likes))
-                           (cadr kind) #'success #'failure fetch-count page))))
+             (chirp-timeline--fetch kind fetch-count page #'success #'failure))
            (success (tweets envelope)
              (when (chirp-request-current-p buffer token)
                (let ((next (chirp-backend-envelope-next-cursor envelope)))
@@ -324,7 +408,11 @@ requests a specific pagination page."
                     :loading-more loading-more :refreshing refreshing
                     :previous-tweets previous-tweets :background same-view
                     :previous-next-cursor previous-next-cursor
-                    :envelope (unless (member next visited) envelope))))))
+                    :envelope (unless (member next visited) envelope))
+                   (unless loading-more
+                     (with-current-buffer buffer
+                       (setq chirp-timeline--prefetch-after
+                             (+ (float-time) (or chirp-timeline-prefetch-interval 0)))))))))
            (failure (reason)
              (when (chirp-request-current-p buffer token)
                (with-current-buffer buffer (setq-local chirp--request-token nil))
@@ -339,7 +427,20 @@ requests a specific pagination page."
                      (message "%s" (replace-regexp-in-string "[\r\n]+" "  " reason)))
                  (chirp-show-error buffer title refresh reason))
                (with-current-buffer buffer (setq-local chirp--timeline-kind kind)))))
-        (fetch cursor)))))
+        (with-current-buffer buffer
+          (let ((preview chirp-timeline--preview))
+            (if (and manual preview chirp-timeline-prefetch-interval
+                     (equal (chirp-timeline--preview-key preview)
+                            (list (chirp-x-session-key) kind fetch-count))
+                     (or (not (chirp-timeline--preview-page preview))
+                         (< (float-time) chirp-timeline--prefetch-after)))
+                (if-let* ((page (chirp-timeline--preview-page preview)))
+                    (progn (setq chirp-timeline--preview nil) (apply #'success page))
+                  (setf (chirp-timeline--preview-waiter preview) (cons #'success #'failure)))
+              (unless loading-more
+                (setq chirp-timeline--preview nil
+                      chirp-timeline--prefetch-after (+ (float-time) (or chirp-timeline-prefetch-interval 0))))
+              (fetch cursor))))))))
 
 (defun chirp-timeline-reload-primary ()
   "Reload open Home and Following feeds after a relationship update."

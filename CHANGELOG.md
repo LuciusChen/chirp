@@ -13,6 +13,11 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Added
 
+- Switch between replies, Quote Tweets (`x V`), and Retweets (`x p`) in a thread.
+- Mute or unmute an account on X with `x z`.
+
+- Prefetch the focused timeline’s first page for manual refresh after an idle pause.
+
 - Native X signing (`X-Client-Transaction-Id`) across GraphQL, REST, and media upload endpoints, in-process GnuTLS Chromium cookie decryption, and `chirp-x-query-id-overrides` / `chirp-x-feature-overrides` / `chirp-x-field-toggle-overrides` for API rotations.
 - Dedicated per-account buffers for Home, Following, and pinned timelines (`x h` to switch, `x s` to pin topics/lists/communities, `x M` for owned/followed lists) with preserved reading position across switches.
 - Automatic pagination when scrolling near the end of timelines, bookmarks, searches, lists, profiles, threads, notifications, and follower lists (`chirp-auto-load-distance`, or `N` manually).
@@ -20,8 +25,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Open `x.com`, `twitter.com`, and common proxy links (`fixupx.com`, `fxtwitter.com`, `vxtwitter.com`, `fixvx.com`, `twittpr.com`) via `M-x chirp-open-url` or `browse-url-handlers` in a separate window.
 - Reorganized single-key actions (`l`, `R`, `B`, `c`, `r`, `Q`, `t`, `a`, `f`, `m`, `D`, `y`, `o`, `i`, `TAB` to expand/collapse **Show more**), context-aware `x` / `?` actions menu (`x +`, `x e`, `x S`, `x k` and `x d` with confirmation, `x @`, `x O`), mouse-click targets on actions/handles/hashtags/links/media, and inline or automatic translation (`t` and `chirp-auto-translate-except`).
 - Group related tweets under one heading at the end of a thread, including across pages.
-- Improved compose workflow: split-window draft preservation, weighted length with long-post routing, image-only posts, `@handle` completion, clipboard image paste (`C-c C-v` on macOS, Linux, and Windows), and `x v` to open the confirmed post.
-- Inline media & X Article improvements: gapless uniform-height thumbnail strips (`chirp-media-strip-max-width`, `+N` overflow badge, video durations, zoom-aware reslicing), clipboard photo copy (`c`/`w` on macOS, Linux, and Windows), folded long posts behind **Show more**, and formatted X Article rendering including Markdown code blocks and responsive tables.
+- Improved compose workflow: split-window draft preservation, weighted length with long-post routing, image-only posts, inline account completion with visible authors first, display names, and X search results cached across drafts and post link insertion (`C-c C-l`) with optional full-text preview in the picker, clipboard image paste (`C-c C-v` on macOS, Linux, and Windows), and `x v` to open the confirmed post.
+- Inline media & X Article improvements: gapless uniform-height thumbnail strips (`chirp-media-strip-max-width`, `+N` overflow badge, video durations, zoom-aware reslicing), clipboard photo copy (`c`/`w` on macOS, Linux, and Windows), folded long posts in feeds and the full post in its thread, and formatted X Article rendering including Markdown code blocks and responsive tables.
 - Editable reply spam filters and personal content mutes (`x S` to add, `x F` to edit both scopes in plain text with local overrides to built-in defaults, anti-evasion normalization, `host:` / `&&` / `/regexp/` syntax, and expandable filtered replies).
 - Blue verification badges beside account names (`chirp-show-premium-badges`) and `chirp-link-face` accent color for themes that only underline links.
 - Tinted cards with left accent bars for quoted posts (with mini-avatars), link cards, X Articles, and compose targets, plus thread ancestor connectors, a `Replies` divider in threads, and optional entry separator lines in graphical frames (`chirp-show-entry-separators`).
@@ -30,6 +35,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 ### Fixed
 
 - Reuse the cached X transaction script when Emacs receives HTTP 304 instead of failing the action.
+- Show who the original post replied to when replying to it or quoting it.
 - Add vertical spacing between text and graphical media (inline images, link cards, X Article covers, avatar rows, and compose previews) without introducing blank lines or seams between image slices.
 - Preserve active minor modes across redraws (such as `text-scale-mode` and `visual-line-mode`), avoid prompting for block confirmation inside HTTP callbacks, and redraw only the affected post on like, repost, bookmark, and translation updates.
 - Reduce timeline bandwidth and redraw overhead by loading smaller thumbnails in feeds (keeping originals for full-screen viewing and downloads), fetching single quoted posts directly, caching media and credential lookups, and debouncing window-resize refits.

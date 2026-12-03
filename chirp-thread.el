@@ -31,6 +31,59 @@
                   chirp--short-url-regexp ""
                   (or (plist-get tweet :raw-text) (plist-get tweet :text) "")))))))
 
+(defconst chirp-thread--tabs '(replies quotes reposts))
+
+(defun chirp-thread--insert-tabs (post tab)
+  "Insert the activity tabs for POST and select TAB."
+  (chirp-render-insert-profile-view-strip tab chirp-thread--tabs)
+  (setq-local chirp--profile-switch-mode-function
+              (lambda (mode)
+                (chirp-thread--select-tab
+                 post (if (eq mode :next)
+                          (or (cadr (memq tab chirp-thread--tabs)) 'replies)
+                        mode)))))
+
+(defun chirp-thread--select-tab (post tab &optional reload)
+  "Show TAB for the thread focused on POST in the current buffer.
+RELOAD requests fresh activity even when the saved count is zero."
+  (let* ((buffer (current-buffer))
+         (id (plist-get post :id))
+         (users (eq tab 'reposts))
+         (empty (format "No %s yet." tab))
+         (refresh (lambda () (chirp-thread--select-tab post tab t))))
+    (if (eq tab 'replies)
+        (chirp-thread-open post id buffer)
+      (chirp-open-paged-list
+       buffer (format "Thread: %s" id) refresh
+       (cond
+        ((and (not reload) (equal (plist-get post (if users :retweet-count :quote-count)) 0))
+         (lambda (ok _fail _cursor) (funcall ok nil nil)))
+        (users (apply-partially #'chirp-backend-retweeters id))
+        (t (lambda (ok fail cursor)
+             (chirp-backend-search (concat "quoted_tweet_id:" id) ok fail nil cursor "Latest"))))
+       (lambda (item) (plist-get item :id))
+       (if users (lambda (user) (chirp-render-insert-user-summary user 'compact))
+         #'chirp-render-insert-tweet)
+       empty (if users #'chirp-media-prefetch-user #'chirp-media-prefetch-tweet)
+       (list 'thread post) nil
+       (lambda ()
+         (chirp-render-insert-tweet-list (list post) nil id nil (list (cons post 'focus)))
+         (chirp-thread--insert-tabs post tab))))))
+
+(defun chirp-view-quotes ()
+  "Show quotes of the current thread's focus post."
+  (interactive)
+  (pcase chirp--timeline-kind
+    (`(thread ,post) (chirp-thread--select-tab post 'quotes))
+    (_ (user-error "Open a post first"))))
+
+(defun chirp-view-reposts ()
+  "Show people who reposted the current thread's focus post."
+  (interactive)
+  (pcase chirp--timeline-kind
+    (`(thread ,post) (chirp-thread--select-tab post 'reposts))
+    (_ (user-error "Open a post first"))))
+
 (cl-defun chirp-thread--render-view
     (buffer title refresh ordered
             &key anchor-id display-p tail hidden-entries show-hidden-p ancestors)
@@ -58,10 +111,6 @@ the focus in conversation order."
                  (insert-posts (posts previous)
                    (let* ((groups (seq-group-by #'related-p posts))
                           (replies (alist-get nil groups)))
-                     (when (and focus-present (or replies hidden-entries)
-                                (not (text-property-any (point-min) (point-max)
-                                                        'chirp-replies-section-heading t)))
-                       (chirp-render-insert-replies-heading))
                      (chirp-render-insert-tweet-list replies previous focus-id)
                      (when hidden-entries
                        (chirp-render-insert-filter-toggle (length hidden-entries) show-hidden-p)
@@ -107,9 +156,12 @@ the focus in conversation order."
                             (roles (append (mapcar (lambda (item) (cons item 'ancestor)) ancestors)
                                            (and focus (list (cons focus 'focus))))))
                        (chirp-render-insert-tweet-list head nil focus-id nil roles)
+                       (when focus (chirp-thread--insert-tabs focus 'replies))
                        (insert-posts body (car (last head))))
                    (chirp-render-insert-empty "No thread data returned."))))))))))
     (with-current-buffer buffer
+      (setq-local chirp--timeline-kind (and focus-id (not (chirp-post-deleted-p original-focus))
+                                            (list 'thread original-focus)))
       (or (chirp-restore-point-anchor anchor-id)
           (and ancestors (chirp-restore-point-anchor focus-id))
           (chirp-move-point-to-first-entry)))

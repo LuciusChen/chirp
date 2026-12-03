@@ -11,6 +11,34 @@
          (expand-file-name "chirp-test-helpers"
                            (file-name-directory (or load-file-name byte-compile-current-file buffer-file-name))))
 (require 'chirp-thread)
+(require 'chirp-timeline)
+
+(ert-deftest chirp-thread-views-quotes-of-the-focus-post ()
+  (save-window-excursion
+    (with-temp-buffer
+      (switch-to-buffer (current-buffer))
+      (let ((post (list :kind 'tweet :id "42" :quote-count nil :retweet-count 0))
+            (reply '(:kind tweet :id "43" :text "Reply")) queries)
+        (cl-letf (((symbol-function 'chirp-backend-search)
+                   (lambda (query ok &rest _) (push query queries) (funcall ok nil nil)))
+                  ((symbol-function 'chirp-backend-retweeters)
+                   (lambda (&rest _) (ert-fail "Unexpected repost request"))))
+          (chirp-thread--render-view (current-buffer) "Thread" #'ignore (list post reply))
+          (goto-char (text-property-any (point-min) (point-max) 'chirp-profile-view-mode 'quotes))
+          (call-interactively (key-binding (kbd "RET")))
+          (should (string-search "No quotes yet." (buffer-string)))
+          (should (chirp-entry-position-by-id "42"))
+          (chirp-thread--render-view (current-buffer) "Thread" #'ignore (list post reply))
+          (goto-char (chirp-entry-position-by-id "43"))
+          (call-interactively #'chirp-view-quotes)
+          (setf (plist-get post :quote-count) 0)
+          (call-interactively #'chirp-view-reposts)
+          (should (string-search "No reposts yet." (buffer-string)))
+          (call-interactively #'chirp-view-quotes)
+          (should (string-search "No quotes yet." (buffer-string)))
+          (should (equal queries '("quoted_tweet_id:42" "quoted_tweet_id:42")))
+          (funcall chirp--refresh-function)
+          (should (= 3 (length queries))))))))
 
 (ert-deftest chirp-thread-continues-replies-and-can-retry ()
   "A failed page remains retryable, and repeated entries are displayed once."
@@ -45,23 +73,18 @@
 (ert-deftest chirp-thread-open-renders-seed-focus-tweet-before-network-thread-load ()
   "Opening a thread from a visible tweet should render that tweet immediately."
   (with-temp-buffer
-    (let (thread-callback renders)
-      (cl-letf (((symbol-function 'chirp-begin-background-request) (lambda (_ _) 'thread-token))
-                ((symbol-function 'chirp-request-current-p) (lambda (_ tok) (eq tok 'thread-token)))
-                ((symbol-function 'chirp-backend-thread) (lambda (_ cb &optional _) (setq thread-callback cb)))
-                ((symbol-function 'chirp-backend-article) #'ignore)
-                ((symbol-function 'chirp-thread--render-view)
-                 (lambda (_ _ _ ordered &rest _) (push ordered renders)))
+    (let ((focus '(:kind tweet :id "123" :text "Focus tweet ending" :preview-length 5))
+          thread-callback)
+      (cl-letf (((symbol-function 'chirp-backend-thread)
+                 (lambda (_ cb &optional _) (setq thread-callback cb)))
                 ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
                 ((symbol-function 'chirp-display-buffer) #'ignore))
-        (chirp-thread-open '(:kind tweet :id "123" :text "Focus tweet") "123" (current-buffer))
-        (should (functionp thread-callback))
-        (should (equal (mapcar #'chirp-tweet-key (car (last renders))) '("123")))
-        (funcall thread-callback
-                 (list '(:kind tweet :id "123" :text "Focus tweet")
-                       '(:kind tweet :id "456" :text "Reply"))
-                 nil)
-        (should (equal (mapcar #'chirp-tweet-key (car renders)) '("123" "456")))))))
+        (chirp-thread-open focus "123" (current-buffer))
+        (should (string-search "Focus tweet ending" (buffer-string)))
+        (funcall thread-callback (list focus '(:kind tweet :id "456" :text "Reply")) nil)
+        (should (string-search "Focus tweet ending" (buffer-string)))
+        (should (chirp-entry-position-by-id "456"))
+        (should-not (string-search "Show more" (buffer-string)))))))
 
 (ert-deftest chirp-thread-open-retains-the-richest-article-response ()
   "Keep the readable seed while loading and enrich it in either callback order."
