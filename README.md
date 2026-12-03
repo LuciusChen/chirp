@@ -82,10 +82,10 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `n` / `p` | Move to the next or previous entry. At the end, `n` loads the next page. |
 | `N` / `g` | Load an older page or retry it / refresh the current view. |
 | `RET` | Open the item at point. In a thread or reply chain, activate a "↳ replying to ..." line to jump to the parent post. |
-| `TAB` | Expand or collapse **Show more**, article previews, or filtered replies at point; otherwise cycle profile, notification, or Top/Latest search tabs. |
-| `S-TAB` or `x TAB` | Cycle profile, notification, or Top/Latest search tabs even when point is on a long post. |
-| `x h` / `x s` | Switch timelines / add a pinned timeline. |
-| `x M` / `x @` | Browse a list you own or follow / open a profile by handle. |
+| `TAB` | Expand or collapse **Show more**, article previews, or filtered replies at point; otherwise cycle thread, profile, notification, or Top/Latest search tabs. |
+| `S-TAB` or `x TAB` | Cycle thread, profile, notification, or Top/Latest search tabs even when point is on a long post. |
+| `x h` / `x g a` | Switch timelines / add a pinned timeline. |
+| `x g m` / `x @` | Browse a list you own or follow / open a profile by handle. |
 | `/` / `i` | Search X with minibuffer history / open notifications. |
 | `q` | Leave the view. Timeline menu buffers keep their position and loaded pages for the current account. |
 | `c` / `r` / `Q` | Compose a post, reply, or quote. |
@@ -95,10 +95,10 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `m` / `D` | Open the first media item / download the item at point or choose one from the post. |
 | `y` / `o` | Copy the post URL / open the item in your browser. |
 | `x +` / `x C-u +` | Add or remove the author or @mention at point from one of your lists. |
-| `x e` | Edit the name, description, or visibility of a list you own. |
+| `x g e` | Edit the name, description, or visibility of a list you own. |
 | `x k` / `x d` | Block or unblock the author / delete your own post (both ask for confirmation). |
 | `x z` | Mute or unmute the author on X. |
-| `x S` / `x F` | Add a personal mute rule / edit reply filters and mutes. |
+| `x s m` / `x s f` | Add a personal mute rule / edit reply filters and mutes. |
 | `x` or `?` | Show the views and actions menu. |
 
 Open timelines keep their position and loaded pages. Press `g` for fresh posts. Paging starts within `chirp-auto-load-distance` characters of the end (`160` by default). Use `0` to wait for the bottom or `nil` for manual paging with `N`.
@@ -109,7 +109,7 @@ Threads group recommendations under **Related tweets**, after the conversation a
 
 Profiles show **Posts**, **Replies**, **Highlights**, and **Media** tabs (plus **Likes** on your own profile). The follow button sits beside `@username`. Press `RET` or click the handle to open the profile in your browser, or a count to open its account list.
 
-Opening a post shows its full text and translation. Long posts in feeds and replies start as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently. Thread tabs show replies and related posts, Quote Tweets (`x V`), or Retweets (`x p`).
+Opening a post shows its full text and translation. Long posts in feeds and replies start as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently. Thread tabs show Replies (`x g r`) with related posts, Quote Tweets (`x g q`), or Retweets (`x g t`).
 
 Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point, while handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable. To change the color of links in post text, customize `chirp-link-face`.
 
@@ -158,7 +158,7 @@ A base language code covers its regional variants, so `"en"` also covers `"en-GB
 
 Built-in rules hide spam replies in threads while exempting the focus post, the thread author's replies, related posts, your own posts, and accounts you follow; use **Show N filtered replies** to inspect what matched. Personal mutes apply to Home, Following, Search, List, and thread replies, whereas Likes and Bookmarks always show everything.
 
-Press `x S` on a post to add a mute (selected text or a link domain prefills the prompt), or press `x F` to edit **Reply filters** and **Content mutes** together and save with `C-x C-s`.
+Press `x s m` on a post to add a mute (selected text or a link domain prefills the prompt), or press `x s f` to edit **Reply filters** and **Content mutes** together and save with `C-x C-s`.
 
 | Rule | Matches |
 | --- | --- |

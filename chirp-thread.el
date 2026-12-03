@@ -33,8 +33,12 @@
 
 (defconst chirp-thread--tabs '(replies quotes reposts))
 
+(defvar-local chirp-thread--tab 'replies
+  "Activity tab displayed in the current thread.")
+
 (defun chirp-thread--insert-tabs (post tab)
   "Insert the activity tabs for POST and select TAB."
+  (setq chirp-thread--tab tab)
   (chirp-render-insert-profile-view-strip tab chirp-thread--tabs)
   (setq-local chirp--profile-switch-mode-function
               (lambda (mode)
@@ -70,19 +74,29 @@ RELOAD requests fresh activity even when the saved count is zero."
          (chirp-render-insert-tweet-list (list post) nil id nil (list (cons post 'focus)))
          (chirp-thread--insert-tabs post tab))))))
 
+(defun chirp-thread--view-tab (tab)
+  "Show TAB for the current thread's focus post."
+  (pcase chirp--timeline-kind
+    (`(thread ,post) (chirp-thread--select-tab post tab))
+    (_ (user-error "Open a post first"))))
+
+;;;###autoload
+(defun chirp-view-replies ()
+  "Show replies to the current thread's focus post."
+  (interactive)
+  (chirp-thread--view-tab 'replies))
+
+;;;###autoload
 (defun chirp-view-quotes ()
   "Show quotes of the current thread's focus post."
   (interactive)
-  (pcase chirp--timeline-kind
-    (`(thread ,post) (chirp-thread--select-tab post 'quotes))
-    (_ (user-error "Open a post first"))))
+  (chirp-thread--view-tab 'quotes))
 
+;;;###autoload
 (defun chirp-view-reposts ()
   "Show people who reposted the current thread's focus post."
   (interactive)
-  (pcase chirp--timeline-kind
-    (`(thread ,post) (chirp-thread--select-tab post 'reposts))
-    (_ (user-error "Open a post first"))))
+  (chirp-thread--view-tab 'reposts))
 
 (cl-defun chirp-thread--render-view
     (buffer title refresh ordered

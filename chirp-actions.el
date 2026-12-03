@@ -689,6 +689,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   (interactive)
   (chirp-actions--toggle-relationship nil))
 
+;;;###autoload
 (defun chirp-toggle-mute-at-point ()
   "Toggle the mute on the author at point after confirmation."
   (interactive)
@@ -1555,15 +1556,13 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
 
 (transient-define-prefix chirp-dispatch ()
   "Show Chirp views, compose, and entry actions."
-  [["Go to"
+  [["Go to" :pad-keys t
     ("h" "Switch timeline" chirp-switch-timeline)
-    ("s" "Add timeline" chirp-add-timeline)
     ("i" "Notifications" chirp-notifications)
     ("b" "Bookmarks" chirp-bookmarks)
-    ("L" "Likes" chirp-likes)
+    ("g l" "Likes" chirp-likes)
     ("u" "Me" chirp-me)
     ("@" "Open profile" chirp-profile)
-    ("M" "My lists" chirp-list)
     ("/" "Search" chirp-search)
     ("v" "Last sent post" chirp-open-last-sent
      :inapt-if (lambda () (not (and (cdr chirp-actions--last-sent)
@@ -1577,15 +1576,11 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                       (`(search . ,_) "Latest search results")
                       (`(notifications . ,_) "Next notifications tab")
                       (_ "Next view tab"))))]
-   ["View"
-    :if (lambda () (eq (car-safe chirp--timeline-kind) 'thread))
-    ("V" "Quote Tweets" chirp-view-quotes)
-    ("p" "Retweets" chirp-view-reposts)]
-   ["Post actions"
+   ["Post"
     ("c" "New post" chirp-compose-post)
     ("r" "Reply" chirp-reply-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'reply))))
-    ("Q" "Quote Tweet" chirp-quote-at-point
+    ("Q" "Quote" chirp-quote-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'quote))))
     ("l" chirp-toggle-like-at-point
      :inapt-if (lambda () (not (chirp-actions--tweet-entry-p (chirp-actions--listed-state-p :liked-p))))
@@ -1602,7 +1597,11 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                                      (plist-get (chirp-entry-at-point) :bookmarked-p))
                                  "Remove bookmark" "Bookmark")))
     ("t" "Translate" chirp-translate-at-point
-     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p))))]
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p))))
+    ("d" "Delete post" chirp-delete-at-point
+     :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
+                            (or (not (eq (plist-get entry :kind) 'tweet))
+                                (eq (chirp-actions--post-owner entry) 'other)))))]
    ["User"
     ("a" "Author profile" chirp-open-author-at-point
      :inapt-if (lambda () (not (chirp-actions--handle-at-point t))))
@@ -1612,9 +1611,6 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
      :description (lambda ()
                     (pcase (chirp-actions--follow-state (chirp-entry-at-point))
                       ('following "Unfollow") ('requested "Cancel follow request") (_ "Follow"))))
-    ("+" "List member (C-u removes)" chirp-add-to-list-at-point
-     :inapt-if (lambda () (not (chirp-actions--list-target-handle))))
-    ("e" "Edit list" chirp-edit-list)
     ("k" chirp-toggle-block-at-point
      :inapt-if (lambda () (or (not (chirp-actions--relationship-key))
                               (chirp-actions--self-author-p (chirp-entry-at-point))))
@@ -1628,8 +1624,18 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
      :description (lambda ()
                     (pcase (chirp-actions--relationship-state (chirp-actions--relationship-key t))
                       ('muted "Unmute on X") ('unmuted "Mute on X")
-                      ('pending "Updating mute…") (_ "Mute / Unmute on X"))))]
-   ["More"
+                      ('pending "Updating mute…") (_ "Mute / Unmute on X"))))
+    ("+" "List member (C-u removes)" chirp-add-to-list-at-point
+     :inapt-if (lambda () (not (chirp-actions--list-target-handle))))]]
+  [["Thread" :pad-keys t
+    :if (lambda () (eq (car-safe chirp--timeline-kind) 'thread))
+    ("g r" "Replies" chirp-view-replies
+     :inapt-if (lambda () (eq chirp-thread--tab 'replies)))
+    ("g q" "Quote Tweets" chirp-view-quotes
+     :inapt-if (lambda () (eq chirp-thread--tab 'quotes)))
+    ("g t" "Retweets" chirp-view-reposts
+     :inapt-if (lambda () (eq chirp-thread--tab 'reposts)))]
+   ["Media & Links"
     ("m" "Open media" chirp-open-primary-media
      :inapt-if (lambda () (not (chirp-media-target-at-point))))
     ("D" "Download media" chirp-media-download-at-point
@@ -1639,15 +1645,16 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                             (not (and (eq (plist-get entry :kind) 'tweet)
                                       (car (chirp-tweet-candidate-urls entry)))))))
     ("o" "Open in browser" chirp-browse-at-point
-     :inapt-if (lambda () (not (chirp-browse-url-at-point))))
-    ("S" "Add mute rule" chirp-thread-add-spam-rule)
-    ("F" "Edit content rules" chirp-thread-edit-spam-rules)
-    ("d" "Delete post" chirp-delete-at-point
-     :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
-                            (or (not (eq (plist-get entry :kind) 'tweet))
-                                (eq (chirp-actions--post-owner entry) 'other)))))
-    ("I" "Sign in" chirp-login)
-    ("O" "Sign out" chirp-logout)]])
+     :inapt-if (lambda () (not (chirp-browse-url-at-point))))]
+   ["Lists" :pad-keys t
+    ("g m" "My lists" chirp-list)
+    ("g a" "Add timeline" chirp-add-timeline)
+    ("g e" "Edit list" chirp-edit-list)]
+   ["Settings" :pad-keys t
+    ("s m" "Add mute rule" chirp-thread-add-spam-rule)
+    ("s f" "Edit rules" chirp-thread-edit-spam-rules)
+    ("s i" "Sign in" chirp-login)
+    ("s o" "Sign out" chirp-logout)]])
 
 (provide 'chirp-actions)
 
