@@ -1558,6 +1558,7 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
   "Show Chirp views, compose, and entry actions."
   [["Go to" :pad-keys t
     ("h" "Switch timeline" chirp-switch-timeline)
+    ("g a" "Pin timeline" chirp-add-timeline)
     ("i" "Notifications" chirp-notifications)
     ("b" "Bookmarks" chirp-bookmarks)
     ("g l" "Likes" chirp-likes)
@@ -1648,7 +1649,6 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
      :inapt-if (lambda () (not (chirp-browse-url-at-point))))]
    ["Lists" :pad-keys t
     ("g m" "My lists" chirp-list)
-    ("g a" "Add timeline" chirp-add-timeline)
     ("g e" "Edit list" chirp-edit-list)]
    ["Settings" :pad-keys t
     ("s m" "Add mute rule" chirp-thread-add-spam-rule)
