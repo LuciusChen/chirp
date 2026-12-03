@@ -13,21 +13,21 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ### Added
 
-- Switch between Replies (`x r`), Quote Tweets (`x Q`), and Retweets (`x t`) in a thread.
+- Switch between Replies (`x g r`), Quote Tweets (`x g q`), and Retweets (`x g t`) in a thread.
 - Mute or unmute an account on X with `x z`.
 
 - Prefetch the focused timeline’s first page for manual refresh after an idle pause.
 
 - Native X signing (`X-Client-Transaction-Id`) across GraphQL, REST, and media upload endpoints, in-process GnuTLS Chromium cookie decryption, and `chirp-x-query-id-overrides` / `chirp-x-feature-overrides` / `chirp-x-field-toggle-overrides` for API rotations.
-- Dedicated per-account buffers for Home, Following, and pinned timelines (`x h` to switch, `x p` to pin topics/lists/communities, `x m` for owned/followed lists) with preserved reading position across switches.
+- Dedicated per-account buffers for Home, Following, and pinned timelines (`x h` to switch, `x g a` to pin topics/lists/communities, `x g m` for owned/followed lists) with preserved reading position across switches.
 - Automatic pagination when scrolling near the end of timelines, bookmarks, searches, lists, profiles, threads, notifications, and follower lists (`chirp-auto-load-distance`, or `N` manually).
 - Search (`/` with history), Notifications (`i`, optional `chirp-notifications-mode` desktop alerts), and profile Replies/Highlights/Media/Likes/Followers/Following views, with `S-TAB` (or `TAB` outside expandable posts) to cycle view tabs.
 - Open `x.com`, `twitter.com`, and common proxy links (`fixupx.com`, `fxtwitter.com`, `vxtwitter.com`, `fixvx.com`, `twittpr.com`) via `M-x chirp-open-url` or `browse-url-handlers` in a separate window.
-- Reorganized single-key actions (`l`, `R`, `B`, `c`, `r`, `Q`, `t`, `a`, `f`, `m`, `D`, `y`, `o`, `i`, `TAB` to expand/collapse **Show more**), direct shortcut help (`?`) and a separate extended actions menu (`x`) (`x +`, `x e`, `x s`, `x k` and `x d` with confirmation, `x @`, `x o`), mouse-click targets on actions/handles/hashtags/links/media, and inline or automatic translation (`t` and `chirp-auto-translate-except`).
+- Reorganized single-key actions (`l`, `R`, `B`, `c`, `r`, `Q`, `t`, `a`, `f`, `m`, `D`, `y`, `o`, `i`, `TAB` to expand/collapse **Show more**), context-aware `x` / `?` actions menu (`x +`, `x g e`, `x s m`, `x k` and `x d` with confirmation, `x @`, `x s o`), mouse-click targets on actions/handles/hashtags/links/media, and inline or automatic translation (`t` and `chirp-auto-translate-except`).
 - Group related tweets under one heading at the end of a thread, including across pages.
 - Improved compose workflow: split-window draft preservation, weighted length with long-post routing, image-only posts, inline account completion with visible authors first, display names, and X search results cached across drafts and post link insertion (`C-c C-l`) with optional full-text preview in the picker, clipboard image paste (`C-c C-v` on macOS, Linux, and Windows), and `x v` to open the confirmed post.
 - Inline media & X Article improvements: gapless uniform-height thumbnail strips (`chirp-media-strip-max-width`, `+N` overflow badge, video durations, zoom-aware reslicing), clipboard photo copy (`c`/`w` on macOS, Linux, and Windows), folded long posts in feeds and the full post in its thread, and formatted X Article rendering including Markdown code blocks and responsive tables.
-- Editable reply spam filters and personal content mutes (`x s` to add, `x f` to edit both scopes in plain text with local overrides to built-in defaults, anti-evasion normalization, `host:` / `&&` / `/regexp/` syntax, and expandable filtered replies).
+- Editable reply spam filters and personal content mutes (`x s m` to add, `x s f` to edit both scopes in plain text with local overrides to built-in defaults, anti-evasion normalization, `host:` / `&&` / `/regexp/` syntax, and expandable filtered replies).
 - Blue verification badges beside account names (`chirp-show-premium-badges`) and `chirp-link-face` accent color for themes that only underline links.
 - Tinted cards with left accent bars for quoted posts (with mini-avatars), link cards, X Articles, and compose targets, plus thread ancestor connectors, a `Replies` divider in threads, and optional entry separator lines in graphical frames (`chirp-show-entry-separators`).
 - Automatic media disk-cache pruning (`chirp-media-cache-max-bytes`, 256 MiB default; `M-x chirp-media-prune-cache` to prune manually).
