@@ -684,7 +684,8 @@
 
 (ert-deftest chirp-backend-bookmark-transport-reads-http-response ()
   "Exercise the public bookmark action down to signed HTTP and back."
-  (let ((material (list :key (make-string 48 ?a) :animation "1234abcd"))
+  (let ((url-automatic-caching t)
+        (material (list :key (make-string 48 ?a) :animation "1234abcd"))
         prepared headers user-agent method outcome)
     (cl-letf (((symbol-function 'chirp-x-credentials)
                (lambda () '(:auth-token "example" :ct0 "csrf" :bearer-token "public")))
@@ -695,6 +696,7 @@
               ((symbol-function 'url-retrieve)
                (lambda (url cb &optional _args _silent inhibit-cookies)
                  (should inhibit-cookies)
+                 (should-not url-automatic-caching)
                  (should (string-suffix-p "/CreateBookmark" url))
                  (should (equal url-request-method "POST"))
                  (setq method url-request-method
@@ -1160,25 +1162,27 @@
 
 (ert-deftest chirp-x-transaction-prepare-caches-by-cookies-and-isolates-cdn-request ()
   "Bootstrap fetches should send cookies only to x.com and reuse fresh cache entries."
-  (let ((chirp-x-transaction--cache nil)
+  (let ((url-automatic-caching t)
+        (chirp-x-transaction--cache nil)
         (chirp-x-transaction--pending nil)
         (html (chirp-backend-test--transaction-html))
         (script "parseInt(k[1], 16); parseInt(k[2], 16); parseInt(k[3], 16); parseInt(k[4], 16);")
         (creds-a '(:auth-token "token-a" :ct0 "csrf-a" :bearer-token "public"))
         (creds-b '(:auth-token "token-b" :ct0 "csrf-b" :bearer-token "public"))
-        requests
+        requests respond
         materials)
     (cl-letf (((symbol-function 'url-retrieve)
                (lambda (url cb &optional _args _silent inhibit-cookies)
                  (should inhibit-cookies)
+                 (should (eq url-automatic-caching (string-prefix-p "https://abs.twimg.com/" url)))
                  (push (cons url url-request-extra-headers) requests)
-                 (with-current-buffer (generate-new-buffer " *chirp tx*")
-                   (setq-local url-http-response-status 200)
-                   (insert "\n")
-                   (setq-local url-http-end-of-headers (copy-marker (1- (point))))
-                   (insert (if (string-prefix-p "https://x.com/" url) html script))
-                   (funcall cb nil)))))
+                 (let ((buffer (chirp-test-make-http-buffer
+                                200 (if (equal url "https://x.com/home") html script))))
+                   (setq respond (lambda () (with-current-buffer buffer (funcall cb nil))))
+                   buffer))))
       (chirp-x-transaction-prepare creds-a "UA" (lambda (m) (push m materials)) #'ert-fail)
+      (funcall respond)
+      (funcall respond)
       (chirp-x-transaction-prepare creds-a "UA" (lambda (m) (push m materials)) #'ert-fail)
       (should (= (length requests) 2))
       (should (= (length materials) 2))
@@ -1189,6 +1193,8 @@
         (should (string-prefix-p "https://abs.twimg.com/" (car cdn-req)))
         (should-not (assoc "Cookie" (cdr cdn-req))))
       (chirp-x-transaction-prepare creds-b "UA" (lambda (m) (push m materials)) #'ert-fail)
+      (funcall respond)
+      (funcall respond)
       (should (= (length requests) 4)))))
 
 (ert-deftest chirp-x-transaction-prepare-reuses-revalidated-script ()
@@ -1230,99 +1236,22 @@
 
 (ert-deftest chirp-http-request-disables-automatic-caching-unless-allowed ()
   "Authenticated HTTP requests should disable `url-automatic-caching' by default."
-  (let ((url-automatic-caching t)
-        dynamic-values
-        pending)
-    (cl-letf (((symbol-function 'url-retrieve)
-               (lambda (_url cb &rest _)
-                 (push url-automatic-caching dynamic-values)
-                 (let ((buf (chirp-test-make-http-buffer 200 "{}")))
-                   (push (cons buf cb) pending)
-                   buf))))
-      (let ((private-buf (chirp-http-request "https://x.com/i/api/graphql/id/HomeTimeline"
-                                             :on-response #'ignore))
-            (public-buf (chirp-http-request "https://abs.twimg.com/ondemand.s.js"
-                                            :allow-cache t
-                                            :on-response #'ignore)))
+  (dolist (case '((t nil nil) (t t t) (nil t nil)))
+    (pcase-let ((`(,url-automatic-caching ,allow ,expected) case)
+                (buffer (chirp-test-make-http-buffer 200 "{}"))
+                (callback nil))
+      (cl-letf (((symbol-function 'url-retrieve)
+                 (lambda (_url cb &rest _)
+                   (should (eq url-automatic-caching expected))
+                   (setq callback cb)
+                   buffer)))
         (unwind-protect
             (progn
-              (should (equal (nreverse dynamic-values) '(nil t)))
-              (should (local-variable-p 'url-automatic-caching private-buf))
-              (should-not (buffer-local-value 'url-automatic-caching private-buf))
-              (should-not (local-variable-p 'url-automatic-caching public-buf))
-              (should (buffer-local-value 'url-automatic-caching public-buf)))
-          (dolist (entry pending)
-            (when (buffer-live-p (car entry))
-              (with-current-buffer (car entry)
-                (funcall (cdr entry) nil))))))))
-  (let ((url-automatic-caching nil)
-        seen-dynamic
-        pending)
-    (cl-letf (((symbol-function 'url-retrieve)
-               (lambda (_url cb &rest _)
-                 (setq seen-dynamic url-automatic-caching)
-                 (let ((buf (chirp-test-make-http-buffer 200 "")))
-                   (setq pending (cons buf cb))
-                   buf))))
-      (let ((buf (chirp-http-request "https://abs.twimg.com/ondemand.s.js"
-                                     :allow-cache t
-                                     :on-response #'ignore)))
-        (unwind-protect
-            (progn
-              (should-not seen-dynamic)
-              (should-not (buffer-local-value 'url-automatic-caching buf)))
-          (when (buffer-live-p (car pending))
-            (with-current-buffer (car pending)
-              (funcall (cdr pending) nil)))))))
-  (let ((url-automatic-caching t)
-        (html (chirp-backend-test--transaction-html))
-        (script "parseInt(k[1], 16); parseInt(k[2], 16); parseInt(k[3], 16); parseInt(k[4], 16);")
-        (creds '(:auth-token "tok" :ct0 "csrf" :bearer-token "pub"))
-        (chirp-x-transaction--cache nil)
-        (chirp-x-transaction--pending nil)
-        payload
-        material
-        records)
-    (cl-letf (((symbol-function 'chirp-x-credentials) (lambda () creds))
-              ((symbol-function 'url-retrieve)
-               (lambda (url cb &rest _)
-                 (let ((buf (chirp-test-make-http-buffer
-                             200 (cond
-                                  ((equal url "https://x.com/home") html)
-                                  ((string-prefix-p "https://abs.twimg.com/" url) script)
-                                  (t "{\"ok\":true}")))))
-                   (push (list url url-automatic-caching buf cb) records)
-                   buf))))
-      (unwind-protect
-          (progn
-            (chirp-x--request "https://x.com/i/api/graphql/id/HomeTimeline" 'get
-                              (lambda (value) (setq payload value))
-                              :errback #'ert-fail)
-            (pcase-let ((`(,url ,dyn ,buf ,cb) (car records)))
-              (should (equal url "https://x.com/i/api/graphql/id/HomeTimeline"))
-              (should-not dyn)
-              (should (local-variable-p 'url-automatic-caching buf))
-              (should-not (buffer-local-value 'url-automatic-caching buf))
-              (with-current-buffer buf (funcall cb nil)))
-            (should (eq (chirp-get payload "ok") t))
-            (chirp-x-transaction-prepare creds "UA" (lambda (value) (setq material value)) #'ert-fail)
-            (pcase-let ((`(,home-url ,home-dyn ,home-buf ,home-cb) (car records)))
-              (should (equal home-url "https://x.com/home"))
-              (should-not home-dyn)
-              (should (local-variable-p 'url-automatic-caching home-buf))
-              (should-not (buffer-local-value 'url-automatic-caching home-buf))
-              (with-current-buffer home-buf (funcall home-cb nil)))
-            (pcase-let ((`(,cdn-url ,cdn-dyn ,cdn-buf ,cdn-cb) (car records)))
-              (should (string-prefix-p "https://abs.twimg.com/" cdn-url))
-              (should cdn-dyn)
-              (should-not (local-variable-p 'url-automatic-caching cdn-buf))
-              (should (buffer-local-value 'url-automatic-caching cdn-buf))
-              (with-current-buffer cdn-buf (funcall cdn-cb nil)))
-            (should material))
-        (dolist (entry records)
-          (when (buffer-live-p (nth 2 entry))
-            (with-current-buffer (nth 2 entry)
-              (funcall (nth 3 entry) nil))))))))
+              (chirp-http-request "https://example.test/" :allow-cache allow :on-response #'ignore)
+              (with-current-buffer buffer
+                (should (eq url-automatic-caching expected))
+                (should (eq (local-variable-p 'url-automatic-caching) (not allow)))))
+          (with-current-buffer buffer (funcall callback nil)))))))
 
 (ert-deftest chirp-x-credentials-unifies-env-auth-file-and-auth-source ()
   "Credentials should follow env > auth-file > auth-source and memoize lookups."
