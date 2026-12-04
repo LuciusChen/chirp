@@ -2,6 +2,20 @@
 
 This file records user-visible Chirp changes from 2026-08-01 onward. Earlier history remains available in Git.
 
+## Unreleased
+
+- Align follow and like notifications, with the activity icon beside the avatars, the time after the message, and the same divider as posts.
+
+- Reuse one thread buffer per account when opening posts and replies.
+
+- Resume an open draft with its compose command, including replies and quotes on the same post.
+
+- Preview attached images inline in drafts and delete them with ordinary editing commands.
+
+- Continue through mixed photo and video galleries after playing a video.
+
+- Compose a thread with `x n`, add posts or split long text on demand, and attach images to individual posts.
+
 ## 0.1.0 — 2026-12-03
 
 ### Breaking Changes

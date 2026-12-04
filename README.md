@@ -88,6 +88,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `x g m` / `x @` | Browse a list you own or follow / open a profile by handle. |
 | `/` / `i` | Search X with minibuffer history / open notifications. |
 | `q` | Leave the view. Timeline menu buffers keep their position and loaded pages for the current account. |
+| `x n` | Compose a new thread. |
 | `c` / `r` / `Q` | Compose a post, reply, or quote. |
 | `l` / `R` / `B` | Toggle like, repost, or bookmark. Removing the current post from Likes or Bookmarks moves point to the next post, or the previous one at the end. |
 | `t` | Translate the post inline. |
@@ -103,7 +104,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 
 Open timelines keep their position and loaded pages. Press `g` for fresh posts. Paging starts within `chirp-auto-load-distance` characters of the end (`160` by default). Use `0` to wait for the bottom or `nil` for manual paging with `N`.
 
-Threads group recommendations under **Related tweets**, after the conversation and its replies.
+Opening another post or reply reuses the same thread buffer for your account. If you opened the thread from a timeline, `q` returns you to your place there. Recommendations appear under **Related tweets**, after the conversation and its replies.
 
 ![Thread view with inline photos, replies, and related posts](screenshots/thread.png)
 
@@ -119,12 +120,16 @@ After two idle seconds in a focused For You, Following, topic, list, or communit
 
 Drafts open below your timeline. When you reply to a reply, the draft shows its author and the account they replied to. When you quote a reply, the preview shows who the quoted post was replying to. Sending or cancelling restores the previous window layout. An image-only post can have an empty body. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
 
+Use `C-x 0` to put a draft aside. Press `c` or `x n` to resume your account's post or thread draft. For a reply or quote, press `r` or `Q` on the same post. Text, images, and point stay where you left them.
+
+Open a thread draft with `x n`. Each post has its own text and images. The mode line shows the current post’s character count and, for multiple posts, its position in the thread. Use `C-c C-n` to add a post below the current one, or `C-c /` to split its text to fit. Existing images stay with the first part. Publish the full thread with `C-c C-c`. Empty sections are skipped. If sending fails, the draft keeps the unconfirmed posts for retry.
+
 ![Compose buffer showing a quote draft below the timeline](screenshots/compose.png)
 
 | Key | Action |
 | --- | --- |
-| `C-c C-a` / `C-c C-d` | Attach an image (up to four per post) / remove an attachment. |
-| `C-c C-v` | Paste a clipboard image using Windows PowerShell, `pngpaste` or AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11. |
+| `C-c C-a` | Insert an image at point (up to four per post). Delete it like text. |
+| `C-c C-v` | Paste a clipboard image using Windows PowerShell, AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11. |
 | `M-TAB` (also `TAB` with `tab-always-indent` set to `complete`) | After `@` and two characters, match visible authors first and search X by name or handle, including accounts you don’t follow. Each row shows the account’s display name. Select a row to insert its `@handle`. X results are cached for five minutes across drafts. |
 | `C-c C-l` | On an `@handle`, choose a post by that account, newest first. The list shows short excerpts. Toggle the highlighted post’s full text with `C-c C-p`. Selecting a post replaces the mention with its URL. |
 | `C-c C-c` | Send in the background. From a Chirp view, `x v` opens the confirmed post. |
@@ -135,7 +140,7 @@ If sending fails, Chirp keeps the draft and its attachments. Use `C-x b` and the
 
 ## Notifications
 
-Press `i` to read activity and `TAB` to switch between All, Verified, and Mentions. To receive desktop alerts, enable polling:
+Press `i` to read activity and `TAB` to switch between All, Verified, and Mentions. Each notification uses the timeline’s entry separator. Likes and follows show an icon beside the actors’ avatars, with the message and time below. To receive desktop alerts, enable polling:
 
 ```elisp
 (chirp-notifications-mode 1)
@@ -166,7 +171,7 @@ Press `x s m` on a post to add a mute (selected text or a link domain prefills t
 | `host:t.me` | Links to that host or its subdomains. |
 | `phrase1 && phrase2` | Both fragments. |
 | `/regexp/` | An Emacs regular expression. |
-| `@handle` | Legacy/Lisp-only author handle match (use `x k` to block an account on X). |
+| `@handle` | Legacy/Lisp-only author handle match. |
 
 `chirp-thread-spam-rules-file` defaults to `~/.emacs.d/chirp/spam-rules.txt`. It stores personal mutes and your edits to the built-in reply rules. You can also set `chirp-thread-spam-keywords` in Lisp, for example `'("check my bio" ("offer" "DM me"))`. A nested list requires every fragment. Set the option to `nil` to disable both filters and mutes. After an external edit, refresh the view with `g` or use `M-x revert-buffer` in the rules editor.
 
@@ -176,7 +181,7 @@ To suggest a new built-in rule, see the [default patterns](chirp-spam-rules.el) 
 
 Graphical Emacs shows avatars, inline media, X articles, and website cards. Media thumbnails share a single row and adjust their slices when you change the buffer's text size. Each video shows its duration in the lower-left corner when X supplies it. Press `RET` on `+N` to open the first item that didn't fit. In `emacs -nw`, media entries show text and any available alt text. The same opening and download keys work there.
 
-Press `RET` on a photo to open it in `image-mode`, on a video to play it with `mpv` or in your browser, or on an X article card to read it. In the media viewer, `n` / `p` switches items, `c` or `w` copies the photo, `v` plays a video, `D` downloads, `o` opens the browser, and `q` closes the viewer.
+Press `RET` on a photo to open it in `image-mode`, on a video to play it with `mpv` or in your browser, or on an X article card to read it. In the media viewer, `n` / `p` switches items (including across videos), `c` or `w` copies the photo, `v` plays a video, `D` downloads, `o` opens the browser, and `q` closes the viewer.
 
 Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blocks, and tables. Tables reflow when you resize the window or zoom text, switching to labeled rows if columns no longer fit side by side.
 

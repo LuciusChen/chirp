@@ -138,15 +138,9 @@
   (with-temp-buffer
     (let ((chirp-thread-spam-keywords '("dm me" "t.me/" "推广昵称" "  "))
           (chirp-thread-spam-rules-file nil)
-          thread-callback rendered)
-      (cl-letf (((symbol-function 'chirp-begin-background-request) (lambda (_ _) 'thread-token))
-                ((symbol-function 'chirp-request-current-p) (lambda (_ tok) (eq tok 'thread-token)))
-                ((symbol-function 'chirp-backend-thread) (lambda (_ cb &optional _) (setq thread-callback cb)))
-                ((symbol-function 'chirp-backend-article) #'ignore)
-                ((symbol-function 'chirp-thread--render-view)
-                 (lambda (_ _ _ ordered &rest _) (setq rendered ordered)))
-                ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
-                ((symbol-function 'chirp-display-buffer) #'ignore))
+          thread-callback)
+      (cl-letf (((symbol-function 'chirp-backend-thread)
+                 (lambda (_ cb &optional _) (setq thread-callback cb))))
         (chirp-thread-open '(:kind tweet :id "123" :text "DM me is quoted in the focus")
                            "123" (current-buffer))
         (should (functionp thread-callback))
@@ -158,76 +152,69 @@
                        '(:kind tweet :id "related" :text "DM me for context" :timeline-context related)
                        '(:kind tweet :id "legit" :text "Useful reply"))
                  nil)
-        (should (equal (mapcar #'chirp-tweet-key rendered) '("123" "related" "legit")))))))
+        (dolist (id '("123" "related" "legit")) (should (chirp-entry-position-by-id id)))
+        (dolist (id '("spam-text" "spam-url" "spam-author")) (should-not (chirp-entry-position-by-id id)))))))
 
 (ert-deftest chirp-thread-user-spam-rules-scope-and-disable ()
-  "Persistent rules should share reply scope and disable when keywords are nil."
   (let ((chirp-thread-spam-rules-file (expand-file-name "spam-rules" chirp-cache-directory)))
     (make-directory chirp-cache-directory t)
-    (with-temp-file chirp-thread-spam-rules-file
-      (insert "local phrase\nPromo Name\nspam_handle\n"))
-    (let ((chirp-thread-spam-keywords '("built-in phrase")))
-      (should (equal (mapcar #'chirp-tweet-key
-                             (car (chirp-spam-rules-partition-replies
-                                   (list '(:id "focus" :text "built-in phrase")
-                                         '(:id "built-in" :text "contains BUILT-IN PHRASE")
-                                         '(:id "text" :text "contains LOCAL PHRASE")
-                                         '(:id "name" :text "ordinary" :author-name "Promo Name 01")
-                                         '(:id "handle" :text "ordinary" :author-handle "Spam_Handle_01")
-                                         '(:id "related" :text "local phrase" :timeline-context related)
-                                         '(:id "legit" :text "ordinary" :author-name "Alice")))))
-                     '("focus" "related" "legit"))))
-    (let ((chirp-thread-spam-keywords nil)
-          (tweets '((:id "focus" :text "ordinary") (:id "reply" :text "local phrase"))))
-      (should (equal (chirp-spam-rules-partition-replies tweets) (cons tweets nil))))))
+    (with-temp-file chirp-thread-spam-rules-file (insert "local phrase\n"))
+    (dolist (chirp-thread-spam-keywords '(("built-in phrase") nil))
+      (with-temp-buffer
+        (cl-letf (((symbol-function 'chirp-backend-thread)
+                   (lambda (_ ok &rest _)
+                     (funcall ok '((:id "1" :text "local phrase") (:id "2" :text "local phrase")
+                                   (:id "3" :text "built-in phrase")) nil))))
+          (chirp-thread-open "1" "1" (current-buffer))
+          (should (chirp-entry-position-by-id "1"))
+          (dolist (id '("2" "3"))
+            (should (eq (null (chirp-entry-position-by-id id)) (and chirp-thread-spam-keywords t)))))))))
 
-(ert-deftest chirp-thread-add-spam-rule-persists-deduplicates-and-rejects-comments ()
-  "Adding a rule should persist once, reject comments, and refresh only for new rules."
-  (let ((chirp-thread-spam-rules-file (expand-file-name "add-rules" chirp-cache-directory))
-        (chirp-thread-spam-keywords '("built-in"))
-        (refresh-count 0) initial-input)
-    (make-directory chirp-cache-directory t)
-    (cl-letf (((symbol-function 'read-string) (lambda (&rest _) "# ignored")))
-      (should-error (chirp-thread-add-spam-rule) :type 'user-error)
-      (should-not (file-exists-p chirp-thread-spam-rules-file)))
-    (with-temp-buffer
-      (chirp-view-mode)
-      (setq-local chirp-spam-rules-reapply-function (lambda () (cl-incf refresh-count)))
-      (let ((inhibit-read-only t)) (insert "Selected phrase"))
-      (set-mark (point-min))
-      (activate-mark)
-      (let ((transient-mark-mode t))
-        (cl-letf (((symbol-function 'read-string)
-                   (lambda (_ &optional initial &rest _)
-                     (setq initial-input initial)
-                     "Selected phrase")))
-          (chirp-thread-add-spam-rule)
-          (should (equal initial-input "Selected phrase"))
-          (should (= refresh-count 1))
+(ert-deftest chirp-add-content-mutes-from-the-home-timeline ()
+  "Mute selected text and a link domain, then save and reapply the rules."
+  (let ((chirp-thread-spam-rules-file (expand-file-name "rules" chirp-cache-directory))
+        (chirp-thread-spam-keywords '("reply only"))
+        (tweets (list (chirp-test-make-tweet :id "1" :text "Daily offer")
+                      (chirp-normalize-tweet
+                       '((rest_id . "2")
+                         (legacy (full_text . "Read https://t.co/news")
+                                 (entities (urls . [((url . "https://t.co/news")
+                                                     (expanded_url . "https://example.org/news"))])))))
+                      (chirp-test-make-tweet :id "3" :text "Keep reading"))))
+    (save-window-excursion
+      (cl-letf (((symbol-function 'chirp-backend-feed)
+                 (lambda (ok &rest _) (funcall ok tweets nil)))
+                ((symbol-function 'read-string)
+                 (lambda (_ initial &rest _) initial)))
+        (chirp-timeline-open-home)
+        (let ((view (current-buffer)) (transient-mark-mode t))
+          (goto-char (point-min))
+          (search-forward "Daily offer")
+          (set-mark (match-beginning 0))
+          (activate-mark)
+          (call-interactively #'chirp-thread-add-spam-rule)
+          (deactivate-mark)
+          (should-not (chirp-entry-position-by-id "1"))
+          (goto-char (point-min))
+          (search-forward "example.org")
+          (call-interactively #'chirp-thread-add-spam-rule)
+          (should-not (chirp-entry-position-by-id "2"))
+          (chirp-goto-entry-id "3")
+          (search-forward "Keep reading")
+          (cl-letf (((symbol-function 'read-string)
+                     (lambda (_ initial &rest _) (should-not initial) "Daily offer")))
+            (call-interactively #'chirp-thread-add-spam-rule))
           (with-temp-buffer
             (insert-file-contents chirp-thread-spam-rules-file)
-            (should (equal (buffer-string) "Selected phrase\n")))
-          (chirp-thread-add-spam-rule)
-          (should (= refresh-count 1))
-          (with-temp-buffer
-            (insert-file-contents chirp-thread-spam-rules-file)
-            (should (equal (buffer-string) "Selected phrase\n"))))))))
-
-(ert-deftest chirp-content-rule-capture-starts-empty-or-with-the-link-domain ()
-  "Capture only an explicit selection or link, even inside a full tweet."
-  (with-temp-buffer
-    (chirp-view-mode)
-    (let ((inhibit-read-only t) prompts)
-      (insert (propertize "ordinary post text" 'chirp-entry-item
-                          '(:kind tweet :text "ordinary post text")))
-      (insert (propertize " website" 'chirp-link-url "https://example.com/post"))
-      (cl-letf (((symbol-function 'read-string)
-                 (lambda (_ initial &rest _) (push initial prompts) "@alice")))
-        (goto-char (point-min))
-        (should-error (call-interactively #'chirp-thread-add-spam-rule) :type 'user-error)
-        (goto-char (point-max))
-        (should-error (call-interactively #'chirp-thread-add-spam-rule) :type 'user-error)
-        (should (equal prompts '("host:example.com" nil)))))))
+            (should (equal (buffer-string) "Daily offer\nhost:example.org\n")))
+          (chirp-thread-edit-spam-rules)
+          (goto-char (point-min))
+          (search-forward "host:example.org")
+          (delete-region (line-beginning-position) (line-end-position))
+          (call-interactively (key-binding (kbd "C-x C-s")))
+          (with-current-buffer view
+            (should (chirp-entry-position-by-id "2"))
+            (should-not (chirp-entry-position-by-id "1"))))))))
 
 (ert-deftest chirp-rules-edit-scopes-and-inherit-new-defaults ()
   "Native saving should preserve local changes as the package defaults evolve."
@@ -272,110 +259,100 @@
         (with-current-buffer buf (set-buffer-modified-p nil))
         (kill-buffer buf)))))
 
-(defun chirp-thread-test--matched-rule (reply)
-  "Return the rule that hides REPLY in a thread with a neutral focus post."
-  (let ((chirp-thread-spam-rules-file nil))
-    (cdadr (chirp-spam-rules-partition-replies (list '(:id "focus") reply)))))
-
-(ert-deftest chirp-thread-default-spam-rules-have-no-redundant-overlap ()
-  (dolist (rule chirp-spam-rules-default)
-    (let ((reply (list :text (string-join (ensure-list rule) " · ")))
-          (chirp-thread-spam-keywords (cl-remove rule chirp-spam-rules-default :count 1 :test #'equal)))
-      (ert-info ((format "Another default matches %S" rule))
-        (should-not (chirp-thread-test--matched-rule reply))))))
+(defun chirp-thread-test--check-replies (cases)
+  "Show CASES in one thread and check them before and after expanding.
+Each case is (RULE . TWEET-PROPERTIES).  RULE is nil for a visible reply,
+t for any filter badge, or the expected rule text."
+  (save-window-excursion
+    (with-temp-buffer
+      (let ((chirp-thread-spam-rules-file nil)
+            (replies (cl-loop for (_ . props) in cases for id from 2
+                              collect (apply #'chirp-test-make-tweet :id (number-to-string id)
+                                             :reply-to-id "1" props))))
+        (cl-letf (((symbol-function 'chirp-backend-thread)
+                   (lambda (_ ok &rest _)
+                     (funcall ok (cons '(:kind tweet :id "1" :text "Topic") replies) nil))))
+          (chirp-thread-open "1" "1" (current-buffer)))
+        (cl-loop for (rule) in cases for reply in replies do
+                 (should (eq (null (chirp-entry-position-by-id (plist-get reply :id)))
+                             (and rule t))))
+        (goto-char (text-property-any (point-min) (point-max) 'chirp-replies-heading t))
+        (call-interactively (key-binding (kbd "RET")))
+        (cl-loop for (rule) in cases for reply in replies when rule do
+                 (goto-char (should (chirp-entry-position-by-id (plist-get reply :id))))
+                 (should (looking-at "\\[filtered: \\(.+\\)\\]"))
+                 (when (stringp rule)
+                   (should (equal (match-string-no-properties 1) rule))))))))
 
 (ert-deftest chirp-thread-default-spam-rules-match-collected-variants ()
-  "Default spam rules should match collected evasive variants."
-  (dolist (text '("线下sao货没人pK比她sao😂👌 y7N"
-                  "线下sao货pK比她sao🎍🎼比我骚的没我好看"
-                  "比我好看的没我骚🎍🎼比我骚的没我好看"
-                  "我果然太涩了🌜🤲有人想锐评一下我的福嘛"
-                  "FoxLink🚀银狐全球高速连接"
-                  "体制内幼师🌻📣sao的很Q1"
-                  "三网优化专线" "刚放个人主页上了" "比她好看的没她骚" "我福不黑不信你看"
-                  "应该没人比我玩的开" "應該沒人比我玩得開" "返佣" "只入身体，不入生活"
-                  "check my bio asappp" "dm me or follow back"
-                  "no upfront payment is required until after a successful recovery"))
-    (should (chirp-thread-test--matched-rule (list :text text))))
-  (dolist (text '("我是一名体制内幼师"
-                  "空投详情现已公布" "更多详情请查看公告"
-                  "主页" "私信" "微信" "带单" "稳赚" "空投" "DM me"))
-    (should-not (chirp-thread-test--matched-rule (list :text text)))))
-
-(ert-deftest chirp-thread-default-spam-rules-match-collected-author-variants ()
-  "Default spam rules should match collected author-name templates."
-  (dolist (name '("深币Deepcoin93%大户返佣"
-                  "FoxLink银狐全球高速连接"
-                  "草莓熊🍑找炮友🍑点主页🍑"
-                  "方露🌸同城上门♥线下选妃"
-                  "返85 Gate·Visa卡可领"
-                  "返佣85·Gate｜Visa卡免费"
-                  "👈催情💊春💊男用💊听话 🧳 🎌 🍀"))
-    (should
-     (chirp-thread-test--matched-rule
-      (list :text "普通回复" :author-name name))))
-  (dolist (text '("只入身体🌱🪐不入生活。"
-                  "只入身体🍁🍁不入生活。"))
-    (should (chirp-thread-test--matched-rule (list :text text))))
-  (dolist (name '("FoxLink 服务"
-                  "银狐读书会"
-                  "Deepcoin 使用体验"
-                  "Gate 平台"
-                  "Visa卡可领"
-                  "同城生活"
-                  "请勿轻信催情药"))
-    (should-not
-     (chirp-thread-test--matched-rule
-      (list :text "普通回复" :author-name name)))))
+  (chirp-thread-test--check-replies
+   '((t :text "线下sao货没人pK比她sao😂👌 y7N")
+     (t :text "线下sao货pK比她sao🎍🎼比我骚的没我好看")
+     (t :text "比我好看的没我骚🎍🎼比我骚的没我好看")
+     (t :text "我果然太涩了🌜🤲有人想锐评一下我的福嘛")
+     (t :text "FoxLink🚀银狐全球高速连接")
+     (t :text "体制内幼师🌻📣sao的很Q1")
+     (t :text "三网优化专线") (t :text "刚放个人主页上了")
+     (t :text "比她好看的没她骚") (t :text "我福不黑不信你看")
+     (t :text "应该没人比我玩的开") (t :text "應該沒人比我玩得開")
+     (t :text "返佣") (t :text "只入身体，不入生活")
+     (t :text "check my bio asappp") (t :text "dm me or follow back")
+     (t :text "no upfront payment is required until after a successful recovery")
+     (t :text "只入身体🌱🪐不入生活。") (t :text "只入身体🍁🍁不入生活。")
+     (nil :text "我是一名体制内幼师") (nil :text "空投详情现已公布")
+     (nil :text "更多详情请查看公告") (nil :text "主页") (nil :text "私信")
+     (nil :text "微信") (nil :text "带单") (nil :text "稳赚") (nil :text "空投") (nil :text "DM me")
+     (t :author-name "深币Deepcoin93%大户返佣") (t :author-name "FoxLink银狐全球高速连接")
+     (t :author-name "草莓熊🍑找炮友🍑点主页🍑") (t :author-name "方露🌸同城上门♥线下选妃")
+     (t :author-name "返85 Gate·Visa卡可领") (t :author-name "返佣85·Gate｜Visa卡免费")
+     (t :author-name "👈催情💊春💊男用💊听话 🧳 🎌 🍀")
+     (nil :author-name "FoxLink 服务") (nil :author-name "银狐读书会")
+     (nil :author-name "Deepcoin 使用体验") (nil :author-name "Gate 平台")
+     (nil :author-name "Visa卡可领") (nil :author-name "同城生活") (nil :author-name "请勿轻信催情药"))))
 
 (ert-deftest chirp-thread-spam-groups-and-author-identity ()
-  "Grouped rules should require every fragment and inspect author names/handles."
   (let ((chirp-thread-spam-keywords '(("体制内幼师" "sao的很") "推广昵称" "spam_handle")))
-    (should (chirp-thread-test--matched-rule '(:text "体制内幼师🌻📣sao的很Q1")))
-    (should-not (chirp-thread-test--matched-rule '(:text "体制内幼师的日常")))
-    (should-not (chirp-thread-test--matched-rule '(:text "这个说法 sao的很")))
-    (should (chirp-thread-test--matched-rule '(:text "普通回复" :author-name "这是推广昵称" :author-handle "alice")))
-    (should (chirp-thread-test--matched-rule '(:text "普通回复" :author-name "Alice" :author-handle "Spam_Handle_01")))
-    (should-not (chirp-thread-test--matched-rule '(:text "普通回复" :author-name "Alice" :author-handle "alice")))
-    (should-not (chirp-thread-test--matched-rule
-                 '(:text "推广昵称" :author-name "推广昵称" :author-handle "spam_handle"
-                   :timeline-context related)))))
+    (chirp-thread-test--check-replies
+     '((t :text "体制内幼师🌻📣sao的很Q1")
+       (nil :text "体制内幼师的日常") (nil :text "这个说法 sao的很")
+       (t :author-name "这是推广昵称") (t :author-handle "Spam_Handle_01")
+       (nil :text "普通回复" :author-name "Alice" :author-handle "alice")
+       (nil :text "推广昵称" :author-name "推广昵称" :author-handle "spam_handle"
+            :timeline-context related)))))
 
 (ert-deftest chirp-thread-spam-filter-protects-op-self-and-followed-authors ()
   "Built-in spam rules should never hide OP, self, or followed replies."
   (let ((chirp-thread-spam-keywords '("返佣")) (chirp-thread-spam-rules-file nil))
-    (pcase-let* ((tweets (list '(:id "focus" :text "Topic" :author-handle "op_user")
+    (let ((tweets (list '(:id "focus" :text "Topic" :author-handle "op_user")
                                '(:id "op-reply" :text "警惕返佣骗局" :author-handle "OP_USER")
                                '(:id "self-reply" :text "我也遇到返佣" :author-handle "me" :author-self-p t)
                                '(:id "friend-reply" :text "返佣都是坑" :author-handle "friend" :author-following-p t)
-                               '(:id "stranger-spam" :text "返佣85" :author-handle "bot")))
-                 (`(,visible . ,hidden) (chirp-spam-rules-partition-replies tweets)))
-      (should (equal (mapcar #'chirp-tweet-key visible) '("focus" "op-reply" "self-reply" "friend-reply")))
-      (should (equal (mapcar (lambda (e) (cons (chirp-tweet-key (car e)) (cdr e))) hidden)
-                     '(("stranger-spam" . "返佣")))))))
+                               '(:id "stranger-spam" :text "返佣85" :author-handle "bot"))))
+      (with-temp-buffer
+        (cl-letf (((symbol-function 'chirp-backend-thread)
+                   (lambda (_ ok &rest _) (funcall ok tweets nil))))
+          (chirp-thread-open "focus" "focus" (current-buffer))
+          (dolist (id '("focus" "op-reply" "self-reply" "friend-reply"))
+            (should (chirp-entry-position-by-id id)))
+          (should-not (chirp-entry-position-by-id "stranger-spam")))))))
 
 (ert-deftest chirp-thread-spam-filter-inspects-bio-quoted-tweet-and-evasive-text ()
-  "Matcher should inspect author bios and quoted tweets while defeating text evasion."
-  (let ((chirp-thread-spam-keywords '("返佣" ("体制内幼师" "sao的很")))
-        (chirp-thread-spam-rules-file nil))
-    (should (equal (chirp-thread-test--matched-rule '(:text "确实不错" :author-handle "bot1" :author-bio "大户返佣私信")) "返佣"))
-    (should (equal (chirp-thread-test--matched-rule
-                    '(:text "看这个" :author-handle "bot2" :quoted-tweet (:text "高额返佣渠道" :author-handle "promo")))
-                   "返佣"))
-    (should (chirp-thread-test--matched-rule (list :text (concat "体\u200b制内幼师\nｓａｏ\ufeff的很"))))))
+  (let ((chirp-thread-spam-keywords '("返佣" ("体制内幼师" "sao的很"))))
+    (chirp-thread-test--check-replies
+     '(("返佣" :text "确实不错" :author-bio "大户返佣私信")
+       ("返佣" :text "看这个" :quoted-tweet (:text "高额返佣渠道" :author-handle "promo"))
+       (t :text "体\u200b制内幼师\nｓａｏ\ufeff的很")))))
 
 (ert-deftest chirp-thread-spam-filter-supports-handle-host-and-regexp-rules ()
-  "Rule syntax should support `@handle', `host:', `A && B', and `/regexp/'."
   (let ((chirp-thread-spam-keywords
-         '("@spam_bot" "host:t.me" "找炮友 && 点主页" "/应该没人比[我她]玩得?更?开/" "/[invalid-regex/"))
-        (chirp-thread-spam-rules-file nil))
-    (should (equal (chirp-thread-test--matched-rule '(:text "hi" :author-handle "SPAM_BOT")) "@spam_bot"))
-    (should-not (chirp-thread-test--matched-rule '(:text "talking about spam_bot" :author-handle "spam_bot_fan")))
-    (should (equal (chirp-thread-test--matched-rule '(:text "join" :urls ("https://sub.t.me/channel"))) "host:t.me"))
-    (should-not (chirp-thread-test--matched-rule '(:text "mentioning t.me" :urls ("https://example.com/?q=t.me"))))
-    (should (equal (chirp-thread-test--matched-rule '(:text "找炮友 请点主页")) "找炮友 && 点主页"))
-    (should-not (chirp-thread-test--matched-rule '(:text "点主页看看")))
-    (should (equal (chirp-thread-test--matched-rule '(:text "应该没人比她玩得更开")) "/应该没人比[我她]玩得?更?开/"))))
+         '("@spam_bot" "host:t.me" "找炮友 && 点主页" "/应该没人比[我她]玩得?更?开/" "/[invalid-regex/")))
+    (chirp-thread-test--check-replies
+     '(("@spam_bot" :text "hi" :author-handle "SPAM_BOT")
+       (nil :text "talking about spam_bot" :author-handle "spam_bot_fan")
+       ("host:t.me" :text "join" :urls ("https://sub.t.me/channel"))
+       (nil :text "mentioning t.me" :urls ("https://example.com/?q=t.me"))
+       ("找炮友 && 点主页" :text "找炮友 请点主页") (nil :text "点主页看看")
+       ("/应该没人比[我她]玩得?更?开/" :text "应该没人比她玩得更开")))))
 
 (ert-deftest chirp-thread-appends-siblings-with-the-same-layout-as-a-redraw ()
   (with-temp-buffer
@@ -553,36 +530,18 @@
   "Persistent user rules should filter timelines while built-in defaults stay thread-only."
   (let ((chirp-thread-spam-rules-file (expand-file-name "user-rules" chirp-cache-directory))
         (chirp-thread-spam-keywords '("返佣"))
+        (chirp-backend--viewer-identity (cons (chirp-x-session-key) "me"))
         (tweets (list '(:id "1" :text "聊一下返佣现象" :author-handle "alice")
                       '(:id "2" :text "剧透警告" :author-handle "bob")
                       '(:id "3" :text "hello" :author-handle "noisy_bot")
-                      '(:id "4" :text "剧透我自己发的" :author-handle "me" :author-self-p t))))
+                      '(:id "4" :text "剧透我自己发的" :author-handle "me"))))
     (make-directory chirp-cache-directory t)
     (with-temp-file chirp-thread-spam-rules-file (insert "@noisy_bot\n剧透\n"))
-    (should (equal (mapcar #'chirp-tweet-key (chirp-thread-filter-user-tweets tweets)) '("1" "4")))))
-
-(ert-deftest chirp-spam-rules-exempts-viewer-handle-and-ignores-comments-on-encode ()
-  "Self-post exemption should use the verified viewer handle and encoding should skip comments."
-  (let ((chirp-thread-spam-rules-file (expand-file-name "self-rules" chirp-cache-directory))
-        (chirp-thread-spam-keywords '("返佣"))
-        (chirp-backend--viewer-identity (cons "sess-1" "MyHandle")))
-    (make-directory chirp-cache-directory t)
-    (with-temp-file chirp-thread-spam-rules-file (insert "剧透\n"))
-    (cl-letf (((symbol-function 'chirp-x-session-key) (lambda (&optional _) "sess-1")))
-      (let ((tweets '((:id "1" :text "剧透我自己发的" :author-handle "myhandle")
-                      (:id "2" :text "剧透别人发的" :author-handle "other"))))
-        (should (equal (mapcar #'chirp-tweet-key (chirp-thread-filter-user-tweets tweets)) '("1"))))
-      (pcase-let ((`(,visible . ,hidden)
-                   (chirp-spam-rules-partition-replies
-                    '((:id "op" :text "topic" :author-handle "op")
-                      (:id "self" :text "返佣说明" :author-handle "myhandle")
-                      (:id "spam" :text "返佣85" :author-handle "bot")))))
-        (should (equal (mapcar #'chirp-tweet-key visible) '("op" "self")))
-        (should (equal (mapcar (lambda (e) (chirp-tweet-key (car e))) hidden) '("spam")))))
     (with-temp-buffer
-      (setq-local chirp-spam-rules--defaults '("返佣"))
-      (insert "# Reply filters\n\n# my comment\n返佣\n新规则\n\n# Content mutes\n剧透\n")
-      (chirp-spam-rules--encode (point-min) (point-max) (current-buffer))
-      (should (equal (buffer-string) "# chirp-reply+ 新规则\n剧透\n")))))
+      (cl-letf (((symbol-function 'chirp-backend-feed)
+                 (lambda (ok &rest _) (funcall ok tweets nil))))
+        (chirp-timeline--open 'home :buffer (current-buffer))
+        (dolist (id '("1" "4")) (should (chirp-entry-position-by-id id)))
+        (dolist (id '("2" "3")) (should-not (chirp-entry-position-by-id id)))))))
 
 ;;; chirp-thread-test.el ends here

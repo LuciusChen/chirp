@@ -25,7 +25,7 @@
 (defconst chirp-backend-long-post-limit 25000
   "Maximum weighted length of a long post.")
 
-(defconst chirp-backend--standard-tweet-weight-limit 280
+(defconst chirp-backend-standard-post-limit 280
   "Maximum weighted length routed through CreateTweet.")
 
 (defconst chirp-backend--transformed-url-length 23
@@ -390,11 +390,11 @@ TTL overrides the lifetime in seconds when caching is enabled."
                #'fail)
             (error (fail (error-message-string err))))))))))
 
-(defun chirp-backend--weighted-segment (text start end)
-  "Return X's weighted length for TEXT between START and END."
+(defun chirp-backend--weighted-segment (text start end visit)
+  "Weigh TEXT between START and END, calling VISIT for each unit if non-nil."
   (let ((i start) (weight 0))
     (while (< i end)
-      (let ((cp (aref text i)))
+      (let ((cp (aref text i)) (previous weight))
         (cond
          ;; Keycap emoji sequence: [#*0-9] + optional FE0F + 20E3.
          ((and (or (= cp ?#) (= cp ?*) (<= ?0 cp ?9))
@@ -430,14 +430,18 @@ TTL overrides the lifetime in seconds when caching is enabled."
                           (if (cl-some (lambda (r) (<= (car r) cp (cdr r)))
                                        chirp-backend--weight-one-ranges)
                               1 2))
-                i (1+ i))))))
+                i (1+ i))))
+        (when visit (funcall visit i (- weight previous)))))
     weight))
 
 (defun chirp-backend-tweet-weighted-length (text)
-  "Return the X weighted length used to select a create operation for TEXT."
+  "Return the X weighted length of TEXT."
+  (chirp-backend--weigh-text (ucs-normalize-NFC-string text)))
+
+(defun chirp-backend--weigh-text (normalized &optional visit)
+  "Weigh NORMALIZED text, calling VISIT with each unit's end offset and weight."
   (save-match-data
-    (let ((normalized (ucs-normalize-NFC-string text))
-          (case-fold-search t)
+    (let ((case-fold-search t)
           (pos 0)
           (search 0)
           (weight 0))
@@ -464,13 +468,38 @@ TTL overrides the lifetime in seconds when caching is enabled."
           (if (string-match-p
                "\\`https?://\\(?:[^/?#.]+\\.\\)+[A-Za-z][A-Za-z0-9-]*\\(?:[:/?#]\\|\\'\\)"
                (substring normalized start end))
-              (setq weight (+ weight
-                              (chirp-backend--weighted-segment normalized pos start)
-                              chirp-backend--transformed-url-length)
-                    pos end
-                    search end)
+              (progn
+                (setq weight (+ weight
+                                (chirp-backend--weighted-segment normalized pos start visit)
+                                chirp-backend--transformed-url-length)
+                      pos end search end)
+                (when visit (funcall visit end chirp-backend--transformed-url-length)))
             (setq search (max (1+ start) raw-end)))))
-      (+ weight (chirp-backend--weighted-segment normalized pos (length normalized))))))
+      (+ weight (chirp-backend--weighted-segment normalized pos (length normalized) visit)))))
+
+(defun chirp-backend-split-post (text)
+  "Split TEXT into standard posts, preferring paragraph and sentence boundaries."
+  (let ((body (ucs-normalize-NFC-string text)) units posts (start 0))
+    (chirp-backend--weigh-text
+     body (lambda (end weight) (push (cons end weight) units)))
+    (setq units (nreverse units))
+    (while units
+      (let ((tail units) (weight 0) cut paragraph sentence space)
+        (while (and tail (<= (+ weight (cdar tail)) chirp-backend-standard-post-limit))
+          (cl-incf weight (cdar tail))
+          (setq cut tail tail (cdr tail))
+          (let ((end (caar cut)))
+            (pcase (aref body (1- end))
+              (?\n (setq paragraph cut))
+              ((or ?。 ?！ ?？) (setq sentence cut))
+              ((or ?. ?! ??) (when (or (null tail) (memq (aref body end) '(?\s ?\n)))
+                               (setq sentence cut)))
+              ((or ?\s ?\t) (setq space cut)))))
+        (when tail (setq cut (or paragraph sentence space cut)))
+        (let* ((end (caar cut)) (post (string-trim (substring body start end))))
+          (unless (string-empty-p post) (push post posts))
+          (setq start end units (cdr cut)))))
+    (nreverse posts)))
 
 (defun chirp-backend--compose-variables
     (kind text target-id media-ids note-tweet-p &optional target-handle)
@@ -560,7 +589,7 @@ never retried automatically."
             (chirp-backend--upload-compose-media
              attachments
              (lambda (media-ids)
-               (let* ((note-tweet-p (> weight chirp-backend--standard-tweet-weight-limit))
+               (let* ((note-tweet-p (> weight chirp-backend-standard-post-limit))
                       (variables (chirp-backend--compose-variables
                                   kind text (and target-id (format "%s" target-id))
                                   media-ids note-tweet-p target-handle)))

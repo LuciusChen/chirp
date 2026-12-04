@@ -997,26 +997,27 @@ A nil AVATAR-SIZE leaves PREFIX unchanged."
       (concat prefix (propertize " " 'display `(space :width (,avatar-size))) " ")
     prefix))
 
-(defun chirp-render-insert-like-icon (prefix)
-  "Insert a like icon and return the following content inset after PREFIX.
-Use an avatar-sized heart on graphical displays and a text heart in terminals."
-  (if (and (display-images-p) (image-type-available-p 'svg))
-      (let* ((size (max 1 chirp-avatar-size))
-             (fg (face-foreground 'chirp-liked-metric-face nil t))
-             (image
-              (chirp-media-cached-svg
-               (list 'like-icon size fg)
-               (lambda ()
-                 (let ((svg (svg-create size size :viewBox "0 0 24 24")))
-                   (svg-node svg 'path
-                             :d "M12 21 C10 19 2 14 2 8 C2 2 9 1 12 6 C15 1 22 2 22 8 C22 14 14 19 12 21 Z"
-                             :fill fg)
-                   (svg-image svg :scale 1.0 :ascent 'center))))))
-        (insert-image image (propertize "♥" 'face 'chirp-liked-metric-face))
-        (insert " ")
-        (chirp-render--author-prefix size prefix))
-    (insert (propertize "♥ " 'face 'chirp-liked-metric-face))
-    (concat prefix (make-string (string-width "♥ ") ?\s))))
+(defun chirp-render-insert-activity-icon (kind face prefix)
+  "Insert the icon for KIND in FACE and return the inset after PREFIX.
+Return nil for activity kinds that use a text heading."
+  (when-let* ((icon (assoc kind
+                           '(("like" "♥" "M12 21 C10 19 2 14 2 8 C2 2 9 1 12 6 C15 1 22 2 22 8 C22 14 14 19 12 21 Z")
+                             ("follow" "+" "M12 2a4.5 4.5 0 1 0 0 9a4.5 4.5 0 1 0 0-9z M3 22a9 10 0 0 1 18 0z"))))
+              (glyph (propertize (cadr icon) 'face face)))
+    (if (and (display-images-p) (image-type-available-p 'svg))
+        (let* ((size (max 1 chirp-avatar-size))
+               (fg (face-foreground face nil t))
+               (image (chirp-media-cached-svg
+                       (list 'activity-icon kind size fg)
+                       (lambda ()
+                         (let ((svg (svg-create size size :viewBox "0 0 24 24")))
+                           (svg-node svg 'path :d (nth 2 icon) :fill fg)
+                           (svg-image svg :scale 1.0 :ascent 'center))))))
+          (insert-image image glyph)
+          (insert " ")
+          (chirp-render--author-prefix size prefix))
+      (insert glyph " ")
+      (concat prefix (make-string (1+ (string-width glyph)) ?\s)))))
 
 (defun chirp-render-insert-author (name handle avatar-url &optional blue-verified-p avatar-size)
   "Insert NAME and HANDLE with the avatar from AVATAR-URL.
@@ -1483,6 +1484,20 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
                         'pointer 'hand
                         'help-echo "RET: open profile  x +: add to list"))))
 
+(defun chirp-render-insert-entry-separator (prefix)
+  "Insert the entry divider at PREFIX, or a blank line on text displays."
+  (if (and chirp-show-entry-separators (chirp-render--graphic-p))
+      (let ((start (point)))
+        ;; Keep point on one cell while the overlay extends the rule to the edge.
+        (insert (propertize " " 'face 'chirp-entry-separator) "\n")
+        (let ((ov (make-overlay start (1+ start) nil t)))
+          (overlay-put ov 'evaporate t)
+          (overlay-put ov 'after-string
+                       (propertize " " 'display '(space :align-to (- right 1))
+                                   'face 'chirp-entry-separator)))
+        (when prefix (put-text-property start (point) 'line-prefix prefix)))
+    (insert "\n")))
+
 (cl-defun chirp-render--insert-tweet
     (tweet &key prefix show-reply-context expanded reply-parent filtered-rule
            thread-role (separator t))
@@ -1563,25 +1578,10 @@ fused section divider)."
     (chirp-render-indent start (point) prefix)
     ;; The avatar is content on the header line and a gutter on its wraps.
     (put-text-property header-start (1+ header-start) 'line-prefix outer-prefix)
-    (let ((sep-start (point)))
-      (cond
-       ((eq separator 'none) nil)
-       ((and separator
-             (not (memq thread-role '(ancestor focus)))
-             chirp-show-entry-separators
-             (chirp-render--graphic-p))
-        ;; Put the stretched rule in an evaporating overlay `after-string' so
-        ;; point on the separator line stays on a 1-cell space and never blinks
-        ;; or stretches the full horizontal rule.
-        (insert (propertize " " 'face 'chirp-entry-separator) "\n")
-        (let ((ov (make-overlay sep-start (1+ sep-start) nil t)))
-          (overlay-put ov 'evaporate t)
-          (overlay-put ov 'after-string
-                       (propertize " " 'display '(space :align-to (- right 1))
-                                   'face 'chirp-entry-separator)))
-        (when outer-prefix (put-text-property sep-start (point) 'line-prefix outer-prefix)))
-       (t
-        (insert "\n"))))
+    (unless (eq separator 'none)
+      (if (and separator (not (memq thread-role '(ancestor focus))))
+          (chirp-render-insert-entry-separator outer-prefix)
+        (insert "\n")))
     (chirp-render-mark-entry start (point) tweet)
     (put-text-property meta-start (point) 'rear-nonsticky t)))
 

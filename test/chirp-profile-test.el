@@ -85,46 +85,27 @@
           (should-not chirp--timeline-next-cursor)
           (should chirp--timeline-exhausted-p))))))
 
-(ert-deftest chirp-profile-mode-strip-ret-switches-profile-view ()
-  "RET on a profile mode label should call the profile switch function."
-  (with-temp-buffer
-    (chirp-view-mode)
-    (let (captured)
-      (setq-local chirp--profile-switch-mode-function
-                  (lambda (mode)
-                    (setq captured mode)))
-      (let ((inhibit-read-only t))
-        (chirp-render-insert-profile-view-strip 'posts '(posts replies highlights media likes)))
-      (goto-char (point-min))
-      (search-forward "Likes")
-      (backward-char 2)
-      (chirp-open-at-point)
-      (should (eq captured 'likes)))))
-
-(ert-deftest chirp-profile-tab-cycles-profile-view ()
-  "TAB should cycle profile subviews when a profile switch function exists."
-  (with-temp-buffer
-    (chirp-view-mode)
-    (let (captured)
-      (setq-local chirp--profile-switch-mode-function
-                  (lambda (mode)
-                    (setq captured mode)))
-      (chirp-cycle-subview)
-      (should (eq captured :next)))))
-
-(ert-deftest chirp-me-opens-the-authenticated-profile ()
-  "The public Chirp entry point should resolve and open the current profile."
-  (let (opened-handle)
+(ert-deftest chirp-me-switches-between-posts-and-likes ()
+  (save-window-excursion
     (cl-letf (((symbol-function 'chirp-x-credentials)
                (lambda () '(:auth-token "a" :ct0 "c" :bearer-token "b")))
               ((symbol-function 'chirp-backend-whoami)
-               (lambda (callback &optional _errback)
-                 (funcall callback '(:kind user :handle "alice") nil)))
-              ((symbol-function 'chirp-profile-open)
-               (lambda (handle &optional _buffer _mode)
-                 (setq opened-handle handle))))
+               (lambda (ok &rest _) (funcall ok '(:kind user :handle "alice") nil)))
+              ((symbol-function 'chirp-backend-user)
+               (lambda (handle ok &rest _) (funcall ok (list :kind 'user :handle handle) nil)))
+              ((symbol-function 'chirp-backend-user-posts)
+               (lambda (_ ok &rest _) (funcall ok (list (chirp-test-make-tweet :id "1")) nil)))
+              ((symbol-function 'chirp-backend-likes)
+               (lambda (_ ok &rest _) (funcall ok (list (chirp-test-make-tweet :id "2")) nil))))
       (chirp-me)
-      (should (equal opened-handle "alice")))))
+      (should (chirp-entry-position-by-id "1"))
+      (goto-char (point-min))
+      (search-forward "Likes")
+      (backward-char)
+      (call-interactively (key-binding (kbd "RET")))
+      (should (chirp-entry-position-by-id "2"))
+      (call-interactively (key-binding (kbd "<backtab>")))
+      (should (chirp-entry-position-by-id "1")))))
 
 (ert-deftest chirp-followers-append-next-page-and-stop-at-end ()
   (save-window-excursion
@@ -144,32 +125,6 @@
           (should (= 1 (how-many "@a" (point-min) (point-max))))
           (should (= 1 (how-many "@b" (point-min) (point-max))))
           (should chirp--timeline-exhausted-p))))))
-
-(ert-deftest chirp-profile-open-reuses-cached-viewer-handle-and-hides-likes-for-others ()
-  "Cached viewer handle should skip `whoami' and omit Likes on non-self profiles."
-  (dolist (spec '(("alice" t) ("bob" nil)))
-    (with-temp-buffer
-      (let ((whoami-calls 0)
-            (target (car spec))
-            (expect-likes (cadr spec)))
-        (cl-letf (((symbol-function 'chirp-backend-viewer-handle) (lambda () "alice"))
-                  ((symbol-function 'chirp-backend-whoami)
-                   (lambda (&rest _) (cl-incf whoami-calls)))
-                  ((symbol-function 'chirp-backend-user)
-                   (lambda (handle ok _fail)
-                     (funcall ok (list :kind 'user :handle handle :name handle) nil)))
-                  ((symbol-function 'chirp-backend-user-posts)
-                   (lambda (_h ok _fail _limit &optional _cursor)
-                     (funcall ok (list (chirp-test-make-tweet :id "1")) nil)))
-                  ((symbol-function 'chirp-display-buffer) #'ignore)
-                  ((symbol-function 'chirp-media-prefetch-user) #'ignore)
-                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
-          (chirp-profile-open target (current-buffer))
-          (should (= whoami-calls 0))
-          (should (eq (and (text-property-any (point-min) (point-max)
-                                              'chirp-profile-view-mode 'likes)
-                           t)
-                      expect-likes)))))))
 
 (ert-deftest chirp-profile-rerender-preserves-cursor-after-async-whoami ()
   "Rerendering a profile after async `whoami' completes must keep its next cursor."

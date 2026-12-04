@@ -64,9 +64,6 @@
 (defvar-local chirp-compose--session nil
   "Credential session that opened this draft, if already signed in.")
 
-(defvar-local chirp-compose-attachments nil
-  "Attached image paths for the current compose buffer.")
-
 (defvar-local chirp-compose-temp-attachments nil
   "Temporary attachment paths owned by the current compose buffer.")
 
@@ -92,6 +89,13 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
 (defvar-local chirp-compose--header-shortcuts nil
   "Shortcut hints for this draft.")
 
+(defvar chirp-compose-thread-mode-map
+  (let ((map (make-sparse-keymap)))
+    (define-key map (kbd "C-c C-n") #'chirp-compose-add-post)
+    (define-key map (kbd "C-c /") #'chirp-compose-split-post)
+    map)
+  "Additional editing keys in a thread draft.")
+
 (defvar chirp-compose-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map text-mode-map)
@@ -100,7 +104,6 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
     (define-key map (kbd "C-c C-k") #'chirp-compose-cancel)
     (define-key map (kbd "C-c C-a") #'chirp-compose-attach-image)
     (define-key map (kbd "C-c C-v") #'chirp-compose-paste-image)
-    (define-key map (kbd "C-c C-d") #'chirp-compose-remove-image)
     (define-key map (kbd "C-c C-l") #'chirp-compose-insert-post-link)
     (define-key map (kbd "M-TAB") #'chirp-compose-complete-mention)
     (define-key map [remap completion-at-point] #'chirp-compose-complete-mention)
@@ -137,12 +140,92 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
             #'chirp-compose-mention-completion-at-point nil t)
   (visual-line-mode 1))
 
+(defvar-local chirp-compose--thread-tick nil
+  "Modification tick when the active post was last selected.")
+
+(define-derived-mode chirp-compose-thread-mode chirp-compose-mode "Chirp-Thread"
+  "Edit the posts of a thread together."
+  (setq-local chirp-compose--header-shortcuts (chirp-compose--format-shortcuts t))
+  (add-hook 'post-command-hook #'chirp-compose--select-thread-post nil t))
+
+(defconst chirp-compose--divider (propertize "\n────────\n" 'face 'chirp-reply-rail)
+  "Separator inserted between posts in a thread draft.")
+
+(defun chirp-compose--thread-sections ()
+  "Return (START END) for each post in this draft."
+  (save-restriction
+    (widen)
+    (cl-loop for start = (point-min) then (+ divider (length chirp-compose--divider))
+             for divider = (text-property-any start (point-max) 'chirp-thread-divider t)
+             collect (list start (or divider (point-max)))
+             while divider)))
+
+(defun chirp-compose--select-thread-post ()
+  "Point the ordinary compose commands at the active post."
+  (unless (eq chirp-compose-kind 'thread) (user-error "Open a thread draft with x n"))
+  (unless (and (eq chirp-compose--thread-tick (buffer-chars-modified-tick))
+               (<= chirp-compose-body-start-marker (point) chirp-compose-body-end-marker))
+    (let* ((sections (chirp-compose--thread-sections))
+           (index (cl-position-if (lambda (part) (<= (car part) (point)))
+                                  sections :from-end t))
+           (active (nth index sections)))
+      (setq chirp-compose--thread-tick (buffer-chars-modified-tick)
+            chirp-compose--count-cache nil
+            mode-line-process
+            (list (if (cdr sections) (format " %d/%d ·" (1+ index) (length sections)) "")
+                  '(:eval (chirp-compose--count-label))))
+      (set-marker chirp-compose-body-start-marker (car active))
+      (set-marker chirp-compose-body-end-marker (cadr active))
+      (force-mode-line-update))))
+
+(defun chirp-compose--insert-divider ()
+  "Insert the visual break between two editable posts."
+  (barf-if-buffer-read-only)
+  (let ((inhibit-read-only t)
+        (text (chirp-compose--locked-string chirp-compose--divider)))
+    (put-text-property 0 1 'chirp-thread-divider t text)
+    (insert text)))
+
+;;;###autoload
+(defun chirp-compose-add-post ()
+  "Add an empty post below the current one."
+  (interactive)
+  (chirp-compose--select-thread-post)
+  (save-restriction
+    (widen)
+    (goto-char chirp-compose-body-end-marker)
+    (chirp-compose--insert-divider))
+  (chirp-compose--select-thread-post))
+
+;;;###autoload
+(defun chirp-compose-split-post ()
+  "Split the current post at natural breaks within the standard length limit."
+  (interactive)
+  (chirp-compose--select-thread-post)
+  (let* ((content (chirp-compose--content))
+         (parts (chirp-backend-split-post (string-trim (car content)))))
+    (unless (cdr parts) (user-error "This post already fits"))
+    (save-restriction
+      (widen)
+      (atomic-change-group
+        (delete-region chirp-compose-body-start-marker chirp-compose-body-end-marker)
+        (goto-char chirp-compose-body-start-marker)
+        (insert (pop parts))
+        (seq-do #'chirp-compose--insert-image (cdr content))
+        (dolist (text parts)
+          (chirp-compose--insert-divider)
+          (insert text)))))
+  (chirp-compose--select-thread-post))
+
 (defun chirp-compose--count-label ()
   "Return the weighted character count for the mode line."
   (let ((tick (buffer-chars-modified-tick)))
     (unless (eq tick (car chirp-compose--count-cache))
       (let* ((n (chirp-backend-tweet-weighted-length (string-trim (chirp-compose--current-body))))
-             (label (format " %d/280%s" n (if (> n 280) " · Note" ""))))
+             (label (format " %d/%d%s" n chirp-backend-standard-post-limit
+                            (cond ((<= n chirp-backend-standard-post-limit) "")
+                                  ((eq chirp-compose-kind 'thread) " · Split")
+                                  (t " · Note")))))
         (setq chirp-compose--count-cache
               (cons tick (cond ((> n chirp-backend-long-post-limit) (propertize label 'face 'error))
                                ((> n 280) (propertize label 'face 'mode-line-emphasis))
@@ -814,8 +897,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (chirp-browse-externally chirp-compose-target-url)
     (user-error "No target URL for this draft")))
 
-(defun chirp-compose--format-shortcuts ()
-  "Format the compose header shortcuts when opening a draft."
+(defun chirp-compose--format-shortcuts (&optional thread)
+  "Return compose shortcut hints, using thread actions when THREAD is non-nil."
   (concat
    " "
    (mapconcat
@@ -823,9 +906,12 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (concat (propertize (car pair) 'face 'help-key-binding)
               " "
               (propertize (cdr pair) 'face 'shadow)))
-    '(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach image")
+    (if thread
+        '(("C-c C-n" . "add post") ("C-c /" . "split post") ("C-c C-a" . "attach image")
+          ("C-c C-c" . "send thread"))
+      '(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach image")
       ("C-c C-v" . "paste image")
-      ("C-c C-l" . "link to @handle's post"))
+      ("C-c C-l" . "link to @handle's post")))
     "  ")))
 
 (defun chirp-compose--header-line ()
@@ -898,44 +984,6 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
               (concat " and " chirp-compose--parent-mention))
             " " rule)))
 
-(defun chirp-compose--attachments-string ()
-  "Return the read-only attachment section, or nil when none are attached."
-  (when chirp-compose-attachments
-    (let ((newline (if (display-images-p)
-                       (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
-                     "\n")))
-      (concat
-       (propertize (format "Images (%d/4)" (length chirp-compose-attachments)) 'face 'bold)
-       (propertize "  ·  C-c C-d remove" 'face 'shadow)
-       newline
-       (mapconcat
-        #'identity
-        (cl-loop for path in chirp-compose-attachments
-                 for index from 1
-                 for label = (if (member path chirp-compose-temp-attachments)
-                                 (format "Clipboard image (%s)"
-                                         (upcase (or (file-name-extension path) "img")))
-                               (file-name-nondirectory path))
-                 collect
-                 (concat (when (display-images-p)
-                           (when-let* ((image (ignore-errors
-                                                (create-image path nil nil :max-width 80 :max-height 48))))
-                             (propertize " " 'display image)))
-                         (propertize (format "  [%d] %s" index label)
-                                     'help-echo (abbreviate-file-name path))))
-        newline)
-       "\n"))))
-
-(defun chirp-compose--footer-string ()
-  "Return the read-only footer shown after the compose body."
-  (let ((sections
-         (delq nil
-               (list (chirp-compose--attachments-string)
-                     (when (eq chirp-compose-kind 'quote)
-                       (concat (chirp-compose--section-label "Quoting ") "\n"
-                               (or (chirp-compose--target-card-string) "")))))))
-    (if sections (concat "\n" (string-join sections "\n")) "")))
-
 (defun chirp-compose--locked-string (text)
   "Return a copy of TEXT marked as read-only compose chrome."
   (let ((locked (copy-sequence text)))
@@ -944,49 +992,48 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                          locked)
     locked))
 
+(defun chirp-compose--content (&optional start end)
+  "Return (TEXT . FILES) between START and END, defaulting to the active post."
+  (save-restriction
+    (widen)
+    (let ((pos (or start chirp-compose-body-start-marker))
+          (limit (or end chirp-compose-body-end-marker))
+          text files)
+      (while (< pos limit)
+        (if-let* ((file (get-text-property pos 'chirp-image-file)))
+            (progn (push file files) (setq pos (1+ pos)))
+          (let ((next (next-single-property-change pos 'chirp-image-file nil limit)))
+            (push (buffer-substring-no-properties pos next) text)
+            (setq pos next))))
+      (cons (apply #'concat (nreverse text)) (nreverse files)))))
+
 (defun chirp-compose--current-body ()
-  "Return the current editable compose body."
-  (if (and (markerp chirp-compose-body-start-marker)
-           (markerp chirp-compose-body-end-marker))
-      (buffer-substring-no-properties
-       (marker-position chirp-compose-body-start-marker)
-       (marker-position chirp-compose-body-end-marker))
-    ""))
+  "Return the editable text of the active post."
+  (car (chirp-compose--content)))
 
-(defun chirp-compose--refresh-display ()
-  "Refresh compose chrome around the editable draft body."
-  (let* ((body (chirp-compose--current-body))
-         (modified (buffer-modified-p))
-         (body-end nil)
-         (point-offset (if (and (markerp chirp-compose-body-start-marker)
-                                (>= (point) (marker-position chirp-compose-body-start-marker)))
-                           (- (point) (marker-position chirp-compose-body-start-marker))
-                         0))
-         (header (if (eq chirp-compose-kind 'reply)
-                     (concat (or (chirp-compose--target-card-string) "") "\n"
-                             (chirp-compose--section-label "↳ Replying to ") "\n\n")
-                   ""))
-         (footer (chirp-compose--footer-string))
-         (inhibit-read-only t))
-    (when (and (not (string-empty-p footer)) (not (string-suffix-p "\n" body)))
-      (setq body (concat body "\n")))
-    (erase-buffer)
-    (unless (string-empty-p header)
-      (insert (chirp-compose--locked-string header)))
-    (setq-local chirp-compose-body-start-marker (copy-marker (point)))
-    (insert body)
-    (setq body-end (point))
-    (unless (string-empty-p footer)
-      (insert (chirp-compose--locked-string footer)))
-    (setq-local chirp-compose-body-end-marker (copy-marker body-end t))
-    (goto-char (+ (marker-position chirp-compose-body-start-marker)
-                  (min point-offset (length body))))
-    (set-buffer-modified-p modified)))
+(defun chirp-compose--init-display ()
+  "Insert compose context around the editable draft body."
+  (when (eq chirp-compose-kind 'reply)
+    (insert (chirp-compose--locked-string
+             (concat (chirp-compose--target-card-string) "\n"
+                     (chirp-compose--section-label "↳ Replying to ") "\n\n"))))
+  (setq-local chirp-compose-body-start-marker (copy-marker (point)))
+  (when (eq chirp-compose-kind 'quote) (insert "\n"))
+  (let ((end (point)))
+    (when (eq chirp-compose-kind 'quote)
+      (insert (chirp-compose--locked-string
+               (concat "\n" (chirp-compose--section-label "Quoting ") "\n"
+                       (chirp-compose--target-card-string)))))
+    (setq-local chirp-compose-body-end-marker (copy-marker end t))))
 
-(defun chirp-compose--ensure-attachment-room ()
-  "Signal a user error when the current draft already has four images."
-  (when (>= (length chirp-compose-attachments) 4)
-    (user-error "Up to 4 attached images are supported")))
+(defun chirp-compose--check-attachment (&optional file)
+  "Check that the current post has room for an image and does not contain FILE."
+  (barf-if-buffer-read-only)
+  (let ((files (cdr (chirp-compose--content))))
+    (when (>= (length files) 4)
+      (user-error "Up to 4 attached images are supported"))
+    (when (member file files)
+      (user-error "Image already attached"))))
 
 (defun chirp-compose--mime-extension (mime-type)
   "Return a file extension for MIME-TYPE."
@@ -1010,7 +1057,9 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   "ObjC.import('AppKit');
 function run(argv) {
   var pb = $.NSPasteboard.generalPasteboard;
-  var img = $.NSImage.alloc.initWithPasteboard(pb);
+  var url = pb.stringForType($.NSPasteboardTypeFileURL);
+  var img = url && !url.isNil() ? $.NSImage.alloc.initWithContentsOfURL($.NSURL.URLWithString(url))
+                                 : $.NSImage.alloc.initWithPasteboard(pb);
   if (!img || img.isNil()) { throw new Error('No clipboard image'); }
   var tiff = img.TIFFRepresentation;
   if (!tiff || tiff.isNil()) { throw new Error('No image data'); }
@@ -1028,17 +1077,8 @@ function run(argv) {
   (let (program)
     (cond
      ((eq system-type 'darwin)
-      (if (setq program (executable-find "pngpaste"))
-          (list :kind 'filearg
-                :program program
-                :args nil
-                :extension ".png")
-        (list :kind 'filearg
-              :program "/usr/bin/osascript"
-              :args (list "-l" "JavaScript"
-                          "-e" chirp-compose--macos-paste-image-script
-                          "--")
-              :extension ".png")))
+      (list :kind 'filearg :program "/usr/bin/osascript" :extension ".png"
+            :args (list "-l" "JavaScript" "-e" chirp-compose--macos-paste-image-script "--")))
      ((eq system-type 'windows-nt)
       (when (setq program (executable-find "powershell.exe"))
         (list :kind 'stdout :program program :extension ".png"
@@ -1094,36 +1134,35 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))
     (ignore-error file-error (delete-file file)))
   (setq chirp-compose-temp-attachments nil))
 
-(defun chirp-compose--add-attachment (path &optional temporary)
-  "Attach PATH to the current draft.
+(defun chirp-compose--insert-image (file)
+  "Insert an editable thumbnail of FILE at point."
+  (insert (propertize "￼" 'chirp-image-file file 'rear-nonsticky t
+                      'display (or (and (display-images-p)
+                                        (create-image file nil nil :max-width 280 :max-height 144))
+                                   (format "[%s]" (file-name-nondirectory file))))))
 
-When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
-  (let ((file (expand-file-name path)))
-    (chirp-x-image-type file)
-    (when (member file chirp-compose-attachments)
-      (user-error "Image already attached"))
-    (setq-local chirp-compose-attachments (append chirp-compose-attachments (list file)))
-    (when temporary
-      (setq-local chirp-compose-temp-attachments
-                  (append chirp-compose-temp-attachments (list file))))
-    (chirp-compose--refresh-display)
-    (set-buffer-modified-p t)
-    file))
+(defun chirp-compose--attach-file (file)
+  "Validate FILE and insert it in the editable body."
+  (chirp-x-image-type file)
+  (goto-char (max chirp-compose-body-start-marker (min (point) chirp-compose-body-end-marker)))
+  (chirp-compose--insert-image file))
 
 (defun chirp-compose-attach-image (path)
   "Attach image PATH to the current draft."
   (interactive (list (read-file-name "Attach image: " nil nil t)))
-  (chirp-compose--ensure-attachment-room)
-  (message "Attached %s" (file-name-nondirectory (chirp-compose--add-attachment path))))
+  (let ((file (expand-file-name path)))
+    (chirp-compose--check-attachment file)
+    (chirp-compose--attach-file file)
+    (message "Attached %s" (file-name-nondirectory file))))
 
 (defun chirp-compose-paste-image ()
   "Paste one image from the clipboard into the current draft."
   (interactive)
-  (chirp-compose--ensure-attachment-room)
+  (chirp-compose--check-attachment)
   (let ((backend (or (chirp-compose--clipboard-image-backend)
                      (user-error "No clipboard image available or no supported paste backend")))
         (dir (file-name-as-directory (expand-file-name chirp-compose-temporary-directory)))
-        file attached)
+        file)
     (make-directory dir t)
     (setq file (make-temp-file (expand-file-name "chirp-compose-" dir)
                                nil (plist-get backend :extension)))
@@ -1131,35 +1170,11 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
         (progn
           (unless (chirp-compose--paste-image-to-file backend file)
             (user-error "Clipboard does not currently contain an image"))
-          (chirp-compose--add-attachment file t)
-          (setq attached t)
+          (chirp-compose--attach-file file)
+          (push file chirp-compose-temp-attachments)
           (message "Pasted %s" (file-name-nondirectory file)))
-      (unless attached
+      (unless (memq file chirp-compose-temp-attachments)
         (ignore-error file-error (delete-file file))))))
-
-(defun chirp-compose-remove-image ()
-  "Remove one image attachment from the current draft."
-  (interactive)
-  (unless chirp-compose-attachments
-    (user-error "No attached images"))
-  (let* ((choices (cl-loop for path in chirp-compose-attachments for index from 1
-                           collect (cons (format "[%d] %s" index (file-name-nondirectory path))
-                                         path)))
-         (choice (if (= (length choices) 1) (cdar choices)
-                   (cdr (assoc (completing-read "Remove image: " choices nil t nil nil (caar choices))
-                               choices))))
-         (removed (expand-file-name choice)))
-    (setq-local chirp-compose-attachments (delete removed chirp-compose-attachments))
-    (when (member removed chirp-compose-temp-attachments)
-      (setq-local chirp-compose-temp-attachments (delete removed chirp-compose-temp-attachments))
-      (ignore-error file-error (delete-file removed)))
-    (chirp-compose--refresh-display)
-    (set-buffer-modified-p t)
-    (message "Removed %s" (file-name-nondirectory removed))))
-
-(defun chirp-compose--body-text ()
-  "Return the current compose body."
-  (string-trim (chirp-compose--current-body)))
 
 ;;;###autoload
 (defun chirp-open-last-sent ()
@@ -1182,6 +1197,18 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
   (when (get-buffer-window draft t) (quit-windows-on draft))
   (kill-buffer draft))
 
+(defun chirp-compose--draft-posts ()
+  "Return nonempty posts as (TEXT FILES START), in sending order."
+  (cl-loop for (start end) in
+           (if (eq chirp-compose-kind 'thread)
+               (chirp-compose--thread-sections)
+             (list (list chirp-compose-body-start-marker
+                         chirp-compose-body-end-marker)))
+           for (body . files) = (chirp-compose--content start end)
+           for text = (string-trim body)
+           when (or files (not (string-empty-p text)))
+           collect (list text files (copy-marker start))))
+
 (defun chirp-compose-send ()
   "Send this draft and release its attachments after confirmed success."
   (interactive)
@@ -1193,11 +1220,14 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
         (source chirp-compose-source-buffer)
         (frame (selected-frame))
         (session (chirp-x-session-key))
-        (kind chirp-compose-kind)
-        (target chirp-compose-target-id)
-        (target-handle chirp-compose-target-handle)
-        (attachments chirp-compose-attachments)
-        (text (chirp-compose--body-text)))
+        (posts (chirp-compose--draft-posts)))
+    (unless posts (user-error "Add text or attach an image"))
+    (when (eq chirp-compose-kind 'thread)
+      (cl-loop for (text) in posts
+               when (> (chirp-backend-tweet-weighted-length text)
+                       chirp-backend-standard-post-limit)
+               do (user-error "Use C-c / to split the long post: %s"
+                              (truncate-string-to-width text 40 nil nil "…"))))
     (setq chirp-compose-sending t
           chirp-compose--notice nil
           buffer-read-only t)
@@ -1222,23 +1252,41 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
                                      `((inhibit-same-window . ,(not (eq source (window-buffer))))
                                        (allow-no-window . t))))))
                   (chirp-actions--show-error
-                   (if (buffer-live-p draft) (format "%s (%s)" reason (buffer-name draft)) reason))))
-      (condition-case err
-          (chirp-backend-compose
-           :kind kind :text text :target-id target :target-handle target-handle
-           :attachments attachments
-           :callback (lambda (data _envelope)
-                       (chirp-backend-clear-cache)
-                       (when (buffer-live-p draft)
-                         (chirp-compose--discard draft))
-                       (if-let* ((id (plist-get data :id))
-                                 ((equal session (chirp-x-session-key))))
-                           (progn
-                             (setq chirp-actions--last-sent (cons session id))
-                             (message "Sent.  x v to view"))
-                         (message "Sent.")))
-           :errback #'restore)
-        (error (restore (error-message-string err))))
+                   (if (buffer-live-p draft) (format "%s (%s)" reason (buffer-name draft)) reason)))
+                (send-next ()
+                  (with-current-buffer draft
+                    (condition-case err
+                        (chirp-backend-compose
+                         :kind (if (eq chirp-compose-kind 'thread)
+                                   (if chirp-compose-target-id 'reply 'post)
+                                 chirp-compose-kind)
+                         :text (caar posts) :attachments (cadar posts)
+                         :target-id chirp-compose-target-id :target-handle chirp-compose-target-handle
+                         :callback #'sent :errback #'restore)
+                      (error (restore (error-message-string err))))))
+                (sent (data _envelope)
+                  (chirp-backend-clear-cache)
+                  (let ((id (plist-get data :id))
+                        (same-session (equal session (chirp-x-session-key))))
+                    (when (and same-session id)
+                      (setq chirp-actions--last-sent (cons session id)))
+                    (pop posts)
+                    (cond
+                     ((null posts)
+                      (when (buffer-live-p draft) (chirp-compose--discard draft))
+                      (message (if (and same-session id) "Sent.  x v to view" "Sent.")))
+                     ((buffer-live-p draft)
+                      (with-current-buffer draft
+                        (save-restriction
+                          (widen)
+                          (let ((inhibit-read-only t))
+                            (delete-region (point-min) (nth 2 (car posts)))
+                            (goto-char (point-min))
+                            (setq chirp-compose-target-id id chirp-compose--session session)
+                            (chirp-compose--select-thread-post)
+                            (setq buffer-undo-list nil)))
+                        (if same-session (send-next) (restore "X session changed"))))))))
+      (send-next)
       (when (and (buffer-live-p draft) (buffer-local-value 'chirp-compose-sending draft))
         (quit-windows-on draft)))))
 
@@ -1246,8 +1294,7 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
   "Cancel the current draft."
   (interactive)
   (when chirp-compose-sending (user-error "Draft is still sending"))
-  (when (or (and (string-blank-p (chirp-compose--current-body))
-                 (null chirp-compose-attachments))
+  (when (or (null (chirp-compose--draft-posts))
             (yes-or-no-p "Discard this draft? "))
     (chirp-compose--discard (current-buffer))))
 
@@ -1269,22 +1316,31 @@ When TEMPORARY is non-nil, PATH is owned by the current compose buffer."
       (window-buffer (selected-window))))
 
 (defun chirp-compose-open (kind &optional tweet)
-  "Open a compose buffer for KIND.
+  "Open or resume this account's draft for KIND.
 
 When TWEET is non-nil, use it as the reply or quote target."
   (unless (chirp-post-action-available-p tweet kind)
     (user-error (if (eq kind 'reply) "Replies are restricted on this post"
                   "This protected post cannot be quoted")))
   (let* ((source (chirp-compose--source-buffer))
-         (source-authors (chirp-compose--collect-authors source tweet))
          (session (with-current-buffer source (chirp-actions--write-session)))
-         (buffer (generate-new-buffer "*chirp compose*")))
-    (pop-to-buffer buffer chirp-compose--display-action)
-    (with-current-buffer buffer
-      (chirp-compose-mode)
+         (id (plist-get tweet :id))
+         (draft (seq-find (lambda (buf)
+                            (with-current-buffer buf
+                              (and (eq chirp-compose-kind kind)
+                                   (equal chirp-compose--session session)
+                                   (not chirp-compose-sending)
+                                   (or (memq kind '(post thread))
+                                       (equal chirp-compose-target-id id)))))
+                          (buffer-list)))
+         (source-authors (unless draft (chirp-compose--collect-authors source tweet))))
+    (pop-to-buffer (or draft (generate-new-buffer "*chirp compose*"))
+                   chirp-compose--display-action)
+    (unless draft
+      (if (eq kind 'thread) (chirp-compose-thread-mode) (chirp-compose-mode))
       (setq-local chirp-compose--session session
                   chirp-compose-kind kind
-                  chirp-compose-target-id (plist-get tweet :id)
+                  chirp-compose-target-id id
                   chirp-compose-target-handle (plist-get tweet :author-handle)
                   chirp-compose--parent-mention
                   (when-let* ((parent (plist-get tweet :reply-to-handle)))
@@ -1308,20 +1364,23 @@ When TWEET is non-nil, use it as the reply or quote target."
                           (concat clipped "…")
                         clipped)))
                   chirp-compose--target-media-summary (chirp-compose--target-media-summary tweet)
-                  chirp-compose--notice nil
-                  chirp-compose-source-buffer source
-                  chirp-compose--source-authors source-authors
-                  chirp-compose-attachments nil
-                  chirp-compose-temp-attachments nil
-                  chirp-compose-sending nil)
+                  chirp-compose--source-authors source-authors)
       (rename-buffer (pcase kind
                        ('reply (format "*chirp compose: Reply @%s*" (or chirp-compose-target-handle "?")))
                        ('quote (format "*chirp compose: Quote @%s*" (or chirp-compose-target-handle "?")))
+                       ('thread "*chirp compose: Thread*")
                        (_ "*chirp compose: Post*"))
                      t)
-      (chirp-compose--refresh-display)
+      (chirp-compose--init-display)
       (set-buffer-modified-p nil)
-      (goto-char (marker-position chirp-compose-body-start-marker)))))
+      (goto-char chirp-compose-body-start-marker))
+    (setq-local chirp-compose-source-buffer source)))
+
+;;;###autoload
+(defun chirp-compose-thread ()
+  "Open a draft for a new thread."
+  (interactive)
+  (chirp-compose-open 'thread))
 
 (defun chirp-compose-post ()
   "Open a compose buffer for a new post."
@@ -1566,6 +1625,7 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
     ("q" "Close menu" transient-quit-one)]
    ["Post"
     ("c" "New post" chirp-compose-post)
+    ("n" "New thread" chirp-compose-thread)
     ("r" "Reply" chirp-reply-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'reply))))
     ("Q" "Quote" chirp-quote-at-point

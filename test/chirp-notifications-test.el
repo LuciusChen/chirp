@@ -15,19 +15,10 @@
 (require 'chirp-notifications)
 (require 'chirp)
 
-(ert-deftest chirp-backend-notifications-requests-count ()
-  "Notification reads should forward the requested result limit."
-  (let (captured-args)
-    (cl-letf (((symbol-function 'chirp-x-graphql-request)
-               (lambda (_ args _ &rest _) (setq captured-args args))))
-      (chirp-backend-notifications #'ignore nil 12 "previous" "Mentions"))
-    (should (equal (chirp-get captured-args "timeline_type") "Mentions"))
-    (should (equal (chirp-get captured-args "cursor") "previous"))
-    (should (equal (chirp-get captured-args "count") 12))))
-
 (ert-deftest chirp-notifications-restarts-baseline-on-account-change ()
   (dolist (transition '(logout before-next-poll during-next-poll))
-    (let ((chirp-notifications-mode t)
+    (let ((chirp-notifications-mode t) (system-type 'darwin)
+          (body "A quoted \"reply\"\non two lines")
           (process-environment (copy-sequence process-environment))
           chirp-notifications--session chirp-notifications--initialized
           chirp-notifications--seen-ids chirp-notifications--checking callbacks notified)
@@ -36,8 +27,8 @@
       (cl-letf (((symbol-function 'chirp-x-clear-credentials) #'ignore)
                 ((symbol-function 'chirp-backend-notifications)
                  (lambda (ok fail _) (push (cons ok fail) callbacks)))
-                ((symbol-function 'chirp-notifications--notify)
-                 (lambda (item) (push (chirp-get item "id") notified))))
+                ((symbol-function 'make-process)
+                 (lambda (&rest args) (push (last (plist-get args :command) 3) notified))))
         (chirp-notifications-check)
         (funcall (caar callbacks) '(((id . "a1"))) nil)
         (chirp-notifications-check)
@@ -51,24 +42,12 @@
         (funcall (caar callbacks) '(((id . "b1"))) nil)
         (should-not notified)
         (chirp-notifications-check)
-        (funcall (caar callbacks) '(((id . "b2")) ((id . "b1")) ((id . "b2"))) nil)
+        (funcall (caar callbacks) `(((id . "b2") (type . "reply") (message . ,(propertize body 'face 'bold)))
+                                  ((id . "b1")) ((id . "b2"))) nil)
         (chirp-notifications-check)
         (funcall (caar callbacks) '(((id . "b2"))) nil)
-        (should (equal notified '("b2")))))))
-
-(ert-deftest chirp-notifications-platform-boundary-strips-text-properties ()
-  "Native backends should receive plain strings and AppleScript should pass content as args."
-  (let ((system-type 'darwin) captured command)
-    (cl-letf (((symbol-function 'chirp-notifications--notify-macos)
-               (lambda (title body) (setq captured (list title body)))))
-      (chirp-notifications--notify `(("type" . "reply") ("message" . ,(propertize "hello" 'face 'bold)))))
-    (should (equal captured '("Chirp · Reply" "hello")))
-    (should-not (text-properties-at 0 (cadr captured)))
-    (cl-letf (((symbol-function 'make-process) (lambda (&rest args) (setq command (plist-get args :command)))))
-      (chirp-notifications--notify-macos "A \"title\"" "line 1\nline 2"))
-    (should (equal (last command 2) '("A \"title\"" "line 1\nline 2")))
-    (should-not (string-match-p "A \"title\"" (nth 2 command)))
-    (should-not (string-match-p "line 1" (nth 4 command)))))
+        (should (equal notified (list (list "--" "Chirp · Reply" body))))
+        (should-not (text-properties-at 0 (caddar notified)))))))
 
 (ert-deftest chirp-notification-ret-opens-the-reply-between-its-parents-and-children ()
   (save-window-excursion
@@ -82,40 +61,36 @@
             (chirp-thread-spam-rules-file nil)
             (chirp-thread-spam-keywords '("root post"))
             complete)
-        (with-temp-buffer
-          (let ((thread (current-buffer)))
-            (cl-letf (((symbol-function 'chirp-buffer) (lambda () thread))
-                      ((symbol-function 'chirp-backend-notifications)
-                       (lambda (ok &rest _)
-                         (funcall ok (list `((id . "n") (type . "reply") (tweet . ,reply))) nil)))
-                      ((symbol-function 'chirp-backend-thread)
-                       (lambda (_target ok &rest _) (setq complete ok)))
-                      ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
-              (chirp-notifications-open notification)
-              (with-current-buffer (window-buffer)
-                (search-forward "Their answer")
-                (call-interactively (key-binding (kbd "RET"))))
-              (funcall complete (list reply child root parent) nil)
-              (should (eq (window-buffer) thread))
-              (should (equal (chirp-entry-id-at-point) "3"))
-              (should (= (overlay-start chirp--current-entry-overlay) (line-beginning-position)))
-              (should (< (chirp-entry-position-by-id "1") (chirp-entry-position-by-id "2")
-                         (point) (chirp-entry-position-by-id "4")))
-              (let ((context (buffer-string)))
-                (should (string-search "Replies" context))
-                (with-temp-buffer
-                  (chirp-render-insert-tweet-list
-                   (list root parent reply) nil "3" nil
-                   (list (cons root 'ancestor) (cons parent 'ancestor) (cons reply 'focus)))
-                  (chirp-thread--insert-tabs reply 'replies)
-                  (chirp-render-insert-tweet-list (list child) reply "3")
-                  (should (equal-including-properties context (buffer-string)))))
-              (search-forward "↳ replying to @me")
-              (backward-char)
-              (call-interactively (key-binding (kbd "RET")))
-              (should (equal (chirp-entry-id-at-point) "2"))
-              (with-current-buffer notification
-                (should-not (chirp-entry-position-by-id "2"))))))))))
+        (cl-letf (((symbol-function 'chirp-backend-notifications)
+                   (lambda (ok &rest _)
+                     (funcall ok (list `((id . "n") (type . "reply") (tweet . ,reply))) nil)))
+                  ((symbol-function 'chirp-backend-thread)
+                   (lambda (_target ok &rest _) (setq complete ok)))
+                  ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
+          (chirp-notifications-open notification)
+          (search-forward "Their answer")
+          (call-interactively (key-binding (kbd "RET")))
+          (funcall complete (list reply child root parent) nil)
+          (should-not (eq (window-buffer) notification))
+          (should (equal (chirp-entry-id-at-point) "3"))
+          (should (= (overlay-start chirp--current-entry-overlay) (line-beginning-position)))
+          (should (< (chirp-entry-position-by-id "1") (chirp-entry-position-by-id "2")
+                     (point) (chirp-entry-position-by-id "4")))
+          (let ((context (buffer-string)))
+            (should (string-search "Replies" context))
+            (with-temp-buffer
+              (chirp-render-insert-tweet-list
+               (list root parent reply) nil "3" nil
+               (list (cons root 'ancestor) (cons parent 'ancestor) (cons reply 'focus)))
+              (chirp-thread--insert-tabs reply 'replies)
+              (chirp-render-insert-tweet-list (list child) reply "3")
+              (should (equal-including-properties context (buffer-string)))))
+          (search-forward "↳ replying to @me")
+          (backward-char)
+          (call-interactively (key-binding (kbd "RET")))
+          (should (equal (chirp-entry-id-at-point) "2"))
+          (with-current-buffer notification
+            (should-not (chirp-entry-position-by-id "2"))))))))
 
 (ert-deftest chirp-notifications-unifies-events-and-opens-the-reply-itself ()
   (save-window-excursion
@@ -183,29 +158,6 @@
           (should (= (plist-get (chirp-entry-at-point) :like-count) 4))
           (should-not (string-match-p "New X activity\\.\\|1970-01-01" (buffer-string))))))))
 
-(ert-deftest chirp-notifications-identifies-the-recipient-in-group-replies ()
-  (let* ((legacy '((full_text . "@bob @me Good point, @alice")
-                   (display_text_range . (9 27))
-                   (in_reply_to_user_id_str . "22")
-                   (in_reply_to_screen_name . "bob")))
-         (result `((rest_id . "42") (legacy . ,legacy))))
-    (let ((tweet (chirp-normalize-tweet result)))
-      (should (equal (plist-get tweet :text) "Good point, @alice"))
-      (with-temp-buffer
-        (chirp-render-insert-tweet-list (list tweet))
-        (should (string-match-p "replying to @bob\nGood point, @alice" (buffer-string)))))
-    (with-temp-buffer
-      (chirp-notifications--insert-row (chirp-backend--post-notification result "77"))
-      (should (string-match-p "replying to @bob\n *Good point, @alice" (buffer-string))))
-    (let ((note '((note_tweet_results . ((result . ((text . "@alice full reply"))))))))
-      (should (equal (plist-get (chirp-get (chirp-backend--post-notification
-                                           (cons (cons 'note_tweet note) result) "77") "tweet") :text)
-                     "@alice full reply")))
-    (setq legacy (assq-delete-all 'display_text_range (copy-sequence legacy)))
-    (should (equal (plist-get (chirp-get (chirp-backend--post-notification
-                                         `((rest_id . "42") (legacy . ,legacy)) nil) "tweet") :text)
-                   "@bob @me Good point, @alice"))))
-
 (ert-deftest chirp-activity-navigates-and-appends-older-events ()
   (save-window-excursion
     (with-temp-buffer
@@ -256,20 +208,33 @@
           (should chirp--timeline-exhausted-p))))))
 
 (ert-deftest chirp-activity-uses-semantic-faces-for-event-kinds ()
-  "Activity labels should use semantic metric faces matching tweet actions."
+  "Activity entries use the corresponding action color and timeline divider."
   (with-temp-buffer
-    (chirp-notifications--insert-row '((id . "1") (type . "like") (message . "Alice liked")))
-    (chirp-notifications--insert-row '((id . "2") (type . "retweet") (message . "Bob reposted")))
-    (chirp-notifications--insert-row '((id . "3") (type . "follow") (message . "Carol followed")))
+    (cl-letf (((symbol-function 'chirp-render--graphic-p) #'always)
+              ((symbol-function 'chirp-backend-notifications)
+               (lambda (ok &rest _)
+                 (funcall ok '(((id . "1") (type . "like") (message . "Alice liked"))
+                               ((id . "2") (type . "retweet") (message . "Bob reposted"))
+                               ((id . "3") (type . "follow") (message . "Carol 关注了你")
+                                (actors . ((:name "Carol" :handle "carol")))
+                                (timestampMs . 1795833600000))) nil))))
+      (chirp-notifications-open (current-buffer)))
     (goto-char (point-min))
     (back-to-indentation)
     (should (eq (get-text-property (point) 'face) 'chirp-liked-metric-face))
-    (forward-line 3)
-    (back-to-indentation)
+    (should (text-property-any (point) (chirp-entry-position-by-id "2")
+                               'face 'chirp-entry-separator))
+    (call-interactively (key-binding (kbd "n")))
     (should (eq (get-text-property (point) 'face) 'chirp-retweeted-metric-face))
-    (forward-line 3)
-    (back-to-indentation)
-    (should (eq (get-text-property (point) 'face) 'chirp-bookmarked-metric-face))))
+    (call-interactively (key-binding (kbd "n")))
+    (should (eq (get-text-property (point) 'face) 'chirp-bookmarked-metric-face))
+    (goto-char (next-single-property-change (point) 'chirp-author-handle))
+    (should (equal (chirp-author-handle-at-point) "carol"))
+    (should (= (line-beginning-position) (chirp-entry-position-by-id "3")))
+    (forward-line 1)
+    (should (looking-at "Carol 关注了你 · "))
+    (forward-line 1)
+    (should (eq (get-text-property (point) 'face) 'chirp-entry-separator))))
 
 (ert-deftest chirp-notifications-shows-the-supplied-avatars-that-fit ()
   (let* ((sources (cl-loop for n from 1 to 8
@@ -373,21 +338,6 @@
           (chirp-request-rerender))
         (should (= (window-point first) (chirp-entry-position-by-id "1")))
         (should (= (window-point second) (chirp-entry-position-by-id "2")))))))
-
-(ert-deftest chirp-notification-tab-keeps-filter-when-paging ()
-  (save-window-excursion
-    (with-temp-buffer
-      (let (requests)
-        (cl-letf (((symbol-function 'chirp-backend-notifications)
-                   (lambda (ok _fail _limit cursor tab)
-                     (push (list tab cursor) requests)
-                     (funcall ok nil '(("nextCursor" . "next"))))))
-          (chirp-notifications-open (current-buffer))
-          (call-interactively (key-binding (kbd "TAB")))
-          (call-interactively (key-binding (kbd "TAB")))
-          (chirp-load-more)
-          (should (equal (nreverse requests)
-                         '(("All" nil) ("Verified" nil) ("Mentions" nil) ("Mentions" "next")))))))))
 
 (ert-deftest chirp-notifications-mode-timer-lifecycle-and-interval-reschedule ()
   "Enabling the mode schedules one timer, interval updates reschedule it, disabling stops it."

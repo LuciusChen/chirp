@@ -129,7 +129,7 @@ UNFILTERED includes loaded posts hidden by local rules."
             (`(search ,query . ,order)
              (lambda ()
                (chirp-timeline-open-search
-                query (unless chirp--menu-view (current-buffer))
+                query (unless (chirp--menu-view-p) (current-buffer))
                 (unless (equal order '("Latest")) "Latest"))))))
     (when (and (chirp-timeline--feed-p kind)
                (not (memq #'chirp-timeline--schedule-prefetch post-command-hook)))

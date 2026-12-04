@@ -32,44 +32,6 @@
                    entry))
                 (copy-sequence process-environment)))
 
-(defvar chirp-test--tracked-timers nil
-  "Mutable cell collecting Chirp-owned timers started in the active test.")
-
-(defun chirp-test--chirp-owned-timer-p (fn)
-  "Return non-nil when a timer for FN belongs to Chirp or the active test."
-  (or (and (symbolp fn) (string-prefix-p "chirp-" (symbol-name fn)))
-      (catch 'chirp-test-timer-owner
-        (mapbacktrace
-         (lambda (_evald frame _args _flags)
-           (cond
-            ((eq frame 'chirp-test--run-isolated)
-             (throw 'chirp-test-timer-owner t))
-            ((not (symbolp frame)) nil)
-            ((memq frame '(mapbacktrace
-                           chirp-test--chirp-owned-timer-p
-                           chirp-test--record-timer
-                           run-at-time run-with-timer run-with-idle-timer
-                           apply funcall handler-bind-1))
-             nil)
-            ((and (fboundp frame) (special-form-p (symbol-function frame)))
-             nil)
-            ((string-prefix-p "chirp-" (symbol-name frame))
-             (throw 'chirp-test-timer-owner t))
-            ((string-prefix-p "ert-" (symbol-name frame))
-             nil)
-            (t
-             (throw 'chirp-test-timer-owner nil)))))
-        nil)))
-
-(defun chirp-test--record-timer (orig-fn &rest args)
-  "Track Chirp-owned timers created via ORIG-FN with ARGS."
-  (let ((timer (apply orig-fn args)))
-    (when (and chirp-test--tracked-timers
-               (timerp timer)
-               (chirp-test--chirp-owned-timer-p (nth 2 args)))
-      (cl-pushnew timer (car chirp-test--tracked-timers) :test #'eq))
-    timer))
-
 (defun chirp-test--owned-buffer-p (buf)
   "Return non-nil when BUF was created by Chirp or a Chirp test."
   (let ((name (buffer-name buf)))
@@ -111,8 +73,8 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
   (if (not (and (fboundp 'ert-test-name)
                 (string-prefix-p "chirp-" (symbol-name (ert-test-name test)))))
       (funcall orig-fn test)
-    (let* ((tracked-timers (list nil))
-           (chirp-test--tracked-timers tracked-timers)
+    (let* ((timer-list nil)
+           (timer-idle-list nil)
            (initial-buffers (buffer-list))
            (initial-processes (process-list))
            (test-root
@@ -120,8 +82,6 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
              (format "chirp-test-%d-%d" (emacs-pid)
                      (setq chirp-test--temp-counter (1+ chirp-test--temp-counter)))
              temporary-file-directory))
-           (installed-advice
-            (not (advice-member-p #'chirp-test--record-timer 'run-at-time)))
            (process-environment (chirp-test--clean-environment))
            (auth-sources nil)
            (vc-handled-backends nil)
@@ -183,16 +143,8 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
            (chirp-notifications--session nil)
            (chirp-notifications--initialized nil)
            (chirp-notifications--seen-ids nil))
-      (when installed-advice
-        (dolist (fn '(run-at-time run-with-timer run-with-idle-timer))
-          (advice-add fn :around #'chirp-test--record-timer)))
       (unwind-protect
           (funcall orig-fn test)
-        (when installed-advice
-          (dolist (fn '(run-at-time run-with-timer run-with-idle-timer))
-            (advice-remove fn #'chirp-test--record-timer)))
-        (dolist (timer (car tracked-timers))
-          (ignore-errors (cancel-timer timer)))
         (chirp-test--cleanup-leaked-resources
          initial-buffers initial-processes test-root)))))
 
@@ -212,6 +164,10 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
   "Return the property plist for KEY in transient PREFIX."
   (let ((suffix (transient-get-suffix prefix key)))
     (if (integerp (car suffix)) (nth 2 suffix) (cdr suffix))))
+
+(defconst chirp-test-gif
+  (base64-decode-string "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
+  "A complete one-pixel GIF for media fixtures.")
 
 (defun chirp-test-make-tweet (&rest props)
   "Return a normalized tweet plist with defaults overridden by PROPS."

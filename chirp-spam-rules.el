@@ -259,7 +259,7 @@ Existing `@handle' rules continue to match locally."
         (pcase (plist-get (chirp-spam-rules--parse line) :kind)
           ('nil (user-error "Invalid content rule on line %d" (line-number-at-pos)))
           ('handle (unless (member-ignore-case line chirp-spam-rules--handles)
-                     (user-error "Use k on the author's post or profile to block on X")))))
+                     (user-error "Use a phrase, host:domain, A && B, or /regexp/ for a new content rule")))))
       (forward-line 1))
     (goto-char start))
   nil)
@@ -362,7 +362,7 @@ Existing `@handle' rules continue to match locally."
     (unless (and kind (not (string-prefix-p "#" rule)))
       (user-error "Enter a valid content rule"))
     (when (eq kind 'handle)
-      (user-error "Press k on the author's post or profile to block on X"))
+      (user-error "Use a phrase, host:domain, A && B, or /regexp/ for a new content rule"))
     (with-current-buffer (chirp-spam-rules--buffer)
       (save-restriction
         (widen)

@@ -197,7 +197,7 @@ the focus in conversation order."
                             (match-string 1 request-target)
                           (if (stringp request-target) request-target
                             (or (plist-get request-target :id) "tweet")))))
-         (buffer (or buffer (chirp-buffer)))
+         (buffer (or buffer (chirp-buffer 'thread)))
          (refresh (lambda ()
                     (chirp-backend-invalidate-thread request-target)
                     (when focus-id (chirp-backend-invalidate-article focus-id))

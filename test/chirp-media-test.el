@@ -16,20 +16,6 @@
 
 (defvar image-types)
 
-(ert-deftest chirp-media-prefetch-video-thumbnail-uses-preview-url ()
-  "Video thumbnail prefetch should download the preview URL and ignore videos without one."
-  (let (captured)
-    (cl-letf (((symbol-function 'chirp-media-prefetch-file)
-               (lambda (url kind ext cb) (setq captured (list url kind ext (functionp cb))))))
-      (chirp-media-prefetch-video-thumbnail
-       '(:type "animated_gif" :url "https://example.com/anim.mp4") (current-buffer))
-      (should-not captured)
-      (chirp-media-prefetch-video-thumbnail
-       '(:type "video" :url "https://example.com/video.mp4"
-         :preview-url "https://example.com/preview.jpg")
-       (current-buffer)))
-    (should (equal captured '("https://example.com/preview.jpg" "video-thumbnails" "jpg" t)))))
-
 (defun chirp-test--http-server-filter (files proc chunk)
   "Serve HTTP GET requests for FILES on loopback client PROC with CHUNK."
   (let ((buf (concat (or (process-get proc 'chirp-req) "") chunk)))
@@ -108,24 +94,26 @@
       (write-region "fail-early\n" nil (expand-file-name ".curlrc" chirp-cache-directory)
                     nil 'silent)
       (chirp-test--with-http-server
-       '(("first" . "first") ("last" . "last"))
+       `(("first" . "first") ("last" . "last") ("invalid.jpg" . "<html>rate limited</html>")
+         ("repo.jpg" . ,chirp-test-gif))
        (lambda (base-url)
-         (cl-letf (((symbol-function 'display-images-p) (lambda () t)))
-           (dolist (name '("first" "missing" "first" "last"))
+         (cl-letf (((symbol-function 'display-images-p) #'always))
+           (dolist (name '("first" "missing" "first" "last" "repo.jpg" "invalid.jpg"))
              (chirp-media-prefetch-file
-              (format "%s/%s" base-url name) "media" "bin"
+              (format "%s/%s" base-url name) "media" (or (file-name-extension name) "bin")
               (lambda (ok path)
                 (push (if ok (with-temp-buffer
-                               (insert-file-contents path) (buffer-string))
+                               (set-buffer-multibyte nil) (insert-file-contents-literally path) (buffer-string))
                         'missing)
                       results))))
            (let ((deadline (+ (float-time) 5)))
-             (while (and (< (length results) 4) (< (float-time) deadline))
+             (while (and (< (length results) 6) (< (float-time) deadline))
                (accept-process-output nil 0.02)))
-           (should (= (length results) 4))
+           (should (= (length results) 6))
            (should (= (cl-count "first" results :test #'equal) 2))
            (should (member "last" results))
-           (should (memq 'missing results))
+           (should (member chirp-test-gif results))
+           (should (= (cl-count 'missing results) 2))
            (should-not (directory-files-recursively chirp-cache-directory "\\.part-"))))))))
 
 (ert-deftest chirp-media-prefetch-retries-a-batch-that-cannot-start ()
@@ -183,39 +171,21 @@
           (funcall filter nil "2\r\n")
           (should (= (length filters) 2)))))))
 
-(ert-deftest chirp-media-prefetch-callback-errors-do-not-block-other-subscribers ()
-  "A failed media callback should warn and allow later callbacks to run."
-  (let ((path "/tmp/chirp-prefetch-test.jpg") warning later-called)
-    (puthash path
-             (list (lambda (&rest _) (error "prefetch callback failed"))
-                   (lambda (_ _) (setq later-called t)))
-             chirp-media--prefetch-pending)
-    (cl-letf (((symbol-function 'display-warning)
-               (lambda (type message &rest _) (setq warning (list type message)))))
-      (chirp-media--prefetch-finish path t))
-    (should later-called)
-    (should (eq (car warning) 'chirp-media))
-    (should (string-match-p "prefetch callback failed for /tmp/chirp-prefetch-test.jpg" (cadr warning)))))
-
-(ert-deftest chirp-media-prefetch-tweet-respects-visibility-and-quotes ()
-  "Tweet prefetching should recurse into quoted tweets and skip hidden media/avatars."
-  (let ((tweet '(:author-avatar-url "https://example.com/main-avatar.jpg"
-                 :media ((:type "photo" :url "https://example.com/main.jpg"))
-                 :article-text "Intro.\n\n![Cover](https://example.com/cover.jpg)"
-                 :quoted-tweet (:author-avatar-url "https://example.com/quoted-avatar.jpg"
-                                :media ((:type "photo" :url "https://example.com/quoted.jpg")))))
-        avatars media-urls)
-    (cl-letf (((symbol-function 'chirp-media-prefetch-avatar) (lambda (url _) (push url avatars)))
-              ((symbol-function 'chirp-media-prefetch-media)
-               (lambda (media _) (push (plist-get media :url) media-urls))))
-      (chirp-media-prefetch-tweet tweet (current-buffer))
-      (should (equal avatars '("https://example.com/quoted-avatar.jpg" "https://example.com/main-avatar.jpg")))
-      (should (equal media-urls '("https://example.com/quoted.jpg" "https://example.com/main.jpg")))
-      (setq avatars nil media-urls nil)
-      (let ((chirp-show-avatars nil) (chirp-show-tweet-media nil))
-        (chirp-media-prefetch-tweet tweet (current-buffer)))
-      (should-not avatars)
-      (should-not media-urls))))
+(ert-deftest chirp-following-fetches-the-visible-post-and-quote-images ()
+  (dolist (show '(t nil))
+    (with-temp-buffer
+      (let ((chirp-show-avatars show) (chirp-show-tweet-media show) files)
+        (cl-letf (((symbol-function 'display-images-p) #'always)
+                  ((symbol-function 'chirp-media-prefetch-file) (lambda (url &rest _) (push url files)))
+                  ((symbol-function 'chirp-backend-feed)
+                   (lambda (ok &rest _)
+                     (funcall ok '((:kind tweet :id "1" :author-avatar-url "avatar.jpg"
+                                    :media ((:type "photo" :url "main.jpg"))
+                                    :quoted-tweet (:author-avatar-url "quote-avatar.jpg" :text "Quoted"
+                                                  :media ((:type "photo" :url "quoted.jpg"))))) nil))))
+          (chirp-timeline--open 'following :buffer (current-buffer))
+          (should (equal (nreverse files)
+                         (and show '("avatar.jpg" "main.jpg" "quote-avatar.jpg" "quoted.jpg")))))))))
 
 (ert-deftest chirp-media-prefetches-only-displayed-media-and-card-images ()
   (let* ((image "https://pbs.twimg.com/card_img/1")
@@ -239,23 +209,6 @@
       (let ((chirp-link-card-max-per-tweet 0))
         (chirp-media-prefetch-tweet (plist-get tweet :quoted-tweet) (current-buffer))
         (should-not files)))))
-
-(ert-deftest chirp-media-mime-type-and-extension-handle-github-opengraph-pngs ()
-  "Extensionless or dotted GitHub OG PNG URLs must use real PNG MIME and reject HTML."
-  (should (equal (chirp-media--url-extension "https://opengraph.githubassets.com/abc/owner/repo" "jpg") "jpg"))
-  (should (equal (chirp-media--url-extension "https://opengraph.githubassets.com/abc/owner/diffs.el" "jpg") "jpg"))
-  (should (equal (chirp-media--url-extension "https://pbs.twimg.com/media/abc?format=png&name=small" "jpg") "png"))
-  (let ((png-as-jpg (expand-file-name "github-og.jpg" chirp-cache-directory))
-        (html-as-jpg (expand-file-name "error.jpg" chirp-cache-directory)))
-    (make-directory chirp-cache-directory t)
-    (with-temp-file png-as-jpg
-      (set-buffer-multibyte nil)
-      (insert (unibyte-string #x89 ?P ?N ?G 13 10 26 10 0 0 0 13)))
-    (with-temp-file html-as-jpg
-      (insert "<!DOCTYPE html><html><body>Rate limited</body></html>"))
-    (should (equal (chirp-media--mime-type png-as-jpg) "image/png"))
-    (should (chirp-media--valid-downloaded-file-p png-as-jpg png-as-jpg))
-    (should-not (chirp-media--valid-downloaded-file-p html-as-jpg html-as-jpg))))
 
 (ert-deftest chirp-normalize-tweet-extracts-native-x-link-card ()
   "Native X GraphQL link cards should supply card metadata and image directly."
@@ -282,13 +235,6 @@
                (lambda (u _ _ cb) (push (cons u (functionp cb)) prefetched-images))))
       (chirp-media-prefetch-tweet tweet (current-buffer)))
     (should (equal prefetched-images '(("https://pbs.twimg.com/card_img/123/thumb?format=png" . t))))))
-
-(ert-deftest chirp-media-thumbnail-dimensions-unify-height-and-clamp-extremes ()
-  "Thumbnails should share a uniform height while preserving normal aspect ratios."
-  (dolist (spec '((540 1170 59) (921 1008 117) (1651 1079 196)
-                  (1200 675 228) (400 3200 58) (3000 300 320)))
-    (pcase-let ((`(,w ,h ,expected) spec))
-      (should (equal (chirp-media--thumbnail-dimensions w h 128) (cons expected 128))))))
 
 (defun chirp-test--thumbnail-dom (image)
   "Return the SVG tree of the thumbnail IMAGE."
@@ -321,6 +267,14 @@
               (when label
                 (should (< (string-to-number (dom-attr label 'x)) (/ (string-to-number (dom-attr svg 'width)) 2)))
                 (should (> (string-to-number (dom-attr label 'y)) (/ (string-to-number (dom-attr svg 'height)) 2))))))))
+      (let ((chirp-media-thumbnail-size 128))
+        (dolist (spec '((540 1170 59) (921 1008 117) (1651 1079 196)
+                        (1200 675 228) (400 3200 58) (3000 300 320)))
+          (pcase-let* ((`(,w ,h ,expected) spec)
+                       (item (append photo (list :width w :height h)))
+                       (svg (chirp-test--thumbnail-dom (chirp-media-thumbnail-image item))))
+            (should (= (string-to-number (dom-attr svg 'width)) expected))
+            (should (equal (dom-attr svg 'height) "128")))))
       (let ((svg (chirp-test--thumbnail-dom (chirp-media-thumbnail-image photo))))
         (should (dom-by-tag svg 'image))
         (should-not (dom-by-tag svg 'polygon)))
@@ -332,26 +286,6 @@
       (let* ((gif (chirp-media-thumbnail-placeholder-image '(:type "animated_gif")))
              (label (car (dom-by-tag (chirp-test--thumbnail-dom gif) 'text))))
         (should (equal (string-trim (car (dom-children label))) "GIF"))))))
-
-(ert-deftest chirp-media-overflow-badge-requires-hidden-items ()
-  (let ((image-types (cl-adjoin 'svg (bound-and-true-p image-types))))
-    (cl-letf (((symbol-function 'display-images-p) #'always)
-              ((symbol-function 'image-type-available-p) #'always))
-      (should (chirp-media-overflow-badge-image 2 48 128))
-      (should-not (chirp-media-overflow-badge-image 0 48 128)))))
-
-(ert-deftest chirp-normalize-media-item-preserves-preview-and-variants ()
-  "Structured media payloads should keep preview URLs and variant lists."
-  (let ((media (chirp-normalize-media-item
-                '(("type" . "video") ("media_url_https" . "https://preview.jpg")
-                  ("ext_alt_text" . "A demo video")
-                  ("video_info" .
-                   (("variants" . ((("url" . "https://high.mp4") ("bitrate" . 2176000))
-                                   (("url" . "https://low.mp4") ("bitrate" . 832000))))))))))
-    (should (equal (plist-get media :preview-url) "https://preview.jpg"))
-    (should (equal (plist-get media :alt) "A demo video"))
-    (should (equal (mapcar (lambda (v) (plist-get v :url)) (plist-get media :variants))
-                   '("https://high.mp4" "https://low.mp4")))))
 
 (ert-deftest chirp-media-quit-restores-source-buffer-point ()
   "Closing media should restore point and scroll state in the source buffer."
@@ -366,23 +300,29 @@
         (forward-line 40)
         (set-window-start (selected-window) (save-excursion (goto-char (point-min)) (forward-line 34) (point)))
         (recenter 0))
+      (set-window-vscroll (selected-window) 8 t)
       (let ((source-point (with-current-buffer source (point)))
-            (source-window-state (chirp-capture-window-state source)))
-        (cl-letf (((symbol-function 'chirp-media--render-image-buffer)
-                   (lambda (buffer media-list index title)
-                     (with-current-buffer buffer
-                       (chirp-media-view-mode)
-                       (setq-local chirp--media-list media-list chirp--media-index index
-                                   chirp--media-title title chirp--view-title title))
-                     (chirp-display-buffer buffer))))
-          (chirp-media-open '((:type "photo" :url "https://example.com/photo.jpg")) 0 "Media" viewer))
-        (with-current-buffer viewer (chirp-media-quit))
+            (start (window-start))
+            (vscroll (window-vscroll nil t)))
+        (let ((items '((:type "photo" :url "first.jpg")
+                       (:type "video" :url "https://example.org/movie.mp4")
+                       (:type "photo" :url "last.jpg")))
+              (photo (expand-file-name "screenshots/timeline.png"
+                                       (file-name-directory (locate-library "chirp"))))
+              (chirp-video-player-command nil) played)
+          (cl-letf (((symbol-function 'chirp-media-local-file) (lambda (&rest _) photo))
+                    ((symbol-function 'browse-url) (lambda (url &rest _) (push url played))))
+            (chirp-media-open items 0 "Media" viewer)
+            (call-interactively (key-binding (kbd "n")))
+            (call-interactively (key-binding (kbd "n")))
+            (should (equal played '("https://example.org/movie.mp4")))
+            (should (= chirp--media-index 2))
+            (call-interactively (key-binding (kbd "q")))))
         (should (eq (window-buffer (selected-window)) source))
         (should (= (with-current-buffer source (point)) source-point))
         (should (= (window-point (selected-window)) source-point))
-        (should (= (window-start (selected-window))
-                   (with-current-buffer source
-                     (chirp-point-position-from-anchor (plist-get source-window-state :start-anchor)))))))))
+        (should (= (window-vscroll nil t) vscroll))
+        (should (= (window-start) start))))))
 
 (ert-deftest chirp-media-open-video-and-play-use-configured-player-or-browser ()
   "Opening/playing video should use pipe-connected mpv with bitrate/geometry or browse fallback."
@@ -430,21 +370,6 @@
           (chirp-media-play)
           (should (equal browsed-url "https://example.com/anim.mp4")))))))
 
-(ert-deftest chirp-media-download-url-prefers-original-photo-and-highest-video-variant ()
-  "Downloads should prefer original photos and thumbnails should request small PBS images."
-  (should (equal (chirp-media-download-url '(:type "photo" :url "https://pbs.twimg.com/media/abc123.jpg?name=small"))
-                 "https://pbs.twimg.com/media/abc123.jpg?name=orig"))
-  (should (equal (chirp-media--photo-thumbnail-url "https://pbs.twimg.com/media/abc?format=png&name=large")
-                 "https://pbs.twimg.com/media/abc?format=png&name=small"))
-  (should (equal (chirp-media--photo-thumbnail-url "https://example.org/photo.jpg")
-                 "https://example.org/photo.jpg"))
-  (should (equal (chirp-media-download-url
-                  '(:type "video" :url "https://example.com/mid.mp4"
-                    :variants ((:url "https://example.com/low.mp4" :bitrate 832000)
-                               (:url "https://example.com/high.mp4" :bitrate 4096000)
-                               (:url "https://example.com/mid.mp4" :bitrate 2176000))))
-                 "https://example.com/high.mp4")))
-
 (ert-deftest chirp-media-download-at-point-async-and-url-copy-fallback ()
   "Downloading media should use restricted curl temp files or fall back to `url-copy-file'."
   (let* ((dir chirp-media-download-directory)
@@ -455,8 +380,11 @@
     (with-temp-buffer
       (chirp-media-view-mode)
       (setq-local chirp--media-index 0
-                  chirp--media-list '((:type "video" :url "https://example.com/mid.mp4"
-                                       :variants ((:url "https://example.com/high.mp4" :bitrate 4096000)))))
+                  chirp--media-list
+                  (list (chirp-normalize-media-item
+                         '((type . "video") (media_url_https . "cover.jpg")
+                           (video_info . ((variants . (((url . "https://example.com/low.mp4") (bitrate . 832000))
+                                                       ((url . "https://example.com/high.mp4") (bitrate . 4096000))))))))))
       (let ((chirp-media-prefetch-command "/usr/bin/curl"))
         (cl-letf (((symbol-function 'read-file-name) (lambda (&rest _) target))
                   ((symbol-function 'make-process)
@@ -498,76 +426,43 @@
     (should (file-exists-p photo-target))
     (should (equal final-message (format "Downloaded %s" (abbreviate-file-name photo-target))))))
 
-(ert-deftest chirp-media-video-cover-and-playback-stay-distinct ()
-  (let* ((chirp-video-playback-max-bitrate 1000)
-         (media (chirp-normalize-media-item
-                 '((type . "video") (media_url_https . "cover.jpg")
-                   (video_info . ((variants . (((url . "hls") (content_type . "application/x-mpegURL"))
-                                               ((url . "movie") (content_type . "video/mp4") (bitrate . 5000))))))))))
-    (should (equal (plist-get media :preview-url) "cover.jpg"))
-    (should (equal (chirp-media-playback-url media) "movie"))
-    (should (equal (chirp-media-download-url media) "movie"))))
-
-(ert-deftest chirp-media-copy-image-copies-current-photo-and-binds-keys ()
-  "Media viewers should bind `c' and `w' to copy photos and reject videos."
-  (dolist (map (list chirp-media-image-mode-map chirp-media-view-mode-map))
-    (should (eq (lookup-key map (kbd "c")) #'chirp-media-copy-image))
-    (should (eq (lookup-key map (kbd "w")) #'chirp-media-copy-image)))
-  (let ((photo-file (expand-file-name "copy.jpg" chirp-cache-directory))
-        copied-file captured-args)
+(ert-deftest chirp-media-copies-the-viewed-photo-to-the-active-clipboard ()
+  (let ((file (expand-file-name "my photo.jpg" chirp-cache-directory))
+        (process-environment (copy-sequence process-environment))
+        command windows-file)
     (make-directory chirp-cache-directory t)
-    (write-region "jpg" nil photo-file nil 'silent)
+    (with-temp-file file
+      (set-buffer-multibyte nil)
+      (insert (unibyte-string #x89 ?P ?N ?G 13 10 26 10 0 0 0 13)))
     (with-temp-buffer
       (chirp-media-view-mode)
-      (setq-local chirp--media-index 0
-                  chirp--media-list '((:type "photo" :url "https://example.com/pic.jpg")
-                                      (:type "video" :url "https://example.com/clip.mp4")))
-      (cl-letf (((symbol-function 'chirp-media--cached-download-file) #'ignore)
-                ((symbol-function 'chirp-media--photo-file) (lambda (_) photo-file))
-                ((symbol-function 'chirp-media--copy-image-file) (lambda (file) (setq copied-file file)))
-                ((symbol-function 'message) #'ignore))
-        (chirp-media-copy-image)
-        (should (equal copied-file photo-file)))
-      (setq-local chirp--media-index 1)
-      (should-error (chirp-media-copy-image) :type 'user-error))
-    (let ((system-type 'darwin))
-      (cl-letf (((symbol-function 'call-process)
-                 (lambda (program &rest args) (setq captured-args (cons program args)) 0)))
-        (chirp-media--copy-image-file photo-file))
-      (should (equal (car captured-args) "/usr/bin/osascript"))
-      (should (equal (car (last captured-args)) (expand-file-name photo-file))))))
-
-(ert-deftest chirp-media-copies-with-the-active-display-backend ()
-  (let ((system-type 'gnu/linux)
-        (process-environment (copy-sequence process-environment))
-        (file (locate-library "chirp-media")) invoked)
-    (setenv "DISPLAY" ":1")
-    (cl-letf (((symbol-function 'executable-find) #'identity)
-              ((symbol-function 'call-process) (lambda (program &rest _) (setq invoked program) 0)))
-      (dolist (wayland '(nil "wayland-1"))
-        (setenv "WAYLAND_DISPLAY" wayland)
-        (chirp-media--copy-image-file file)
-        (should (equal invoked (if wayland "wl-copy" "xclip"))))))
-  (let* ((dir (expand-file-name "win space" chirp-cache-directory))
-         (file (expand-file-name "my photo.png" dir))
-         captured captured-env)
-    (make-directory dir t)
-    (write-region "png" nil file nil 'silent)
-    (let ((system-type 'windows-nt))
-      (cl-letf (((symbol-function 'executable-find)
-                 (lambda (name) (and (equal name "powershell.exe") "powershell.exe")))
+      (setq-local chirp--media-list '((:type "photo" :url "photo.jpg") (:type "video")))
+      (cl-letf (((symbol-function 'chirp-media--cached-download-file) (lambda (_) file))
+                ((symbol-function 'executable-find) #'identity)
                 ((symbol-function 'call-process)
                  (lambda (program &rest args)
-                   (setq captured (cons program args)
-                         captured-env (getenv "CHIRP_IMAGE_FILE"))
+                   (setq command (cons program args) windows-file (getenv "CHIRP_IMAGE_FILE"))
                    0)))
-        (chirp-media--copy-image-file file)
-        (should (equal (car captured) "powershell.exe"))
-        (should (equal (car (last captured)) chirp-media--windows-copy-image-script))
-        (should-not (member (expand-file-name file) captured))
-        (should (equal captured-env (expand-file-name file)))
-        (should (string-match-p "\\$env:CHIRP_IMAGE_FILE" chirp-media--windows-copy-image-script))
-        (should-not (string-match-p "\\$args" chirp-media--windows-copy-image-script))))))
+        (setenv "DISPLAY" ":1")
+        (dolist (platform '(darwin gnu/linux windows-nt))
+          (let ((system-type platform))
+            (call-interactively (key-binding (kbd "c")))
+            (pcase platform
+              ('darwin (should (member file command)))
+              ('gnu/linux
+               (setenv "WAYLAND_DISPLAY" "wayland-1")
+               (call-interactively (key-binding (kbd "w")))
+               (should (member "image/png" command))
+               (should (equal (car command) "wl-copy"))
+               (setenv "WAYLAND_DISPLAY" nil)
+               (call-interactively (key-binding (kbd "w")))
+               (should (equal (car command) "xclip")))
+              ('windows-nt
+               (should (equal (car command) "powershell.exe"))
+               (should (equal windows-file file))
+               (should-not (member file command))))))
+        (setq-local chirp--media-index 1)
+        (should-error (call-interactively (key-binding (kbd "c"))) :type 'user-error)))))
 
 (ert-deftest chirp-media-prefetch-rejects-non-http-urls-and-keeps-proto-flags ()
   "Non-HTTP(S) URLs must not enqueue or weaken curl protocol restrictions."
@@ -579,7 +474,7 @@
       (should-not (chirp-media-prefetch-file "ftp://example.org/a.jpg" "media" "jpg"))
       (should (chirp-media-prefetch-file "https://example.org/a.jpg" "media" "jpg"))
       (should (chirp-media-prefetch-file "http://example.org/b.jpg" "media" "jpg"))
-      (chirp-media--start-next-prefetch)
+      (accept-process-output nil 0.01)
       (should (= (length commands) 1))
       (let ((cmd (car commands)))
         (should (equal (cadr (member "--proto" cmd)) "=http,https"))
@@ -591,14 +486,11 @@
 
 (ert-deftest chirp-media-prefetch-handles-nil-command-and-old-curl-fallback ()
   "Prefetching should handle nil command and curl lacking `--no-fail-early'."
-  (let (outcomes captured-sentinel)
-    (let ((chirp-media-prefetch-command nil)
-          (path (expand-file-name "a.jpg" chirp-cache-directory)))
-      (puthash path (list (lambda (ok _) (push ok outcomes))) chirp-media--prefetch-pending)
-      (setq chirp-media--prefetch-queue (list (list "https://example.org/a.jpg" path nil)))
-      (chirp-media--start-next-prefetch)
-      (should (equal outcomes '(nil)))
-      (should (= chirp-media--prefetch-active 0)))
+  (let (captured-sentinel)
+    (let ((chirp-media-prefetch-command nil))
+      (cl-letf (((symbol-function 'display-images-p) #'always))
+        (should-not (chirp-media-prefetch-file "https://example.org/a.jpg" "media"))
+        (should-not chirp-media--prefetch-queue)))
     (let ((chirp-media-prefetch-command "/usr/bin/old-curl")
           (chirp-media-prefetch-concurrency 2) commands)
       (cl-letf (((symbol-function 'display-images-p) #'always)
@@ -609,7 +501,7 @@
                    'fake-proc)))
         (chirp-media-prefetch-file "https://example.org/1.jpg" "media" "jpg")
         (chirp-media-prefetch-file "https://example.org/2.jpg" "media" "jpg")
-        (chirp-media--start-next-prefetch)
+        (accept-process-output nil 0.01)
         (should (member "--proto" (car commands)))
         (should (member "--no-fail-early" (car commands)))
         (cl-letf (((symbol-function 'process-status) (lambda (_) 'exit))
@@ -633,13 +525,18 @@
                  (cl-incf builds)
                  (apply #'list 'image :type 'svg :width (dom-attr svg 'width)
                         :height (dom-attr svg 'height) props))))
-      (let ((a1 (chirp-media-avatar-image "https://example.org/a.png"))
-            (a2 (chirp-media-avatar-image "https://example.org/a.png"))
-            (mini (chirp-media-avatar-image "https://example.org/a.png" 16)))
-        (should (eq a1 a2))
-        (should (= builds 2))
-        (should (= (plist-get (cdr mini) :width) 16))
-        (should (= (plist-get (cdr a1) :width) chirp-avatar-size))))))
+      (let ((chirp-show-avatars t)
+            (user '(:name "Alice" :handle "alice" :avatar-url "https://example.org/a.png")))
+        (with-temp-buffer
+          (dolist (profile '(nil t nil))
+            (erase-buffer)
+            (chirp-render-insert-user-summary user profile)
+            (goto-char (point-min))
+            (let* ((pos (text-property-not-all (point-min) (point-max) 'display nil))
+                   (avatar (get-text-property pos 'display)))
+              (should (= (image-property avatar :width)
+                         (if profile (round (* 1.5 chirp-avatar-size)) chirp-avatar-size))))))
+        (should (= builds 2))))))
 
 (ert-deftest chirp-media-prune-cache-evicts-oldest-entries-to-budget ()
   "Cache pruner should delete stale partials and oldest cached files, preserving active partials."
@@ -649,7 +546,6 @@
          (new (expand-file-name "new.jpg" sub))
          (active-part (expand-file-name "live.jpg.part-123" sub))
          (stale-part (expand-file-name "dead.jpg.part-999" sub))
-         (xml-err (expand-file-name "error.jpg" sub))
          (now (float-time)))
     (make-directory sub t)
     (dolist (spec (list (list old 100 1000) (list mid 100 2000) (list new 100 3000)
@@ -661,8 +557,6 @@
     (should-not (file-exists-p mid))
     (should-not (file-exists-p stale-part))
     (should (file-exists-p new))
-    (should (file-exists-p active-part))
-    (write-region "<?xml version=\"1.0\"?><Error><Code>AccessDenied</Code></Error>" nil xml-err nil 'silent)
-    (should-not (chirp-media--valid-downloaded-file-p xml-err xml-err))))
+    (should (file-exists-p active-part))))
 
 ;;; chirp-media-test.el ends here

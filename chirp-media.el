@@ -133,9 +133,6 @@ variant to keep playback responsive."
 (defvar-local chirp--media-source-buffer nil
   "Source Chirp buffer that opened the current media buffer.")
 
-(defvar-local chirp--media-source-anchor nil
-  "Saved source point anchor used when closing the current media buffer.")
-
 (defvar-local chirp--media-source-window-state nil
   "Saved source window state used when closing the current media buffer.")
 
@@ -239,15 +236,14 @@ Return the number of removed cache files."
   "Close the current media buffer."
   (interactive)
   (let ((source-buffer chirp--media-source-buffer)
-        (source-anchor chirp--media-source-anchor)
         (source-window-state chirp--media-source-window-state))
     (chirp-quit-current-buffer)
     (when (buffer-live-p source-buffer)
       (chirp-display-buffer source-buffer)
       (or (chirp-restore-window-state source-window-state)
           (with-current-buffer source-buffer
-            (when source-anchor
-              (chirp-restore-point-anchor source-anchor)))))))
+            (when-let* ((anchor (plist-get source-window-state :point-anchor)))
+              (chirp-restore-point-anchor anchor)))))))
 
 (defun chirp-media--viewer-keymap (parent)
   "Return a fresh media viewer keymap inheriting from PARENT."
@@ -449,17 +445,14 @@ Use FALLBACK-EXT when URL has no recognizable extension."
                          (file-error
                           (display-warning 'chirp-media (error-message-string err))
                           nil))))
-    (unless success (ignore-errors (delete-file partial)))
+    (when (and partial (not success)) (ignore-error file-error (delete-file partial)))
     (chirp-media--prefetch-finish path success)))
 
 (defun chirp-media--start-next-prefetch ()
   "Download queued previews, sharing curl's connection pool within a batch."
   (if (not (stringp chirp-media-prefetch-command))
       (while chirp-media--prefetch-queue
-        (let ((job (pop chirp-media--prefetch-queue)))
-          (when (nth 2 job)
-            (ignore-error file-error (delete-file (nth 2 job))))
-          (chirp-media--prefetch-finish (nth 1 job) nil)))
+        (chirp-media--publish-prefetch (pop chirp-media--prefetch-queue) nil))
     (while (and chirp-media--prefetch-queue
                 (< chirp-media--prefetch-active chirp-media-prefetch-concurrency))
       (let* ((command chirp-media-prefetch-command)
@@ -1229,7 +1222,7 @@ finally { $img.Dispose() }"
               chirp--view-title title
               chirp--timeline-kind nil
               chirp--refresh-function nil
-              chirp--rerender-function (lambda () (chirp-media-open media-list index title buffer))
+              chirp--rerender-function (lambda () (chirp-media--show-item media-list index title buffer))
               header-line-format nil))
 
 (defun chirp-media--render-image-buffer (buffer media-list index title)
@@ -1299,27 +1292,28 @@ finally { $img.Dispose() }"
   (let* ((safe-index (max 0 (min index (1- (length media-list)))))
          (media (or (nth safe-index media-list) (user-error "No media available")))
          (base-title (or title "Chirp Media")))
-    (if (chirp-media-video-like-p media)
-        (chirp-media--play-external media)
-      (let* ((buffer (or buffer (chirp-buffer)))
-             (saved (and (buffer-live-p buffer)
-                         (with-current-buffer buffer
-                           (list chirp--media-source-buffer
-                                 chirp--media-source-anchor
-                                 chirp--media-source-window-state))))
-             (source-buffer (or (nth 0 saved) (current-buffer)))
-             (source-anchor (or (nth 1 saved)
-                                (and (buffer-live-p source-buffer)
-                                     (with-current-buffer source-buffer
-                                       (chirp-capture-point-anchor)))))
-             (source-window-state (or (nth 2 saved) (chirp-capture-window-state source-buffer))))
-        (if (string= (plist-get media :type) "photo")
-            (chirp-media--render-image-buffer buffer media-list safe-index base-title)
-          (chirp-media--render-buffer buffer media-list safe-index base-title))
-        (with-current-buffer buffer
-          (setq-local chirp--media-source-buffer source-buffer
-                      chirp--media-source-anchor source-anchor
-                      chirp--media-source-window-state source-window-state))))))
+    (when (or buffer (not (chirp-media-video-like-p media)))
+      (chirp-media--show-item media-list safe-index base-title (or buffer (chirp-buffer))))
+    (when (chirp-media-video-like-p media)
+      (chirp-media--play-external media))))
+
+(defun chirp-media--show-item (media-list index title buffer)
+  "Display MEDIA-LIST at INDEX with TITLE in BUFFER."
+  (let* ((viewer (get-buffer buffer))
+         (media (nth index media-list))
+         (source-buffer (or (buffer-local-value 'chirp--media-source-buffer viewer)
+                            (current-buffer)))
+         (source-window-state
+          (or (buffer-local-value 'chirp--media-source-window-state viewer)
+              (chirp-capture-window-state source-buffer)
+              (with-current-buffer source-buffer
+                (list :point-anchor (chirp-capture-point-anchor))))))
+    (if (string= (plist-get media :type) "photo")
+        (chirp-media--render-image-buffer buffer media-list index title)
+      (chirp-media--render-buffer buffer media-list index title))
+    (with-current-buffer buffer
+      (setq-local chirp--media-source-buffer source-buffer
+                  chirp--media-source-window-state source-window-state))))
 
 (defun chirp-media-open-at-point ()
   "Open the media item at point."

@@ -122,38 +122,46 @@
 
 (defun chirp-notifications--insert-activity (item)
   "Insert a group activity entry for notification ITEM."
-  (let* ((start (point))
-         (id (chirp-get item "tweetId"))
-         (actors (chirp-get item "actors"))
-         (timestamp (when-let* ((ms (chirp-get item "timestampMs")))
-                      (chirp-render-timestamp (cons ms 1000))))
-         (like (equal (chirp-get item "type") "like"))
-         (prefix chirp-notifications--indent)
-         (link (and id '(mouse-face highlight pointer hand help-echo "Open linked post"))))
-    (if like
+  (pcase-let* ((start (point))
+               (id (chirp-get item "tweetId"))
+               (actors (chirp-get item "actors"))
+               (timestamp (when-let* ((ms (chirp-get item "timestampMs")))
+                            (chirp-render-timestamp (cons ms 1000))))
+               (`(,label . ,face) (chirp-notifications--kind-style item))
+               (inset (chirp-render-insert-activity-icon
+                       (chirp-get item "type") face chirp-notifications--indent))
+               (prefix (or inset chirp-notifications--indent))
+               (link (and id '(mouse-face highlight pointer hand help-echo "Open linked post"))))
+    (if inset
         (progn
-          (setq prefix (chirp-render-insert-like-icon prefix))
           (add-text-properties start (point) link)
           (chirp-render-insert-avatar-strip actors prefix t)
           (insert (if (and (display-images-p)
                            (or chirp-show-avatars (image-type-available-p 'svg)))
                       (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
-                    "\n"))
-          (when timestamp (insert timestamp "  ")))
-      (pcase-let ((`(,label . ,face) (chirp-notifications--kind-style item)))
-        (insert (apply #'propertize label 'face face link)))
+                    "\n")))
+      (insert (apply #'propertize label 'face face link))
       (when timestamp (insert "  " timestamp))
       (insert "\n")
       (chirp-render-insert-avatar-strip actors prefix))
     (when-let* ((body (chirp-first-nonblank (chirp-get item "message"))))
-      (dolist (line (split-string body "\n"))
-        (insert (apply #'propertize line link) "\n")))
+      (let ((begin (point)))
+        (insert (apply #'propertize body link) "\n")
+        (when inset
+          (when-let* ((name (plist-get (car actors) :name))
+                      ((string-prefix-p name body)))
+            (add-face-text-property begin (+ begin (length name)) 'bold))
+          (when timestamp
+            (save-excursion
+              (goto-char begin)
+              (end-of-line)
+              (insert (propertize " · " 'face 'chirp-meta-face) timestamp))))))
     (chirp-render-indent start (point) prefix)
     (put-text-property start (1+ start) 'line-prefix chirp-notifications--indent)
     (chirp-render-mark-entry
      start (point) (list :kind 'activity :id (chirp-get item "id") :tweet-id id
                          :url (and id (format "https://x.com/i/status/%s" id))))
-    (insert "\n")))
+    (chirp-render-insert-entry-separator chirp-notifications--indent)))
 
 (defun chirp-notifications-open (&optional buffer tab)
   "Show the X notifications TAB in BUFFER.  TAB defaults to All."
@@ -175,7 +183,7 @@
          kind
          (lambda ()
            (chirp-notifications-open
-            (unless chirp--menu-view (current-buffer))
+            (unless (chirp--menu-view-p) (current-buffer))
             (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All")))))
       (chirp-visit-view kind (lambda (view) (chirp-notifications-open view tab))))))
 

@@ -14,10 +14,11 @@ This file applies to the entire repository. Keep it self-contained: agents shoul
 ## Change Discipline
 
 - Fix the layer that owns the problem. Name the failing boundary before changing behavior; do not compensate with timing changes, duplicate lookups, or silent fallbacks elsewhere.
-- Prefer the smallest coherent implementation. Do not add layers, files, state objects, or compatibility paths for hypothetical future needs.
+- Choose the smallest change that supports a real workflow. Add a guard, prompt, or extra step only for a concrete failure in that workflow. If the command already has what it needs to finish, let it finish. Prefer standard Emacs editing and undo when they already express the action.
+- Reuse the existing path across views that offer the same operation. Give each piece of state one owner and reuse data already read or computed during the command.
 - Treat helper stacks as debt. Inline trivial one-use wrappers and collapse pass-through ladders; retain a helper only when it owns a complete calculation or workflow and makes its caller materially clearer.
 - Aim to keep functions around 30 lines, but do not manufacture tiny wrappers solely to meet a line count. First simplify state, data flow, and control flow.
-- Delete unused code and obsolete tests outright. Do not leave deprecated aliases, commented-out paths, or tests that only keep dead helpers alive.
+- When replacing a workflow, remove its obsolete commands, key bindings, state, hints, and tests in the same change. Add compatibility code only for an existing caller that needs it.
 - Refactors must reduce duplication, centralize a real invariant, simplify callers, or improve robustness. Renaming or moving code alone is not enough.
 - Read the surrounding implementation, tests, documentation, and integration boundary before changing a user-visible workflow.
 
@@ -64,7 +65,7 @@ This file applies to the entire repository. Keep it self-contained: agents shoul
 
 - Read-only browsing buffers derive from `special-mode`; compose buffers remain editable. All view state is buffer-local.
 - Render from normalized cached data, never by reparsing displayed text. Put durable tweet, author, and media identity in text properties; reserve overlays for ephemeral visuals.
-- Timeline, profile, thread, and media views use dedicated Chirp buffers, creating fresh buffers by default and reusing them only for explicit in-place transitions. Keep shared browsing conventions such as no header line, consistent keys, and target resolution across views.
+- Use one thread buffer per account. Other views use dedicated Chirp buffers and reuse them for explicit in-place transitions or named menu destinations. Keep shared browsing conventions such as no header line, consistent keys, and target resolution across views.
 - List views render text first and fill missing avatars or thumbnails asynchronously when possible. Async callbacks must verify that their target buffer is still live and relevant.
 - Row-sliced thumbnails use integer pixel geometry, copy image descriptors instead of mutating shared values, cover the prepared source canvas exactly, and join rows with a newline whose `line-height` is `t`.
 - Chirp view buffers keep `line-spacing` at zero so adjacent slices remain gapless. Every visible slice and reserved grid cell carries the same media properties as its source item.
@@ -73,9 +74,8 @@ This file applies to the entire repository. Keep it self-contained: agents shoul
 
 ## Tests and Documentation
 
-- Tests must fail when behavior is wrong. Assert public workflows or meaningful invariants, not cosmetic punctuation or private structure without a product contract.
-- Completion, hooks, async callbacks, command routing, and other dispatcher bugs need at least one test through the installed or public path.
-- Match test weight to the change. Remove duplicate assertions and direct tests of deleted helpers.
+- Exercise user-facing changes through the real entry point in its buffer, including the installed binding or hook when routing matters. Substitute external I/O at the boundary and assert what the user sees or what the backend receives.
+- Extend an existing workflow test when it can catch the regression. Verify algorithms and protocol contracts through the workflow that consumes their results. Remove standalone checks once that workflow covers the regression.
 - User-visible behavior, defaults, keys, and configuration update `README.md` in the same change. Release-relevant features and fixes also update the Unreleased section of `CHANGELOG.md`.
 - Keep `README.md` concise and user-focused: verify commands, defaults, and platform claims against code and tests, omit empty changelog sections, and keep each Markdown paragraph or bullet on one source line unless code or a table requires otherwise.
 

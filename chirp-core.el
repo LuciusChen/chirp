@@ -673,36 +673,43 @@ When the view is no longer active or a minibuffer is open, call ON-INACTIVE."
   "Source (WINDOW . BUFFER) saved until an external URL is displayed.")
 (put 'chirp--pending-url-origin 'permanent-local t)
 
-(defun chirp-buffer ()
-  "Create and return a fresh Chirp buffer."
-  (with-current-buffer (generate-new-buffer chirp-buffer-name)
-    (setq chirp--pending-url-origin chirp--url-origin)
-    (current-buffer)))
+(defvar-local chirp--view-key nil
+  "Destination that identifies this view within its account.")
+(put 'chirp--view-key 'permanent-local t)
 
-(defvar-local chirp--menu-view nil
-  "Menu destination retained by this buffer across redraws.")
-(put 'chirp--menu-view 'permanent-local t)
+(defun chirp-buffer (&optional key)
+  "Return a fresh Chirp buffer, or reuse this account's view for KEY."
+  (let* ((session (and key (chirp-x-session-key)))
+         (existing (and key
+                        (seq-find (lambda (buf)
+                                    (with-current-buffer buf
+                                      (and (equal key chirp--view-key)
+                                           (equal session chirp-view-session))))
+                                  (buffer-list)))))
+    (with-current-buffer (or existing (generate-new-buffer chirp-buffer-name))
+      (setq chirp--view-key key chirp-view-session session
+            chirp--pending-url-origin chirp--url-origin)
+      (current-buffer))))
+
+(defun chirp--menu-view-p ()
+  "Return non-nil when the current view is retained when the user quits its window."
+  (and chirp--view-key (not (eq chirp--view-key 'thread))))
 
 (defun chirp-visit-view (key open)
   "Switch to the current account's view for KEY, loading it with OPEN once.
 OPEN receives the new buffer.  Explicit refreshes use the view's own command."
-  (let* ((session (chirp-x-session-key))
-         (existing (seq-find (lambda (buf)
-                               (and (equal key (buffer-local-value 'chirp--menu-view buf))
-                                    (equal session (buffer-local-value 'chirp-view-session buf))))
-                             (buffer-list)))
-         (buffer (or existing (chirp-buffer))))
-    (unless existing
+  (let* ((buffer (chirp-buffer key))
+         (new (not (buffer-local-value 'chirp--refresh-function buffer))))
+    (when new
       (with-current-buffer buffer
         (chirp-view-mode)
-        (setq chirp--menu-view key chirp-view-session session
-              chirp--refresh-function (lambda () (funcall open buffer)))))
+        (setq chirp--refresh-function (lambda () (funcall open buffer)))))
     (chirp-display-buffer buffer)
-    (unless existing (funcall open buffer))))
+    (when new (funcall open buffer))))
 
 (defun chirp-open-own-profile-view (buffer open)
   "Resolve the current account and call OPEN with its handle and BUFFER."
-  (let* ((title (if (eq (buffer-local-value 'chirp--menu-view buffer) 'me) "Me" "Liked"))
+  (let* ((title (if (eq (buffer-local-value 'chirp--view-key buffer) 'me) "Me" "Liked"))
          (retry (lambda () (chirp-open-own-profile-view buffer open)))
          (token (chirp-begin-background-request buffer title)))
     (cl-flet ((fail (reason)
@@ -718,7 +725,7 @@ OPEN receives the new buffer.  Explicit refreshes use the view's own command."
 (defun chirp-display-buffer (buffer &optional loaded)
   "Display BUFFER, preserving the source window of an external link.
 When LOADED is non-nil, a menu buffer has already been presented."
-  (unless (and loaded (buffer-local-value 'chirp--menu-view buffer))
+  (unless (and loaded (with-current-buffer buffer (chirp--menu-view-p)))
     (let ((origin (or chirp--url-origin
                       (buffer-local-value 'chirp--pending-url-origin buffer))))
       (cond
@@ -753,16 +760,16 @@ revisited later."
 (defun chirp-quit-current-buffer ()
   "Close the current Chirp buffer."
   (interactive)
-  (quit-window (not (or chirp--menu-view (chirp--persistent-timeline-buffer-p)))))
+  (quit-window (not (or (chirp--menu-view-p) (chirp--persistent-timeline-buffer-p)))))
 
 (defun chirp-begin-background-request (buffer title)
   "Start an async request for BUFFER titled TITLE without displaying it yet."
   (with-current-buffer buffer
     (let ((session (chirp-x-session-key)))
       (when (and (derived-mode-p 'chirp-view-mode) (not (equal chirp-view-session session)))
-        (setq chirp--menu-view nil)
+        (when (chirp--menu-view-p) (setq chirp--view-key nil))
         (chirp-render-into-buffer buffer title chirp--refresh-function #'ignore))
-      (when chirp--menu-view (chirp--apply-buffer-name buffer title))
+      (when (chirp--menu-view-p) (chirp--apply-buffer-name buffer title))
       (setq chirp--auto-page-attempt nil
             chirp-view-session session)))
   (chirp-set-status buffer (format "Loading %s..." title))
