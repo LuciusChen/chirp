@@ -616,7 +616,8 @@ Use FALLBACK-EXT when URL has no recognizable extension."
        (plist-get tweet :link-card)))
 
 (defun chirp-media-prefetch-tweet (tweet buffer &optional quoted)
-  "Prefetch assets for TWEET in BUFFER.  QUOTED marks an embedded post."
+  "Prefetch assets for TWEET in BUFFER.
+Set QUOTED to non-nil for an embedded post."
   (when chirp-show-avatars
     (chirp-media-prefetch-avatar (plist-get tweet :author-avatar-url) buffer))
   (let ((notification (and buffer (eq (car-safe (buffer-local-value 'chirp--timeline-kind buffer))
