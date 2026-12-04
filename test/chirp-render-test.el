@@ -1085,7 +1085,7 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
       (should (= (length (get-text-property (point) 'chirp-media-list)) 5))
       (forward-char 4)
       (let ((image (cadr (get-text-property (point) 'display))))
-        (should (string-search ">+3</text>" (image-property image :data))))
+        (should (string-match-p ">[[:space:]]*[+]3</text>" (image-property image :data))))
       (should (= (get-text-property (point) 'chirp-media-index) 2))
       (should (= (length (get-text-property (point) 'chirp-media-list)) 5))
       (should (equal (plist-get (get-text-property (point) 'chirp-media-item) :url) "img-2.jpg")))))
@@ -1342,6 +1342,7 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
     (with-temp-buffer
       (let* ((url "https://example.com/preview.jpg")
              (path (chirp-media--cache-file url "video-thumbnails" "jpg"))
+             (image-types '(gif))
              (chirp-rerender-idle-delay 0) ready)
         (cl-letf (((symbol-function 'chirp-media-prefetch-file)
                    (lambda (target kind _ext cb)

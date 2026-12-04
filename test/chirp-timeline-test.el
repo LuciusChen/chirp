@@ -14,6 +14,8 @@
 (require 'chirp-timeline)
 (require 'chirp)
 
+(defvar image-types)
+
 (ert-deftest chirp-focused-feed-prefetch-is-consumed-once-by-refresh ()
   (save-window-excursion
     (let ((buffer (generate-new-buffer " *chirp feed trial*"))
@@ -739,6 +741,7 @@
   (with-temp-buffer
     (let* ((url "https://example.com/avatar.jpg")
            (path (chirp-media--cache-file url "avatars" "jpg"))
+           (image-types '(svg gif))
            (posts (cl-loop for id in '("1" "2" "3")
                            collect (list :kind 'tweet :id id :text "Keep reading"
                                          :author-avatar-url (unless (equal id "2") url))))
