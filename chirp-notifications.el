@@ -124,6 +124,7 @@
   "Insert a group activity entry for notification ITEM."
   (pcase-let* ((start (point))
                (id (chirp-get item "tweetId"))
+               (post (chirp-get item "targetPost"))
                (actors (chirp-get item "actors"))
                (timestamp (when-let* ((ms (chirp-get item "timestampMs")))
                             (chirp-render-timestamp (cons ms 1000))))
@@ -146,7 +147,7 @@
       (chirp-render-insert-avatar-strip actors prefix))
     (when-let* ((body (chirp-first-nonblank (chirp-get item "message"))))
       (let ((begin (point)))
-        (insert (apply #'propertize body link) "\n")
+        (insert body "\n")
         (when inset
           (when-let* ((name (plist-get (car actors) :name))
                       ((string-prefix-p name body)))
@@ -156,8 +157,12 @@
               (goto-char begin)
               (end-of-line)
               (insert (propertize " · " 'face 'chirp-meta-face) timestamp))))))
+    (when-let* ((text (chirp-first-nonblank (plist-get post :text))))
+      (insert (propertize (truncate-string-to-width (string-clean-whitespace text) 80 nil nil "…")
+                          'face 'chirp-meta-face) "\n"))
     (chirp-render-indent start (point) prefix)
     (put-text-property start (1+ start) 'line-prefix chirp-notifications--indent)
+    (chirp-render-insert-notification-thumbnail (plist-get post :media) start)
     (chirp-render-mark-entry
      start (point) (list :kind 'activity :id (chirp-get item "id") :tweet-id id
                          :url (and id (format "https://x.com/i/status/%s" id))))
@@ -179,7 +184,10 @@
          (lambda (item buf)
            (if-let* ((tweet (chirp-get item "tweet")))
                (chirp-render-prepare-tweets (list tweet) buf)
-             (dolist (actor (chirp-get item "actors")) (chirp-media-prefetch-user actor buf))))
+             (dolist (actor (chirp-get item "actors")) (chirp-media-prefetch-user actor buf))
+             (when-let* (chirp-show-tweet-media
+                         (media (car (plist-get (chirp-get item "targetPost") :media))))
+               (chirp-media-prefetch-media media buf))))
          kind
          (lambda ()
            (chirp-notifications-open

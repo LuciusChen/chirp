@@ -572,7 +572,7 @@ never retried automatically."
     (condition-case err
         (progn
           (unless (and (stringp text) (or attachments (not (string-blank-p text))))
-            (user-error "Add text or attach an image"))
+            (user-error "Add text or attach media"))
           (let ((weight (chirp-backend-tweet-weighted-length text)))
             (when (> weight chirp-backend-long-post-limit)
               (user-error "Post exceeds the %d-character limit" chirp-backend-long-post-limit))
@@ -585,7 +585,7 @@ never retried automatically."
               (error "Compose attachments must contain at most four files"))
             (dolist (file attachments)
               (unless (and (stringp file) (file-regular-p file) (file-readable-p file))
-                (error "Image file is not readable: %s" file)))
+                (error "Media file is not readable: %s" file)))
             (chirp-backend--upload-compose-media
              attachments
              (lambda (media-ids)
@@ -947,17 +947,18 @@ pagination.  TAG selects a topic on Home."
     (if-let* ((message (chirp-first-nonblank (chirp-get-in item '("rich_message" "text"))))
               (id (chirp-first-nonblank (chirp-get item "id") (chirp-get entry "entryId"))))
         (let ((kind (cdr (assoc-string (chirp-get item "notification_icon")
-                                       chirp-backend--notification-kinds))))
+                                       chirp-backend--notification-kinds)))
+              (post (cl-loop for target in (chirp-get-in item '("template" "target_objects"))
+                             for result = (chirp-get-in target '("tweet_results" "result"))
+                             thereis (and result (chirp-normalize-tweet result)))))
           (list `(("id" . ,id) ("type" . ,(or kind "unknown"))
                   ("message" . ,(chirp-clean-text message))
                   ("actors" . ,(cl-loop for source in (chirp-get-in item '("template" "from_users"))
                                         for user = (chirp-normalize-user
                                                     (chirp-get-in source '("user_results" "result")))
                                         when user collect user))
-                  ("tweetId" . ,(cl-loop for target in (chirp-get-in item '("template" "target_objects"))
-                                         for result = (chirp-get-in target '("tweet_results" "result"))
-                                         for tweet = (and result (chirp-normalize-tweet result))
-                                         when tweet return (plist-get tweet :id)))
+                  ("targetPost" . ,post)
+                  ("tweetId" . ,(plist-get post :id))
                   ("timestampMs" . ,(chirp-backend--notification-time-ms
                                      (chirp-get item "timestamp_ms"))))))
       (delq nil (mapcar (lambda (result) (chirp-backend--post-notification result viewer-id))

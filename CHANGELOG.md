@@ -10,17 +10,19 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 - Copy a link from a post or its website card with `C-u y`. Plain `y` always copies the post URL.
 
-- Align follow and like notifications, with the activity icon beside the avatars, the time after the message, and the same divider as posts.
+- Align follow, like, and repost notifications. Show a rounded thumbnail of the post’s own first attachment beside the notification text. Clicking the thumbnail opens the post.
 
 - Reuse one thread buffer per account when opening posts and replies.
 
 - Resume an open draft with its compose command, including replies and quotes on the same post.
 
-- Preview attached images inline in drafts and delete them with ordinary editing commands.
+- Attach or paste images and MP4, MOV, WebM, or MPEG-TS videos at the cursor. Continue typing after the attachment and delete or undo attachments with ordinary editing commands.
+
+- Rename `chirp-compose-attach-image` to `chirp-compose-attach-media` and `chirp-compose-paste-image` to `chirp-compose-paste-media`. Custom bindings must use the new names.
 
 - Continue through mixed photo and video galleries after playing a video.
 
-- Compose a thread with `x n`, add posts or split long text on demand, and attach images to individual posts.
+- Compose a thread with `x n`, add posts or split long text on demand, delete a divider to join posts, and attach media to individual posts.
 
 ## 0.1.0 — 2026-12-03
 

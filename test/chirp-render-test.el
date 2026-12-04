@@ -889,7 +889,7 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
                 ((symbol-function 'chirp-request-rerender)
                  (lambda (target _delay id) (setq rerendered (list target id))))
                 ((symbol-function 'chirp-media-prefetch-tweet)
-                 (lambda (quoted _) (setq prefetched (plist-get quoted :media)))))
+                 (lambda (quoted &rest _) (setq prefetched (plist-get quoted :media)))))
         (chirp-enrich-quoted-tweets (list tweet) (current-buffer))
         (should (equal rerendered (list (current-buffer) "456")))
         (should (equal prefetched (list photo)))

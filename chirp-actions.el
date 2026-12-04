@@ -10,6 +10,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'dnd)
 (require 'subr-x)
 (require 'transient)
 (require 'chirp-core)
@@ -40,20 +41,8 @@ Relative paths are resolved under `chirp-cache-directory'.")
 (defvar-local chirp-compose-target-handle nil
   "Target handle shown in the current Chirp compose buffer.")
 
-(defvar-local chirp-compose--parent-mention nil
-  "Styled @handle of the account the target post replied to.")
-
 (defvar-local chirp-compose-target-url nil
   "Target URL shown in the current Chirp compose buffer.")
-
-(defvar-local chirp-compose--target-author-label nil
-  "Formatted author name of the reply or quote target.")
-
-(defvar-local chirp-compose--target-preview nil
-  "Short excerpt of the reply or quote target.")
-
-(defvar-local chirp-compose--target-media-summary nil
-  "Short summary of media attached to the reply or quote target.")
 
 (defvar-local chirp-compose--notice nil
   "Transient warning or status notice shown in the compose header line.")
@@ -102,8 +91,8 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
     (define-key map (kbd "C-c C-c") #'chirp-compose-send)
     (define-key map (kbd "C-c C-o") #'chirp-me)
     (define-key map (kbd "C-c C-k") #'chirp-compose-cancel)
-    (define-key map (kbd "C-c C-a") #'chirp-compose-attach-image)
-    (define-key map (kbd "C-c C-v") #'chirp-compose-paste-image)
+    (define-key map (kbd "C-c C-a") #'chirp-compose-attach-media)
+    (define-key map (kbd "C-c C-v") #'chirp-compose-paste-media)
     (define-key map (kbd "C-c C-l") #'chirp-compose-insert-post-link)
     (define-key map (kbd "M-TAB") #'chirp-compose-complete-mention)
     (define-key map [remap completion-at-point] #'chirp-compose-complete-mention)
@@ -148,14 +137,16 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
   (setq-local chirp-compose--header-shortcuts (chirp-compose--format-shortcuts t))
   (add-hook 'post-command-hook #'chirp-compose--select-thread-post nil t))
 
-(defconst chirp-compose--divider (propertize "\n────────\n" 'face 'chirp-reply-rail)
-  "Separator inserted between posts in a thread draft.")
+(defconst chirp-compose--divider
+  (propertize "\n" 'chirp-thread-divider t 'rear-nonsticky t
+              'display (propertize "\n────────\n" 'face 'chirp-reply-rail))
+  "Single editable break between posts in a thread draft.")
 
 (defun chirp-compose--thread-sections ()
   "Return (START END) for each post in this draft."
   (save-restriction
     (widen)
-    (cl-loop for start = (point-min) then (+ divider (length chirp-compose--divider))
+    (cl-loop for start = (point-min) then (1+ divider)
              for divider = (text-property-any start (point-max) 'chirp-thread-divider t)
              collect (list start (or divider (point-max)))
              while divider)))
@@ -178,14 +169,6 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
       (set-marker chirp-compose-body-end-marker (cadr active))
       (force-mode-line-update))))
 
-(defun chirp-compose--insert-divider ()
-  "Insert the visual break between two editable posts."
-  (barf-if-buffer-read-only)
-  (let ((inhibit-read-only t)
-        (text (chirp-compose--locked-string chirp-compose--divider)))
-    (put-text-property 0 1 'chirp-thread-divider t text)
-    (insert text)))
-
 ;;;###autoload
 (defun chirp-compose-add-post ()
   "Add an empty post below the current one."
@@ -194,7 +177,7 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
   (save-restriction
     (widen)
     (goto-char chirp-compose-body-end-marker)
-    (chirp-compose--insert-divider))
+    (insert chirp-compose--divider))
   (chirp-compose--select-thread-post))
 
 ;;;###autoload
@@ -211,17 +194,17 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
         (delete-region chirp-compose-body-start-marker chirp-compose-body-end-marker)
         (goto-char chirp-compose-body-start-marker)
         (insert (pop parts))
-        (seq-do #'chirp-compose--insert-image (cdr content))
+        (seq-do #'chirp-compose--insert-attachment (cdr content))
         (dolist (text parts)
-          (chirp-compose--insert-divider)
-          (insert text)))))
+          (insert chirp-compose--divider text)))))
   (chirp-compose--select-thread-post))
 
 (defun chirp-compose--count-label ()
   "Return the weighted character count for the mode line."
   (let ((tick (buffer-chars-modified-tick)))
     (unless (eq tick (car chirp-compose--count-cache))
-      (let* ((n (chirp-backend-tweet-weighted-length (string-trim (chirp-compose--current-body))))
+      (let* ((text (string-trim (car (chirp-compose--content))))
+             (n (chirp-backend-tweet-weighted-length text))
              (label (format " %d/%d%s" n chirp-backend-standard-post-limit
                             (cond ((<= n chirp-backend-standard-post-limit) "")
                                   ((eq chirp-compose-kind 'thread) " · Split")
@@ -907,10 +890,10 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
               " "
               (propertize (cdr pair) 'face 'shadow)))
     (if thread
-        '(("C-c C-n" . "add post") ("C-c /" . "split post") ("C-c C-a" . "attach image")
+        '(("C-c C-n" . "add post") ("C-c /" . "split post") ("C-c C-a" . "attach media")
           ("C-c C-c" . "send thread"))
-      '(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach image")
-      ("C-c C-v" . "paste image")
+      '(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach media")
+      ("C-c C-v" . "paste media")
       ("C-c C-l" . "link to @handle's post")))
     "  ")))
 
@@ -937,60 +920,59 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                                (when (> gifs 0) (if (= gifs 1) "GIF" (format "%d GIFs" gifs)))))))
         (string-join parts ", ")))))
 
-(defun chirp-compose--target-card-string ()
-  "Return a styled read-only card for the reply or quote target, or nil."
-  (when (memq chirp-compose-kind '(reply quote))
-    (let* ((bar (chirp-render-card-rail 'chirp-quote-border
-                                        'chirp-quoted-tweet-block-face))
-           (name chirp-compose--target-author-label)
-           (handle (chirp-first-nonblank chirp-compose-target-handle))
-           (heading
-            (concat
-             (when name (propertize name 'face 'chirp-quoted-tweet-face))
-             (when (and name handle) " ")
-             (if handle
-                 (propertize (concat "@" handle) 'face 'chirp-handle-face)
-               (unless name
-                 (propertize (or chirp-compose-target-id "post") 'face 'chirp-handle-face)))
-             (when chirp-compose--target-media-summary
-               (propertize (format " · %s" chirp-compose--target-media-summary)
-                           'face 'chirp-meta-face))))
-           (header-line
-            (if chirp-compose-target-url
-                (propertize heading 'pointer 'hand
-                            'keymap chirp-compose--target-link-map
-                            'help-echo (format "Click to open %s" chirp-compose-target-url))
-              heading))
-           (inner-nl (propertize "\n" 'line-height t))
-           (context (when (and (eq chirp-compose-kind 'quote) chirp-compose--parent-mention)
-                      (concat (propertize "Replying to " 'face 'chirp-meta-face)
-                              chirp-compose--parent-mention)))
-           (lines (append (delq nil (list header-line context))
-                          (and chirp-compose--target-preview (split-string chirp-compose--target-preview "\n"))))
-           (card (concat (mapconcat (lambda (line) (propertize (concat bar line) 'wrap-prefix bar))
-                                    lines inner-nl)
-                         "\n")))
-      (add-face-text-property 0 (length card) 'chirp-quoted-tweet-block-face 'append card)
-      card)))
+(defun chirp-compose--preview-lines (text)
+  "Return up to four excerpt lines from TEXT for a compose target card."
+  (when text
+    (let* ((lines (split-string text "\n" t "[ \t\r]+"))
+           (clipped (truncate-string-to-width (string-join (seq-take lines 4) "\n")
+                                              260 nil nil "…")))
+      (split-string (if (and (nth 4 lines) (not (string-suffix-p "…" clipped)))
+                        (concat clipped "…")
+                      clipped)
+                    "\n"))))
 
-(defun chirp-compose--section-label (prefix)
-  "Return a divider line with PREFIX and the draft's target handle or ID."
+(defun chirp-compose--target-card-string (tweet parent-mention)
+  "Return a styled target card for TWEET, including PARENT-MENTION if given."
+  (let* ((bar (chirp-render-card-rail 'chirp-quote-border 'chirp-quoted-tweet-block-face))
+         (name (when-let* ((author (chirp-first-nonblank (plist-get tweet :author-name))))
+                 (chirp-render-account-label author 'chirp-author-face
+                                             (plist-get tweet :author-blue-verified-p))))
+         (handle (chirp-first-nonblank chirp-compose-target-handle))
+         (heading
+          (concat
+           (when name (propertize name 'face 'chirp-quoted-tweet-face))
+           (when (and name handle) " ")
+           (if handle
+               (propertize (concat "@" handle) 'face 'chirp-handle-face)
+             (unless name
+               (propertize (or chirp-compose-target-id "post") 'face 'chirp-handle-face)))
+           (when-let* ((summary (chirp-compose--target-media-summary tweet)))
+             (propertize (format " · %s" summary) 'face 'chirp-meta-face))))
+         (header-line
+          (if chirp-compose-target-url
+              (propertize heading 'pointer 'hand
+                          'keymap chirp-compose--target-link-map
+                          'help-echo (format "Click to open %s" chirp-compose-target-url))
+            heading))
+         (context (when parent-mention
+                    (concat (propertize "Replying to " 'face 'chirp-meta-face) parent-mention)))
+         (lines (append (delq nil (list header-line context))
+                        (chirp-compose--preview-lines (plist-get tweet :text))))
+         (card (concat (mapconcat (lambda (line) (propertize (concat bar line) 'wrap-prefix bar))
+                                  lines (propertize "\n" 'line-height t))
+                       "\n")))
+    (add-face-text-property 0 (length card) 'chirp-quoted-tweet-block-face 'append card)
+    card))
+
+(defun chirp-compose--section-label (prefix parent-mention)
+  "Return the target divider with PREFIX, adding PARENT-MENTION when given."
   (let ((rule (propertize "──" 'face 'chirp-reply-rail))
         (target (if chirp-compose-target-handle
                     (propertize (concat "@" chirp-compose-target-handle) 'face 'chirp-handle-face)
                   (propertize (or chirp-compose-target-id "post") 'face 'chirp-meta-face))))
     (concat rule " " (propertize prefix 'face 'chirp-thread-reply-context-face) target
-            (when (and (eq chirp-compose-kind 'reply) chirp-compose--parent-mention)
-              (concat " and " chirp-compose--parent-mention))
+            (when parent-mention (concat " and " parent-mention))
             " " rule)))
-
-(defun chirp-compose--locked-string (text)
-  "Return a copy of TEXT marked as read-only compose chrome."
-  (let ((locked (copy-sequence text)))
-    (add-text-properties 0 (length locked)
-                         '(read-only t rear-nonsticky t field chirp-compose-info)
-                         locked)
-    locked))
 
 (defun chirp-compose--content (&optional start end)
   "Return (TEXT . FILES) between START and END, defaulting to the active post."
@@ -1007,55 +989,36 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
             (setq pos next))))
       (cons (apply #'concat (nreverse text)) (nreverse files)))))
 
-(defun chirp-compose--current-body ()
-  "Return the editable text of the active post."
-  (car (chirp-compose--content)))
-
-(defun chirp-compose--init-display ()
-  "Insert compose context around the editable draft body."
-  (when (eq chirp-compose-kind 'reply)
-    (insert (chirp-compose--locked-string
-             (concat (chirp-compose--target-card-string) "\n"
-                     (chirp-compose--section-label "↳ Replying to ") "\n\n"))))
-  (setq-local chirp-compose-body-start-marker (copy-marker (point)))
-  (when (eq chirp-compose-kind 'quote) (insert "\n"))
-  (let ((end (point)))
-    (when (eq chirp-compose-kind 'quote)
-      (insert (chirp-compose--locked-string
-               (concat "\n" (chirp-compose--section-label "Quoting ") "\n"
-                       (chirp-compose--target-card-string)))))
-    (setq-local chirp-compose-body-end-marker (copy-marker end t))))
-
-(defun chirp-compose--check-attachment (&optional file)
-  "Check that the current post has room for an image and does not contain FILE."
-  (barf-if-buffer-read-only)
-  (let ((files (cdr (chirp-compose--content))))
-    (when (>= (length files) 4)
-      (user-error "Up to 4 attached images are supported"))
-    (when (member file files)
-      (user-error "Image already attached"))))
-
-(defun chirp-compose--mime-extension (mime-type)
-  "Return a file extension for MIME-TYPE."
-  (let ((ext (chirp-mime-extension mime-type)))
-    (unless (equal ext ".svg") ext)))
+(defun chirp-compose--init-display (tweet)
+  "Insert the reply or quote context for TWEET and mark the editable body."
+  (when (memq chirp-compose-kind '(reply quote))
+    (let* ((reply (eq chirp-compose-kind 'reply))
+           (mention (when-let* ((parent (plist-get tweet :reply-to-handle)))
+                      (unless (and reply
+                                   (or (chirp-same-handle-p parent chirp-compose-target-handle)
+                                       (chirp-same-handle-p parent (chirp-backend-viewer-handle))))
+                        (propertize (concat "@" parent) 'face 'chirp-handle-face))))
+           (card (chirp-compose--target-card-string tweet (unless reply mention)))
+           (label (chirp-compose--section-label (if reply "↳ Replying to " "Quoting ")
+                                                (when reply mention)))
+           (context (propertize (if reply (concat card "\n" label "\n\n")
+                                  (concat "\n\n" label "\n" card))
+                                'read-only t 'rear-nonsticky t 'field 'chirp-compose-info)))
+      (if reply (insert context) (save-excursion (insert context)))))
+  (setq-local chirp-compose-body-start-marker (copy-marker (point))
+              chirp-compose-body-end-marker (copy-marker (point) t)))
 
 (defun chirp-compose--process-lines (program &rest args)
   "Return PROGRAM output lines for ARGS, or nil on failure."
   (with-temp-buffer
-    (let ((status (apply #'process-file program nil (current-buffer) nil args)))
+    (let ((status (apply #'process-file program nil (list (current-buffer) nil) nil args)))
       (when (and (numberp status)
                  (zerop status))
         (split-string (buffer-string) "\n" t "[ \t\r]+")))))
 
-(defun chirp-compose--first-image-type (types)
-  "Return the first image MIME type in TYPES."
-  (cl-find-if #'chirp-compose--mime-extension
-              types))
-
 (defconst chirp-compose--macos-paste-image-script
   "ObjC.import('AppKit');
-function run(argv) {
+function run() {
   var pb = $.NSPasteboard.generalPasteboard;
   var url = pb.stringForType($.NSPasteboardTypeFileURL);
   var img = url && !url.isNil() ? $.NSImage.alloc.initWithContentsOfURL($.NSURL.URLWithString(url))
@@ -1066,67 +1029,66 @@ function run(argv) {
   var rep = $.NSBitmapImageRep.imageRepWithData(tiff);
   if (!rep || rep.isNil()) { throw new Error('Could not decode image'); }
   var png = rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG, $());
-  if (!png || png.isNil() || !png.writeToFileAtomically(argv[0], true)) {
-    throw new Error('Could not write image');
-  }
+  if (!png || png.isNil()) { throw new Error('Could not encode image'); }
+  $.NSFileHandle.fileHandleWithStandardOutput.writeData(png);
 }"
   "JXA script used on macOS to save a clipboard image as PNG.")
 
-(defun chirp-compose--clipboard-image-backend ()
-  "Return a plist describing how to paste an image from the clipboard."
+(defun chirp-compose--clipboard-source ()
+  "Return a copied file path or (EXTENSION PROGRAM ARGS...) for clipboard data."
   (let (program)
     (cond
      ((eq system-type 'darwin)
-      (list :kind 'filearg :program "/usr/bin/osascript" :extension ".png"
-            :args (list "-l" "JavaScript" "-e" chirp-compose--macos-paste-image-script "--")))
+      (let* ((cmd '("/usr/bin/osascript" "-l" "JavaScript" "-e"))
+             (source (car (apply #'chirp-compose--process-lines
+                                 (append cmd '("ObjC.import('AppKit');
+var pb = $.NSPasteboard.generalPasteboard;
+var url = pb.stringForType($.NSPasteboardTypeFileURL);
+url && !url.isNil() ? ObjC.unwrap($.NSURL.URLWithString(url).path)
+  : ObjC.deepUnwrap(pb.types).join(' ');"))))))
+        (or (and source (file-name-absolute-p source) (chirp-x-media-type source) source)
+            (cl-loop for type in (and source (not (file-name-absolute-p source)) (split-string source))
+                     for mime = (pcase type
+                                  ("public.mpeg-4" "video/mp4")
+                                  ("com.apple.quicktime-movie" "video/quicktime")
+                                  ("org.webmproject.webm" "video/webm")
+                                  ("public.mpeg-2-transport-stream" "video/mp2t")
+                                  (_ type))
+                     for ext = (and (string-prefix-p "video/" mime t) (chirp-mime-extension mime))
+                     when ext return (append (list ext) cmd (list "ObjC.import('AppKit');
+function run(argv) { $.NSFileHandle.fileHandleWithStandardOutput.writeData(
+  $.NSPasteboard.generalPasteboard.dataForType(argv[0])); }" type)))
+            (append '(".png") cmd (list chirp-compose--macos-paste-image-script)))))
      ((eq system-type 'windows-nt)
       (when (setq program (executable-find "powershell.exe"))
-        (list :kind 'stdout :program program :extension ".png"
-              :args '("-NoProfile" "-NonInteractive" "-STA" "-Command"
-                      "$ErrorActionPreference = 'Stop'
+        (let ((args '("-NoProfile" "-NonInteractive" "-STA" "-Command")))
+          (or (car (apply #'chirp-compose--process-lines program
+                          (append args '("[Console]::OutputEncoding = [Text.Encoding]::UTF8
+(Get-Clipboard -Format FileDropList | Select-Object -First 1).FullName"))))
+              (append (list ".png" program) args
+                      '("$ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms
 $image = [System.Windows.Forms.Clipboard]::GetImage()
 if ($null -eq $image) { exit 1 }
 $png = New-Object System.IO.MemoryStream
 $image.Save($png, [System.Drawing.Imaging.ImageFormat]::Png)
-$png.WriteTo([Console]::OpenStandardOutput())"))))
-     ((setq program (and (getenv "WAYLAND_DISPLAY")
-                         (executable-find "wl-paste")))
-      (when-let* ((mime-type (chirp-compose--first-image-type
-                              (chirp-compose--process-lines program "--list-types"))))
-        (list :kind 'stdout
-              :program program
-              :args (list "--no-newline" "--type" mime-type)
-              :extension (chirp-compose--mime-extension mime-type))))
-     ((setq program (and (getenv "DISPLAY")
-                         (executable-find "xclip")))
-      (when-let* ((mime-type (chirp-compose--first-image-type
-                              (chirp-compose--process-lines
-                               program "-selection" "clipboard" "-t" "TARGETS" "-o"))))
-        (list :kind 'stdout
-              :program program
-              :args (list "-selection" "clipboard" "-t" mime-type "-o")
-              :extension (chirp-compose--mime-extension mime-type)))))))
-
-(defun chirp-compose--paste-image-to-file (backend file)
-  "Paste clipboard image using BACKEND into FILE."
-  (pcase (plist-get backend :kind)
-    ('stdout
-     (let ((coding-system-for-read 'binary)
-           (coding-system-for-write 'binary))
-       (with-temp-buffer
-         (set-buffer-multibyte nil)
-         (let ((status (apply #'process-file (plist-get backend :program) nil
-                              (list (current-buffer) nil) nil (plist-get backend :args))))
-           (when (and (numberp status) (zerop status) (> (buffer-size) 0))
-             (write-region nil nil file nil 'silent)
-             t)))))
-    ('filearg
-     (let ((status (apply #'process-file (plist-get backend :program) nil nil nil
-                          (append (plist-get backend :args) (list file)))))
-       (and (numberp status) (zerop status) (file-exists-p file)
-            (> (file-attribute-size (file-attributes file)) 0))))
-    (_ nil)))
+$png.WriteTo([Console]::OpenStandardOutput())"))))))
+     ((setq program (or (and (getenv "WAYLAND_DISPLAY") (executable-find "wl-paste"))
+                        (and (getenv "DISPLAY") (executable-find "xclip"))))
+      (let* ((wl (equal (file-name-nondirectory program) "wl-paste"))
+             (args (if wl '("--no-newline" "--type") '("-selection" "clipboard" "-o" "-t")))
+             (types (apply #'chirp-compose--process-lines program
+                           (if wl '("--list-types") (append args '("TARGETS"))))))
+        (or (when (member "text/uri-list" types)
+              (when-let* ((uri (cl-find-if
+                                (lambda (value) (string-prefix-p "file:///" value))
+                                (apply #'chirp-compose--process-lines program
+                                       (append args '("text/uri-list"))))))
+                (dnd-get-local-file-name uri t)))
+            (cl-loop for type in types
+                     for ext = (chirp-mime-extension type)
+                     when (and ext (not (equal ext ".svg")))
+                     return (append (list ext program) args (list type)))))))))
 
 (defun chirp-compose--cleanup-temp-attachments ()
   "Delete all temporary attachments owned by the current compose buffer."
@@ -1134,47 +1096,49 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))
     (ignore-error file-error (delete-file file)))
   (setq chirp-compose-temp-attachments nil))
 
-(defun chirp-compose--insert-image (file)
-  "Insert an editable thumbnail of FILE at point."
-  (insert (propertize "￼" 'chirp-image-file file 'rear-nonsticky t
-                      'display (or (and (display-images-p)
-                                        (create-image file nil nil :max-width 280 :max-height 144))
-                                   (format "[%s]" (file-name-nondirectory file))))))
+(defun chirp-compose--insert-attachment (file)
+  "Insert one editable attachment for FILE at point."
+  (let* ((video (string-prefix-p "video/" (chirp-x-media-type file)))
+         (preview (and (not video) (display-images-p)
+                       (create-image file nil nil :max-width 64 :max-height 32
+                                     :margin '(1 . 0)))))
+    (insert (propertize "￼" 'chirp-image-file file 'rear-nonsticky t
+                        'help-echo (file-name-nondirectory file)
+                        'display (or preview (format "[%s%s]" (if video "Video · " "")
+                                                     (file-name-nondirectory file)))))))
 
-(defun chirp-compose--attach-file (file)
-  "Validate FILE and insert it in the editable body."
-  (chirp-x-image-type file)
+;;;###autoload
+(defun chirp-compose-attach-media (file)
+  "Insert an image or video FILE at point in the current post."
+  (interactive (list (read-file-name "Attach media: " nil nil t)))
+  (barf-if-buffer-read-only)
+  (setq file (expand-file-name file))
+  (chirp-x-media-size file)
+  (let ((files (cdr (chirp-compose--content))))
+    (when (>= (length files) 4) (user-error "Up to four attachments per post"))
+    (when (member file files) (user-error "File already attached")))
   (goto-char (max chirp-compose-body-start-marker (min (point) chirp-compose-body-end-marker)))
-  (chirp-compose--insert-image file))
+  (chirp-compose--insert-attachment file))
 
-(defun chirp-compose-attach-image (path)
-  "Attach image PATH to the current draft."
-  (interactive (list (read-file-name "Attach image: " nil nil t)))
-  (let ((file (expand-file-name path)))
-    (chirp-compose--check-attachment file)
-    (chirp-compose--attach-file file)
-    (message "Attached %s" (file-name-nondirectory file))))
-
-(defun chirp-compose-paste-image ()
-  "Paste one image from the clipboard into the current draft."
+;;;###autoload
+(defun chirp-compose-paste-media ()
+  "Attach an image or video from the system clipboard to the current post."
   (interactive)
-  (chirp-compose--check-attachment)
-  (let ((backend (or (chirp-compose--clipboard-image-backend)
-                     (user-error "No clipboard image available or no supported paste backend")))
-        (dir (expand-file-name chirp-compose-temporary-directory chirp-cache-directory))
-        file)
-    (make-directory dir t)
-    (setq file (make-temp-file (expand-file-name "chirp-compose-" dir)
-                               nil (plist-get backend :extension)))
-    (unwind-protect
-        (progn
-          (unless (chirp-compose--paste-image-to-file backend file)
-            (user-error "Clipboard does not currently contain an image"))
-          (chirp-compose--attach-file file)
-          (push file chirp-compose-temp-attachments)
-          (message "Pasted %s" (file-name-nondirectory file)))
-      (unless (memq file chirp-compose-temp-attachments)
-        (ignore-error file-error (delete-file file))))))
+  (barf-if-buffer-read-only)
+  (pcase (chirp-compose--clipboard-source)
+    ((and (pred stringp) path) (chirp-compose-attach-media path))
+    (`(,ext ,program . ,args)
+     (let ((dir (expand-file-name chirp-compose-temporary-directory chirp-cache-directory)))
+       (make-directory dir t)
+       (let ((file (make-temp-file (expand-file-name "chirp-compose-" dir) nil ext))
+             (coding-system-for-write 'binary))
+         (unwind-protect
+             (let ((status (apply #'process-file program nil (list (list :file file) nil) nil args)))
+               (unless (equal status 0) (user-error "No image or video on the clipboard"))
+               (chirp-compose-attach-media file)
+               (push file chirp-compose-temp-attachments))
+           (unless (member file chirp-compose-temp-attachments) (delete-file file))))))
+    (_ (user-error "No image or video on the clipboard"))))
 
 ;;;###autoload
 (defun chirp-open-last-sent ()
@@ -1221,7 +1185,7 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))
         (frame (selected-frame))
         (session (chirp-x-session-key))
         (posts (chirp-compose--draft-posts)))
-    (unless posts (user-error "Add text or attach an image"))
+    (unless posts (user-error "Add text or attach media"))
     (when (eq chirp-compose-kind 'thread)
       (cl-loop for (text) in posts
                when (> (chirp-backend-tweet-weighted-length text)
@@ -1342,28 +1306,7 @@ When TWEET is non-nil, use it as the reply or quote target."
                   chirp-compose-kind kind
                   chirp-compose-target-id id
                   chirp-compose-target-handle (plist-get tweet :author-handle)
-                  chirp-compose--parent-mention
-                  (when-let* ((parent (plist-get tweet :reply-to-handle)))
-                    (unless (and (eq kind 'reply)
-                                 (or (chirp-same-handle-p parent chirp-compose-target-handle)
-                                     (chirp-same-handle-p parent (chirp-backend-viewer-handle))))
-                      (propertize (concat "@" parent) 'face 'chirp-handle-face)))
                   chirp-compose-target-url (plist-get tweet :url)
-                  chirp-compose--target-author-label
-                  (when-let* ((name (chirp-first-nonblank (plist-get tweet :author-name))))
-                    (chirp-render-account-label name 'chirp-author-face
-                                                (plist-get tweet :author-blue-verified-p)))
-                  chirp-compose--target-preview
-                  (when-let* ((body (plist-get tweet :text)))
-                    (let* ((lines (cl-loop for line in (split-string (string-trim body) "\n")
-                                           for cleaned = (string-trim line)
-                                           unless (string-empty-p cleaned) collect cleaned))
-                           (clipped (truncate-string-to-width (string-join (seq-take lines 4) "\n")
-                                                              260 nil nil "…")))
-                      (if (and (> (length lines) 4) (not (string-suffix-p "…" clipped)))
-                          (concat clipped "…")
-                        clipped)))
-                  chirp-compose--target-media-summary (chirp-compose--target-media-summary tweet)
                   chirp-compose--source-authors source-authors)
       (rename-buffer (pcase kind
                        ('reply (format "*chirp compose: Reply @%s*" (or chirp-compose-target-handle "?")))
@@ -1371,9 +1314,8 @@ When TWEET is non-nil, use it as the reply or quote target."
                        ('thread "*chirp compose: Thread*")
                        (_ "*chirp compose: Post*"))
                      t)
-      (chirp-compose--init-display)
-      (set-buffer-modified-p nil)
-      (goto-char chirp-compose-body-start-marker))
+      (chirp-compose--init-display tweet)
+      (set-buffer-modified-p nil))
     (setq-local chirp-compose-source-buffer source)))
 
 ;;;###autoload

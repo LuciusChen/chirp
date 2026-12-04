@@ -709,26 +709,32 @@ for POST writes, best-effort for GET reads)."
        (funcall error-fn (chirp-redact-http-error (error-message-string err)))
        nil))))
 
-(defun chirp-x-image-type (file)
-  "Validate upload FILE and return its MIME type."
-  (unless (and (file-regular-p file) (file-readable-p file))
-    (user-error "Image file is not readable: %s" file))
-  (let* ((ext (file-name-extension file))
-         (type (and ext (not (string-equal-ignore-case ext "svg"))
-                    (chirp-extension-mime ext)))
-         (size (file-attribute-size (file-attributes (file-truename file))))
-         (limit (if (equal type "image/gif") chirp-x--upload-gif-limit
-                  chirp-x--upload-image-limit)))
-    (unless type (user-error "Unsupported image format: %s" file))
-    (unless (<= 1 size limit)
-      (user-error "Image must be nonempty and at most %d MiB: %s" (/ limit 1048576) file))
-    type))
+(defun chirp-x-media-type (file)
+  "Return the upload MIME type for FILE, or nil for unsupported extensions."
+  (pcase (downcase (or (file-name-extension file) ""))
+    ("svg" nil)
+    (ext (chirp-extension-mime ext))))
 
-(defun chirp-x--file-bytes (file)
-  "Return FILE contents as an unibyte string."
+(defun chirp-x-media-size (file)
+  "Validate upload FILE and return its byte size."
+  (unless (and (file-regular-p file) (file-readable-p file))
+    (user-error "Media file is not readable: %s" file))
+  (let* ((size (file-attribute-size (file-attributes (file-truename file))))
+         (limit (pcase (chirp-x-media-type file)
+                  ((and (pred stringp) (pred (string-prefix-p "video/"))) nil)
+                  ("image/gif" chirp-x--upload-gif-limit)
+                  ('nil (user-error "Unsupported media format: %s" file))
+                  (_ chirp-x--upload-image-limit))))
+    (when (zerop size) (user-error "Empty media file: %s" file))
+    (when (and limit (> size limit))
+      (user-error "Image must be at most %d MiB: %s" (/ limit 1048576) file))
+    size))
+
+(defun chirp-x--file-bytes (file &optional start end)
+  "Read bytes from FILE between START and END as a unibyte string."
   (with-temp-buffer
     (set-buffer-multibyte nil)
-    (insert-file-contents-literally file)
+    (insert-file-contents-literally file nil start end)
     (buffer-string)))
 
 (defun chirp-x--multipart-data (media-id segment-index bytes)
@@ -755,7 +761,7 @@ MEDIA-ID identifies the upload and SEGMENT-INDEX is its zero-based part."
           (format "multipart/form-data; boundary=%s" boundary))))
 
 (cl-defun chirp-x-upload-media (file callback &key errback)
-  "Upload image FILE to X and call CALLBACK with its media ID.
+  "Upload media FILE to X and call CALLBACK with its media ID.
 
 JPEG, PNG, and WebP files may be at most 5 MiB; GIF files may be at most 15
 MiB.  ERRBACK receives setup, upload, cancellation, or asynchronous processing
@@ -767,14 +773,8 @@ failures.  No upload mutation is retried automatically."
       (error "X media upload error callback is not callable"))
     (condition-case err
         (let* ((credentials (chirp-x-credentials))
-               (media-type (chirp-x-image-type file))
-               (bytes (chirp-x--file-bytes file))
-               (file-size (length bytes))
-               (segments (if (> file-size chirp-x--upload-chunk-size)
-                             (cl-loop for start from 0 below file-size by chirp-x--upload-chunk-size
-                                      collect (substring bytes start
-                                                         (min file-size (+ start chirp-x--upload-chunk-size))))
-                           (list bytes)))
+               (media-type (chirp-x-media-type file))
+               (file-size (chirp-x-media-size file))
                (upload-url (chirp-x--rest-url 'upload "upload.json" nil))
                settled-p)
           (cl-labels
@@ -808,30 +808,36 @@ failures.  No upload mutation is retried automatically."
                                        (lambda () (check-status media-id attempt)))))
                        (_ (fail "X returned an invalid media processing state")))
                    (succeed media-id)))
-               (append-segment (media-id remaining segment-index)
-                 (if (null remaining)
+               (append-segment (media-id offset segment-index)
+                 (if (= offset file-size)
                      (chirp-x--signed-request
                       upload-url 'post (lambda (payload) (handle-processing media-id payload 0))
                       :data (chirp-x--urlencode `(("command" . "FINALIZE") ("media_id" . ,media-id)))
                       :content-type "application/x-www-form-urlencoded"
                       :credentials credentials :errback #'fail :required t)
-                   (pcase-let ((`(,body . ,content-type)
-                                (chirp-x--multipart-data media-id segment-index (car remaining))))
-                     (chirp-x--signed-request
-                      upload-url 'post
-                      (lambda (_payload) (append-segment media-id (cdr remaining) (1+ segment-index)))
-                      :data body :content-type content-type :allow-empty t
-                      :credentials credentials :errback #'fail :required t)))))
+                   (condition-case err
+                       (pcase-let* ((end (min file-size (+ offset chirp-x--upload-chunk-size)))
+                                    (chunk (chirp-x--file-bytes file offset end))
+                                    (`(,body . ,type)
+                                     (chirp-x--multipart-data media-id segment-index chunk)))
+                         (chirp-x--signed-request
+                          upload-url 'post
+                          (lambda (_) (append-segment media-id end (1+ segment-index)))
+                          :data body :content-type type :allow-empty t
+                          :credentials credentials :errback #'fail :required t))
+                     (file-error (fail (error-message-string err)))))))
             (chirp-x--signed-request
              upload-url 'post
              (lambda (payload)
                (if-let* ((raw-id (chirp-get payload "media_id_string" "media_id")))
-                   (append-segment (format "%s" raw-id) segments 0)
+                   (append-segment (format "%s" raw-id) 0 0)
                  (fail "X media INIT did not return a media ID")))
              :data (chirp-x--urlencode
                     `(("command" . "INIT") ("total_bytes" . ,(number-to-string file-size))
                       ("media_type" . ,media-type)
-                      ,@(when (equal media-type "image/gif") '(("media_category" . "tweet_gif")))))
+                      ,@(pcase media-type
+                          ((pred (string-prefix-p "video/")) '(("media_category" . "tweet_video")))
+                          ("image/gif" '(("media_category" . "tweet_gif"))))))
              :content-type "application/x-www-form-urlencoded"
              :credentials credentials :errback #'fail :required t)))
       (error

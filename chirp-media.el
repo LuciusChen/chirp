@@ -615,20 +615,23 @@ Use FALLBACK-EXT when URL has no recognizable extension."
        (not (plist-get tweet :media))
        (plist-get tweet :link-card)))
 
-(defun chirp-media-prefetch-tweet (tweet buffer)
-  "Prefetch list-view assets for TWEET in BUFFER."
+(defun chirp-media-prefetch-tweet (tweet buffer &optional quoted)
+  "Prefetch assets for TWEET in BUFFER.  QUOTED marks an embedded post."
   (when chirp-show-avatars
     (chirp-media-prefetch-avatar (plist-get tweet :author-avatar-url) buffer))
-  (when chirp-show-tweet-media
-    (dolist (media (plist-get tweet :media))
-      (chirp-media-prefetch-media media buffer))
-    (when-let* ((cover (plist-get tweet :article-cover-url)))
-      (chirp-media-prefetch-file cover "media" "jpg" (chirp-media--prefetch-callback buffer)))
-    (when-let* ((image (plist-get (chirp-media-tweet-link-card tweet) :image-url)))
-      (chirp-media-prefetch-file image "media" "jpg"
-                                 (chirp-media--prefetch-callback buffer))))
-  (when-let* ((quoted (plist-get tweet :quoted-tweet)))
-    (chirp-media-prefetch-tweet quoted buffer)))
+  (let ((notification (and buffer (eq (car-safe (buffer-local-value 'chirp--timeline-kind buffer))
+                                       'notifications))))
+    (when (and chirp-show-tweet-media (not (and notification quoted)))
+      (let ((media (plist-get tweet :media)))
+        (dolist (item (if notification (seq-take media 1) media))
+          (chirp-media-prefetch-media item buffer)))
+      (when-let* ((cover (plist-get tweet :article-cover-url)))
+        (chirp-media-prefetch-file cover "media" "jpg" (chirp-media--prefetch-callback buffer)))
+      (when-let* ((image (plist-get (chirp-media-tweet-link-card tweet) :image-url)))
+        (chirp-media-prefetch-file image "media" "jpg" (chirp-media--prefetch-callback buffer)))))
+  (when-let* ((quote (plist-get tweet :quoted-tweet))
+              ((not (chirp-post-deleted-p quote))))
+    (chirp-media-prefetch-tweet quote buffer t)))
 
 (defun chirp-media-prefetch-article-body (tweet buffer)
   "Load the inline images of TWEET when its full article is shown in BUFFER."
@@ -765,16 +768,17 @@ For an ARTICLE cover, badge the lower left corner when it fits."
         (svg-text svg label :x 7 :y (- height 7) :fill "white"
                   :font-family "monospace" :font-size size)))))
 
-(defun chirp-media--thumbnail-svg-image (file media cover-size)
-  "Render FILE as a rounded thumbnail for MEDIA, or nil if unavailable.
-COVER-SIZE gives the exact dimensions of an article cover."
+(defun chirp-media--thumbnail-svg-image (file media size article &optional square)
+  "Render FILE as a rounded thumbnail for MEDIA, with optional exact SIZE.
+When ARTICLE is non-nil, show the article badge.  SQUARE leaves the space
+below a square crop transparent."
   (when (and (display-images-p) (image-type-available-p 'svg))
     (condition-case nil
         (let* ((video (chirp-media-video-like-p media))
                (meta-w (plist-get media :width))
                (meta-h (plist-get media :height))
                (size (cond
-                      (cover-size)
+                      (size)
                       ((and (integerp meta-w) (> meta-w 0)
                             (integerp meta-h) (> meta-h 0))
                        (chirp-media--thumbnail-dimensions
@@ -794,12 +798,14 @@ COVER-SIZE gives the exact dimensions of an article cover."
                          (dark-p (eq (frame-parameter nil 'background-mode) 'dark))
                          (duration (and video (plist-get media :duration-ms)))
                          (sig (chirp-media--file-signature file))
-                         (key (and sig (list sig w h dark-p video duration (and cover-size t)))))
+                         (crop-h (if square w h))
+                         (key (and sig (list sig w h crop-h dark-p video duration (and article t)))))
               (or (and key (gethash key chirp-media--thumbnail-cache))
-                  (let* ((svg (chirp-media--rounded-thumbnail-svg file w h cover-size)))
+                  (let* ((svg (chirp-media--rounded-thumbnail-svg file w crop-h article)))
+                    (dom-set-attribute svg 'height h)
                     (when video
-                      (chirp-media--draw-play-button svg w h "rgba(0,0,0,0.5)" "rgba(255,255,255,0.85)")
-                      (chirp-media--draw-video-duration svg w h duration))
+                      (chirp-media--draw-play-button svg w crop-h "rgba(0,0,0,0.5)" "rgba(255,255,255,0.85)")
+                      (chirp-media--draw-video-duration svg w crop-h duration))
                     (let ((desc (svg-image svg :scale 1.0 :ascent 'center :width w :height h)))
                       (if key
                           (chirp-cache-put key desc chirp-media--thumbnail-cache 128)
@@ -884,9 +890,10 @@ COVER-SIZE gives the exact dimensions of an article cover."
       (or (chirp-media--circular-avatar-image file px)
           (chirp-media--scaled-image file px px)))))
 
-(defun chirp-media-thumbnail-image (media &optional cover-size)
+(defun chirp-media-thumbnail-image (media &optional cover-size crop-size)
   "Return a thumbnail descriptor for MEDIA.
-For an article cover, COVER-SIZE gives its displayed width and height."
+COVER-SIZE sizes an article cover.  CROP-SIZE gives the (WIDTH . HEIGHT)
+canvas for a square of side WIDTH, leaving extra rows transparent."
   (let* ((photo (equal (plist-get media :type) "photo"))
          (url (plist-get media :url))
          (thumb-url (and photo (if cover-size url (chirp-media--photo-thumbnail-url url))))
@@ -901,12 +908,12 @@ For an article cover, COVER-SIZE gives its displayed width and height."
                  (if chirp-media-render-from-cache-only (chirp-media--cached-video-preview-file media)
                    (chirp-media-video-thumbnail-file media))))))
     (when file
-      (let ((article-size (and photo cover-size)))
-        (or (chirp-media--thumbnail-svg-image file media article-size)
+      (let ((size (or crop-size (and photo cover-size))))
+        (or (chirp-media--thumbnail-svg-image file media size cover-size crop-size)
             (chirp-media--scaled-image
-             file (or (car article-size)
+             file (or (car size)
                       (max 1 (round (* chirp-media-thumbnail-size chirp-media--thumbnail-max-aspect))))
-             (or (cdr article-size) chirp-media-thumbnail-size)))))))
+             (or (cdr size) chirp-media-thumbnail-size)))))))
 
 (defun chirp-media-view-image (media)
   "Return a large image descriptor for MEDIA."

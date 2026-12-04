@@ -118,29 +118,29 @@ After two idle seconds in a focused For You, Following, topic, list, or communit
 
 ### Composing
 
-Drafts open below your timeline. When you reply to a reply, the draft shows its author and the account they replied to. When you quote a reply, the preview shows who the quoted post was replying to. Sending or cancelling restores the previous window layout. An image-only post can have an empty body. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
+Drafts open below your timeline. When you reply to a reply, the draft shows its author and the account they replied to. When you quote a reply, the preview shows who the quoted post was replying to. Sending or cancelling restores the previous window layout. Pasting or attaching media inserts it at the cursor. Keep typing after it, or press Backspace to remove it. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
 
-Use `C-x 0` to put a draft aside. Press `c` or `x n` to resume your account's post or thread draft. For a reply or quote, press `r` or `Q` on the same post. Text, images, and point stay where you left them.
+Use `C-x 0` to put a draft aside. Press `c` or `x n` to resume your account's post or thread draft. For a reply or quote, press `r` or `Q` on the same post. Text, attachments, and point stay where you left them.
 
-Open a thread draft with `x n`. Each post has its own text and images. The mode line shows the current post’s character count and, for multiple posts, its position in the thread. Use `C-c C-n` to add a post below the current one, or `C-c /` to split its text to fit. Existing images stay with the first part. Publish the full thread with `C-c C-c`. Empty sections are skipped. If sending fails, the draft keeps the unconfirmed posts for retry.
+Open a thread draft with `x n`. Each post has its own text and attachments. The mode line shows the current post’s character count and, for multiple posts, its position in the thread. Use `C-c C-n` to add a post below the current one, or `C-c /` to split its text to fit. Existing attachments stay with the first part. Delete a divider to join two posts. Publish the full thread with `C-c C-c`. Empty sections are skipped. If sending fails, the draft keeps the unconfirmed posts for retry.
 
 ![Compose buffer showing a quote draft below the timeline](screenshots/compose.png)
 
 | Key | Action |
 | --- | --- |
-| `C-c C-a` | Insert an image at point (up to four per post). Delete it like text. |
-| `C-c C-v` | Paste a clipboard image using Windows PowerShell, AppKit on macOS, `wl-paste` on Wayland, or `xclip` on X11. |
+| `C-c C-a` | Attach a JPEG (including progressive JPEG), PNG, GIF, WebP, BMP, TIFF, MP4, MOV, WebM, or MPEG-TS file with `chirp-compose-attach-media` (up to four attachments per post). Delete an attachment like text. |
+| `C-c C-v` | Use `chirp-compose-paste-media` to paste a clipboard image, video data on macOS, or a media file copied in Finder, Explorer, or a Linux file manager. On Wayland this uses `wl-paste`, and on X11 it uses `xclip`. |
 | `M-TAB` (also `TAB` with `tab-always-indent` set to `complete`) | After `@` and two characters, match visible authors first and search X by name or handle, including accounts you don’t follow. Each row shows the account’s display name. Select a row to insert its `@handle`. X results are cached for five minutes across drafts. |
 | `C-c C-l` | On an `@handle`, choose a post by that account, newest first. The list shows short excerpts. Toggle the highlighted post’s full text with `C-c C-p`. Selecting a post replaces the mention with its URL. |
 | `C-c C-c` | Send in the background. From a Chirp view, `x v` opens the confirmed post. |
 | `C-c C-o` | Open your profile to check whether a post appeared before retrying. |
-| `C-c C-k` | Cancel the draft. Chirp asks before discarding text or images. |
+| `C-c C-k` | Cancel the draft. Chirp asks before discarding text or attachments. |
 
 If sending fails, Chirp keeps the draft and its attachments. Use `C-x b` and the buffer name in the error message to return to it.
 
 ## Notifications
 
-Press `i` to read activity and `TAB` to switch between All, Verified, and Mentions. Each notification uses the timeline’s entry separator. Likes and follows show an icon beside the actors’ avatars, with the message and time below. To receive desktop alerts, enable polling:
+Press `i` to read activity and `TAB` to switch between All, Verified, and Mentions. Each notification uses the timeline’s entry separator. Likes, reposts, and follows show an icon beside the actors’ avatars, with the message and time below. The thumbnail shows the post’s first attachment. Quoted posts show their text and links. Click the thumbnail or press `RET` on notification text to open the post. Press `m` on the thumbnail to open the media. To receive desktop alerts, enable polling:
 
 ```elisp
 (chirp-notifications-mode 1)

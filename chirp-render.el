@@ -1002,6 +1002,7 @@ A nil AVATAR-SIZE leaves PREFIX unchanged."
 Return nil for activity kinds that use a text heading."
   (when-let* ((icon (assoc kind
                            '(("like" "♥" "M12 21 C10 19 2 14 2 8 C2 2 9 1 12 6 C15 1 22 2 22 8 C22 14 14 19 12 21 Z")
+                             ("retweet" "⇄" "M6 3L0 9h4.5v7a4 4 0 0 0 4 4H13l-2.5-2.5h-2a1.5 1.5 0 0 1-1.5-1.5V9h4z M18 21l6-6h-4.5V8a4 4 0 0 0-4-4H11l2.5 2.5h2A1.5 1.5 0 0 1 17 8v7h-4z")
                              ("follow" "+" "M12 2a4.5 4.5 0 1 0 0 9a4.5 4.5 0 1 0 0-9z M3 22a9 10 0 0 1 18 0z"))))
               (glyph (propertize (cadr icon) 'face face)))
     (if (and (display-images-p) (image-type-available-p 'svg))
@@ -1181,7 +1182,7 @@ When COMPACTP is non-nil, omit alt text and make a missing video actionable."
                       chirp-media-index ,index
                       chirp-media-list ,media-list
                       pointer hand
-                      help-echo "RET: open media  D: download  o: open in browser")))
+                      help-echo "RET: open  m: open media  D: download  o: open in browser")))
 
 (defun chirp-render--narrowest-window-spec (windows)
   "Return `(UNIT . WIDTH)' for WINDOWS (`px' when graphical, `cols' for TTY)."
@@ -1474,6 +1475,64 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
          (insert "\n\n")
          (chirp-render-indent start (point) prefix))))))
 
+(defconst chirp-render--notification-thumbnail-size 67
+  "Side length in pixels of a notification media thumbnail.")
+
+(defun chirp-render--notification-slices (start end size)
+  "Measure visual rows from START to END for a square thumbnail of side SIZE."
+  (let* ((window (or (get-buffer-window (current-buffer) t) (selected-window)))
+         (char-width (frame-char-width (window-frame window)))
+         (cols (- (/ (float (- (window-body-width window t) size)) char-width) 2))
+         (height 0) rows)
+    (when-let* ((width (chirp-render--media-grid-max-width nil)))
+      (chirp-render--record-fit width width width))
+    (goto-char start)
+    (while (and (< (point) end) (< height size))
+      (let* ((bol (point))
+             (eol (line-end-position))
+             (pos (save-restriction
+                    (narrow-to-region bol end)
+                    (vertical-motion (cons (max 1 cols) 0) window)
+                    (min eol (max (1+ bol) (point)))))
+             (next (if (= pos eol) (1+ pos) pos))
+             (row (buffer-substring bol pos))
+             (metrics (chirp-render--rendered-thumbnail-row-metrics row 1 window)))
+        (goto-char (min end next))
+        (when metrics
+          (let ((h (if (>= next end) (max (car metrics) (- size height)) (car metrics))))
+            (push (list pos height h (cdr metrics) (< pos eol)) rows)
+            (cl-incf height h)))))
+    (when (>= height size) rows)))
+
+(defun chirp-render-insert-notification-thumbnail (media-list start)
+  "Tile the first item in MEDIA-LIST beside existing rows from START to point."
+  (when-let* ((media (car media-list)))
+    (let ((end (point)) (size chirp-render--notification-thumbnail-size))
+      (save-excursion
+        (if-let* ((rows (and chirp-show-tweet-media (display-images-p)
+                             (chirp-render--notification-slices start end size)))
+                  (height (+ (nth 1 (car rows)) (nth 2 (car rows))))
+                  (image (chirp-media-thumbnail-image media nil (cons size height))))
+            ;; Work backwards so inserting a slice preserves earlier positions.
+            (pcase-dolist (`(,pos ,y ,h ,ascent ,wrap) rows)
+              (goto-char pos)
+              (let ((prefix (get-text-property pos 'wrap-prefix)))
+                (insert (propertize " " 'display `(space :align-to (- right 1 (,size)))))
+                (insert-image (cons 'image (plist-put (copy-sequence (cdr image)) :ascent ascent))
+                              " " nil (list 0 y size h))
+                (chirp-render--mark-media-region (1- (point)) (point) media media-list 0)
+                (when wrap (insert (propertize "\n" 'line-prefix prefix)) (backward-char))
+                (when (< (+ y h) height)
+                  (remove-text-properties (point) (1+ (point)) '(line-spacing nil))
+                  (put-text-property (point) (1+ (point)) 'line-height t))))
+          (goto-char start)
+          (end-of-line)
+          (insert " ")
+          (let ((from (point)))
+            (insert (propertize (chirp-render--media-placeholder-text media t)
+                                'face 'chirp-media-placeholder-face))
+            (chirp-render--mark-media-region from (point) media media-list 0)))))))
+
 (defun chirp-render--insert-mention-handle (handle)
   "Insert clickable @HANDLE with profile navigation properties."
   (let ((tag (format "@%s" (string-remove-prefix "@" handle))))
@@ -1513,6 +1572,7 @@ when it is `none', omit the trailing blank line as well (e.g. before a
 fused section divider)."
   (let* ((start (point))
          (outer-prefix prefix)
+         (notification (stringp show-reply-context))
          (avatar-size (chirp-render--author-avatar-size))
          (prefix (chirp-render--author-prefix avatar-size outer-prefix))
          (author (plist-get tweet :author-name))
@@ -1550,7 +1610,7 @@ fused section divider)."
             (insert (propertize "replying to " 'face 'chirp-thread-reply-context-face))
             (chirp-render--insert-mention-handle target)
             (insert "\n"))
-        (when (stringp show-reply-context)
+        (when notification
           (chirp-render--insert-face-text show-reply-context 'chirp-thread-reply-context-face))))
     (chirp-render--insert-tweet-body tweet (and expanded 'full))
     (if (and expanded (chirp-tweet-article-body tweet))
@@ -1558,7 +1618,8 @@ fused section divider)."
       (chirp-render--insert-article-card tweet prefix))
     (when-let* ((card (chirp-media-tweet-link-card tweet)))
       (chirp-render--insert-link-card card prefix))
-    (chirp-render-insert-media-strip (plist-get tweet :media) prefix)
+    (unless notification
+      (chirp-render-insert-media-strip (plist-get tweet :media) prefix))
     (when-let* ((quoted (plist-get tweet :quoted-tweet))
                 ((not (chirp-post-deleted-p quoted)))
                 (bounds
@@ -1567,17 +1628,22 @@ fused section divider)."
                   (lambda (quoted-prefix)
                     (chirp-render--insert-quoted-header quoted)
                     (chirp-render--insert-tweet-body quoted (if (chirp--tweet-expanded-p quoted) 'full 'quote))
-                    (chirp-render--insert-article-card quoted quoted-prefix t)
-                    (chirp-render-insert-media-strip (plist-get quoted :media) quoted-prefix)
-                    (when-let* ((qcard (chirp-media-tweet-link-card quoted)))
-                      (chirp-render--insert-link-card qcard quoted-prefix t))))))
+                    (let ((chirp-show-tweet-media (and chirp-show-tweet-media (not notification))))
+                      (chirp-render--insert-article-card quoted quoted-prefix t)
+                      (unless notification
+                        (chirp-render-insert-media-strip (plist-get quoted :media) quoted-prefix))
+                      (when-let* ((qcard (chirp-media-tweet-link-card quoted)))
+                        (chirp-render--insert-link-card qcard quoted-prefix t)))))))
       (put-text-property (car bounds) (cdr bounds) 'chirp-subentry-item quoted))
-    (setq meta-start (point))
-    (chirp-render--insert-actions tweet)
-    (insert "\n")
     (chirp-render-indent start (point) prefix)
     ;; The avatar is content on the header line and a gutter on its wraps.
     (put-text-property header-start (1+ header-start) 'line-prefix outer-prefix)
+    (when notification
+      (chirp-render-insert-notification-thumbnail (plist-get tweet :media) header-start))
+    (setq meta-start (point))
+    (chirp-render--insert-actions tweet)
+    (insert "\n")
+    (chirp-render-indent meta-start (point) prefix)
     (unless (eq separator 'none)
       (if (and separator (not (memq thread-role '(ancestor focus))))
           (chirp-render-insert-entry-separator outer-prefix)
