@@ -434,15 +434,22 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
       (let ((repeat-author '(:kind tweet :id "202" :author-handle "DingYi"
                              :reply-to-id "201" :conversation-id "200"))
             (latest-reply (plist-put (copy-sequence reply) :id "203"))
-            (detached (plist-put (copy-sequence reply) :id "204")))
+            (detached (plist-put (copy-sequence reply) :id "204"))
+            requested)
+        ;; The timeline omitted DingYi's post between the root and the reply.
+        (setq reply (plist-put reply :reply-to-id "199"))
         (chirp-render-insert-tweet-list (list parent reply repeat-author))
         (chirp-render-insert-tweet-list (list latest-reply '(:id "300" :kind tweet) detached)
                                         repeat-author)
-        (dolist (pair (list (cons (plist-get reply :id) "200")
-                            '("203" . "202") '("204" . nil)))
+        (dolist (pair '(("203" . "202") ("204" . nil)))
           (goto-char (chirp-entry-position-by-id (car pair)))
           (back-to-indentation)
-          (should (equal (get-text-property (point) 'chirp-reply-parent-id) (cdr pair))))))))
+          (should (equal (chirp-reply-parent-id-at-point) (cdr pair))))
+        (goto-char (chirp-entry-position-by-id (plist-get reply :id)))
+        (cl-letf (((symbol-function 'chirp-backend-thread)
+                   (lambda (target &rest _) (setq requested target))))
+          (call-interactively (key-binding (kbd "RET"))))
+        (should (equal requested "199"))))))
 
 (ert-deftest chirp-render-thread-focus-renders-full-article-body-and-images ()
   "Thread focus rendering should include full article text and inline images."

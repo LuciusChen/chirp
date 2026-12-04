@@ -949,8 +949,8 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
               "\n"))))
 
 (defun chirp-render--insert-list-reply-context (tweet reply-parent)
-  "Link TWEET to REPLY-PARENT shown earlier in the view."
-  (let ((parent-id (plist-get reply-parent :id))
+  "Link to TWEET's parent, using REPLY-PARENT for missing metadata."
+  (let ((parent-id (or (plist-get tweet :reply-to-id) (plist-get reply-parent :id)))
         (handle (or (plist-get tweet :reply-to-handle)
                     (plist-get reply-parent :author-handle))))
     (when parent-id
@@ -1662,14 +1662,14 @@ THREAD-ROLES is an alist mapping tweet objects to `ancestor' or `focus'."
   (let ((items
          (cl-loop for tweet in tweets
                   for role = (cdr (assq tweet thread-roles))
-                  for key = (or (plist-get tweet :reply-to-id)
-                                (when-let* ((conversation (plist-get tweet :conversation-id))
-                                            (handle (plist-get tweet :reply-to-handle)))
-                                  (cons conversation (downcase handle))))
-                  for parent = (and key (gethash key chirp-render--reply-parents))
+                  for reply-id = (plist-get tweet :reply-to-id)
+                  for parent = (or (gethash reply-id chirp-render--reply-parents)
+                                   (when-let* ((conversation (plist-get tweet :conversation-id))
+                                               (handle (plist-get tweet :reply-to-handle)))
+                                     (gethash (cons conversation (downcase handle))
+                                              chirp-render--reply-parents)))
                   for direct-focus = (and focus-id (not role)
-                                          (or (equal (plist-get tweet :reply-to-id) focus-id)
-                                              (and parent (equal (plist-get parent :id) focus-id))))
+                                          (equal (or reply-id (plist-get parent :id)) focus-id))
                   for grouped = (and parent (not role) (not direct-focus))
                   do (unless parent (clrhash chirp-render--reply-parents))
                   do (chirp-render--index-parent tweet chirp-render--reply-parents)

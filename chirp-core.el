@@ -972,15 +972,11 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
   (chirp--text-property-at-point 'chirp-reply-parent-id))
 
 (defun chirp-open-reply-parent-at-point ()
-  "Jump to the visible parent tweet referenced at point."
+  "Jump to the parent post at point or open its thread."
   (interactive)
   (if-let* ((parent-id (chirp-reply-parent-id-at-point)))
       (or (chirp-goto-entry-id parent-id)
-          (let ((entry (chirp-entry-at-point)))
-            (when (eq (plist-get entry :kind) 'tweet)
-              (chirp-thread-open entry parent-id)
-              t))
-          (user-error "No parent tweet available at point"))
+          (chirp-thread-open parent-id))
     (user-error "No reply parent available at point")))
 
 (defun chirp-show-error (buffer title refresh message)
