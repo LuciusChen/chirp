@@ -4,6 +4,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Copy a link from a post or its website card with `C-u y`. Plain `y` always copies the post URL.
+
 - Align follow and like notifications, with the activity icon beside the avatars, the time after the message, and the same divider as posts.
 
 - Reuse one thread buffer per account when opening posts and replies.

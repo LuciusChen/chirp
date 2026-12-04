@@ -324,7 +324,7 @@ their accent bar visible on hover."
     (add-text-properties
      start end
      `(chirp-link-url ,url pointer hand
-                      help-echo "RET, Mouse-1 or o: open in browser"
+                      help-echo "RET, Mouse-1 or o: open in browser; C-u y: copy link"
                       ,@(unless no-mouse-face '(mouse-face highlight))))))
 
 (defun chirp-render--mark-author-region (start end handle)

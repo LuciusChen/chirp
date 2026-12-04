@@ -1413,14 +1413,16 @@ When TWEET is non-nil, use it as the reply or quote target."
   (interactive)
   (chirp-compose-open 'quote (chirp-actions--tweet-at-point)))
 
-(defun chirp-copy-url-at-point ()
-  "Copy the canonical URL of the current tweet."
-  (interactive)
-  (if-let* ((url (car (chirp-tweet-candidate-urls (chirp-actions--tweet-at-point)))))
+(defun chirp-copy-url-at-point (&optional link)
+  "Copy the current tweet's URL, or the link at point with prefix argument LINK."
+  (interactive "P")
+  (if-let* ((url (if link
+                     (chirp--text-property-at-point 'chirp-link-url)
+                   (car (chirp-tweet-candidate-urls (chirp-actions--tweet-at-point))))))
       (progn
         (kill-new url)
         (message "Copied %s" url))
-    (user-error "Current tweet has no canonical URL")))
+    (user-error (if link "No link at point" "Current tweet has no canonical URL"))))
 
 (defun chirp-actions--list-target-handle ()
   "Return the target handle at point for list membership, or nil."
@@ -1688,7 +1690,7 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
      :inapt-if (lambda () (not (chirp-media-target-at-point))))
     ("D" "Download media" chirp-media-download-at-point
      :inapt-if (lambda () (not (chirp-media-target-at-point))))
-    ("y" "Copy URL" chirp-copy-url-at-point
+    ("y" "Copy post URL (C-u: link)" chirp-copy-url-at-point
      :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
                             (not (and (eq (plist-get entry :kind) 'tweet)
                                       (car (chirp-tweet-candidate-urls entry)))))))

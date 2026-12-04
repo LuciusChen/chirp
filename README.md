@@ -94,7 +94,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `t` | Translate the post inline. |
 | `a` / `f` | Open the author's profile / follow, unfollow, or cancel a follow request. |
 | `m` / `D` | Open the first media item / download the item at point or choose one from the post. |
-| `y` / `o` | Copy the post URL / open the item in your browser. |
+| `y` / `C-u y` / `o` | Copy the post URL / copy the link under point (including website cards) / open in browser. |
 | `x +` / `x C-u +` | Add or remove the author or @mention at point from one of your lists. |
 | `x g e` | Edit the name, description, or visibility of a list you own. |
 | `x k` / `x d` | Block or unblock the author / delete your own post (both ask for confirmation). |
