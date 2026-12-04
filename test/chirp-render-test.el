@@ -14,6 +14,8 @@
 (require 'chirp-render)
 (require 'chirp-thread)
 
+(defvar image-types)
+
 (defun chirp-test--face-member-p (face value)
   "Return non-nil when FACE appears in text property VALUE."
   (or (eq value face)
