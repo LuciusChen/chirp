@@ -4,6 +4,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Keep the saved session, filter rules, and clipboard attachments under `chirp-cache-directory` when you move it.
+
 - Keep replies grouped with the conversation when the timeline skips a post by the same author.
 
 - Copy a link from a post or its website card with `C-u y`. Plain `y` always copies the post URL.

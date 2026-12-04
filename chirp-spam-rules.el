@@ -65,9 +65,9 @@ filters and timeline mutes."
   :type '(repeat (choice string (repeat string)))
   :group 'chirp)
 
-(defcustom chirp-thread-spam-rules-file
-  (locate-user-emacs-file "chirp/spam-rules.txt")
+(defcustom chirp-thread-spam-rules-file "spam-rules.txt"
   "File containing persistent user content filters.
+Relative paths are resolved under `chirp-cache-directory'.
 
 Use `chirp-thread-edit-spam-rules' to edit both scopes as plain text.
 The file stores content mutes one per line.  Leading # chirp-reply
@@ -217,7 +217,7 @@ Existing `@handle' rules continue to match locally."
 (defun chirp-spam-rules--matchers ()
   "Return compiled reply filters and content mutes for the current settings."
   (let* ((file (and chirp-thread-spam-rules-file
-                    (expand-file-name chirp-thread-spam-rules-file)))
+                    (expand-file-name chirp-thread-spam-rules-file chirp-cache-directory)))
          (attrs (and file (file-attributes file)))
          (key (list file (file-attribute-modification-time attrs)
                     (file-attribute-size attrs) chirp-thread-spam-keywords)))
@@ -333,7 +333,7 @@ Existing `@handle' rules continue to match locally."
   (unless (and (stringp chirp-thread-spam-rules-file)
                (not (string-empty-p chirp-thread-spam-rules-file)))
     (user-error "No content rules file is configured"))
-  (let ((file (expand-file-name chirp-thread-spam-rules-file)))
+  (let ((file (expand-file-name chirp-thread-spam-rules-file chirp-cache-directory)))
     (make-directory (file-name-directory file) t)
     (with-current-buffer (find-file-noselect file)
       (unless (derived-mode-p 'chirp-spam-rules--mode)

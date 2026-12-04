@@ -41,7 +41,7 @@ Other browsers can also supply a request copied as cURL or its `Cookie` header. 
 Chirp checks credentials in this order:
 
 1. The environment variables `TWITTER_AUTH_TOKEN` and `TWITTER_CT0`. Unset both to switch away from that account.
-2. `chirp-x-auth-file`, normally `~/.emacs.d/chirp/auth.json`. Chirp sets file mode `0600` on macOS and Linux. `M-x chirp-logout` removes this file.
+2. `chirp-x-auth-file`, normally `auth.json` under `chirp-cache-directory`. Chirp sets file mode `0600` on macOS and Linux. `M-x chirp-logout` removes this file.
 3. `auth-source` entries for host `x.com` with users `auth_token` and `ct0`.
 
 ## Commands
@@ -173,7 +173,7 @@ Press `x s m` on a post to add a mute (selected text or a link domain prefills t
 | `/regexp/` | An Emacs regular expression. |
 | `@handle` | Legacy/Lisp-only author handle match. |
 
-`chirp-thread-spam-rules-file` defaults to `~/.emacs.d/chirp/spam-rules.txt`. It stores personal mutes and your edits to the built-in reply rules. You can also set `chirp-thread-spam-keywords` in Lisp, for example `'("check my bio" ("offer" "DM me"))`. A nested list requires every fragment. Set the option to `nil` to disable both filters and mutes. After an external edit, refresh the view with `g` or use `M-x revert-buffer` in the rules editor.
+`chirp-thread-spam-rules-file` defaults to `spam-rules.txt` under `chirp-cache-directory`. It stores personal mutes and your edits to the built-in reply rules. You can also set `chirp-thread-spam-keywords` in Lisp, for example `'("check my bio" ("offer" "DM me"))`. A nested list requires every fragment. Set the option to `nil` to disable both filters and mutes. After an external edit, refresh the view with `g` or use `M-x revert-buffer` in the rules editor.
 
 To suggest a new built-in rule, see the [default patterns](chirp-spam-rules.el) and the [submission form](https://github.com/LuciusChen/chirp/issues/new?template=spam-rule.yml).
 
@@ -194,6 +194,7 @@ Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blo
 | `chirp-show-premium-badges` | `t` | Show a blue verification badge beside the account name (`✪` in text mode). |
 | `chirp-show-avatars` / `chirp-show-tweet-media` | `t` / `t` | Show avatars and media thumbnails independently. |
 | `chirp-media-strip-max-width` | `540` | Maximum width of a thumbnail row in pixels. |
+| `chirp-cache-directory` | `~/.emacs.d/chirp/` | Stores the saved session, filter rules, clipboard attachments, and media cache. To relocate them, move the directory and set this option to its new path. |
 | `chirp-media-cache-max-bytes` | `268435456` | Maximum media disk cache size (256 MiB) before oldest files are pruned (`nil` disables pruning). |
 | `chirp-link-card-max-per-tweet` | `1` | Set to `0` to show only inline links for websites. |
 | `chirp-video-player-command` / `chirp-video-player-window-size` | `mpv` if found / `nil` | Choose the player (`nil` opens the browser) and initial mpv size, e.g. `'(1280 . 720)`. |

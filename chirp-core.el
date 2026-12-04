@@ -54,6 +54,11 @@
   "Browse X/Twitter from Emacs."
   :group 'applications)
 
+(defcustom chirp-cache-directory (locate-user-emacs-file "chirp/")
+  "Directory for Chirp's saved session, content rules, and cached media."
+  :type 'directory
+  :group 'chirp)
+
 (defcustom chirp-translation-language "zh"
   "Target language code for manual and automatic tweet translations."
   :type 'string

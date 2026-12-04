@@ -27,9 +27,9 @@
 (declare-function chirp-profile "chirp" (handle))
 (declare-function chirp-logout "chirp" ())
 
-(defvar chirp-compose-temporary-directory
-  (expand-file-name "compose/" (locate-user-emacs-file "chirp/"))
-  "Directory used for temporary clipboard image attachments.")
+(defvar chirp-compose-temporary-directory "compose/"
+  "Directory used for temporary clipboard attachments.
+Relative paths are resolved under `chirp-cache-directory'.")
 
 (defvar-local chirp-compose-kind nil
   "Compose action kind for the current Chirp compose buffer.")
@@ -1161,7 +1161,7 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))
   (chirp-compose--check-attachment)
   (let ((backend (or (chirp-compose--clipboard-image-backend)
                      (user-error "No clipboard image available or no supported paste backend")))
-        (dir (file-name-as-directory (expand-file-name chirp-compose-temporary-directory)))
+        (dir (expand-file-name chirp-compose-temporary-directory chirp-cache-directory))
         file)
     (make-directory dir t)
     (setq file (make-temp-file (expand-file-name "chirp-compose-" dir)

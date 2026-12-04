@@ -21,12 +21,6 @@
 
 (declare-function image-size "image.c" (spec &optional pixels frame))
 
-(defcustom chirp-cache-directory
-  (locate-user-emacs-file "chirp/")
-  "Directory used for cached Chirp media files."
-  :type 'directory
-  :group 'chirp)
-
 (defcustom chirp-media-cache-max-bytes (* 256 1024 1024)
   "Maximum total size in bytes kept under `chirp-cache-directory', or nil.
 When exceeded, Chirp lazily removes the oldest cached media files."

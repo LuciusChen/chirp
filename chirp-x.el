@@ -54,10 +54,9 @@
 (defconst chirp-x--auth-schema-version 1
   "Schema version written to `chirp-x-auth-file'.")
 
-(defcustom chirp-x-auth-file
-  (locate-user-emacs-file "chirp/auth.json")
+(defcustom chirp-x-auth-file "auth.json"
   "Private file storing Chirp's X session cookies.
-
+Relative paths are resolved under `chirp-cache-directory'.
 `chirp-login' creates this file with owner-only permissions on macOS and Linux."
   :type 'file
   :group 'chirp-x)
@@ -175,7 +174,7 @@ Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
 (defun chirp-x--read-auth-file ()
   "Return (AUTH-TOKEN . CT0) from `chirp-x-auth-file', or nil when unavailable."
   (when-let* (((stringp chirp-x-auth-file))
-              (file (expand-file-name chirp-x-auth-file))
+              (file (expand-file-name chirp-x-auth-file chirp-cache-directory))
               (attrs (file-attributes file)))
     (let ((sig (list file
                      (file-attribute-modification-time attrs)
@@ -212,7 +211,7 @@ Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
   "Validate and atomically write AUTH-TOKEN and CT0 to `chirp-x-auth-file'."
   (unless (chirp-x--session-cookie-values-valid-p auth-token ct0)
     (user-error "Invalid X session cookies"))
-  (let* ((file (expand-file-name chirp-x-auth-file))
+  (let* ((file (expand-file-name chirp-x-auth-file chirp-cache-directory))
          (directory (file-name-directory file))
          temporary)
     (make-directory directory t)
@@ -241,7 +240,7 @@ Each entry has the form `(TOGGLE-NAME . VALUE)', where VALUE is t or
 (defun chirp-x-clear-credentials ()
   "Remove `chirp-x-auth-file' when present and clear cached transaction state."
   (let ((file (and (stringp chirp-x-auth-file)
-                   (expand-file-name chirp-x-auth-file))))
+                   (expand-file-name chirp-x-auth-file chirp-cache-directory))))
     (when (and file (file-exists-p file))
       (delete-file file)))
   (chirp-x-clear-credential-cache)
