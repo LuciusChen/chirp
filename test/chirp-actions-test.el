@@ -972,15 +972,27 @@ Return `(COMPOSE SOURCE FOREIGN)'."
     (with-temp-buffer
       (switch-to-buffer (current-buffer))
       (chirp-view-mode)
-      (let ((inhibit-read-only t) (interprogram-cut-function nil))
+      (let ((inhibit-read-only t) (interprogram-cut-function nil)
+            (post "https://x.com/alice/status/123")
+            (page "https://example.org/story")
+            kill-ring kill-ring-yank-pointer)
         (chirp-render-insert-tweet-list
-         (list (chirp-test-make-tweet :id "123" :author-handle "alice"
-                                     :url "https://x.com/alice/status/123")))
-        (chirp-goto-entry-id "123")
+         (list (chirp-test-make-tweet :id "123" :author-handle "alice" :url post
+                                      :text "No link here"
+                                      :link-card (list :title "Card title" :url page))))
+        (goto-char (point-min))
+        (search-forward "Card title")
+        (backward-char)
         (dolist (keys '("y" "x y" "? y"))
-          (let (kill-ring kill-ring-yank-pointer)
-            (execute-kbd-macro (kbd keys))
-            (should (equal (car kill-ring) "https://x.com/alice/status/123"))))))))
+          (execute-kbd-macro (kbd keys))
+          (should (equal (car kill-ring) post)))
+        (execute-kbd-macro (kbd "C-u y"))
+        (should (equal (car kill-ring) page))
+        (goto-char (point-min))
+        (search-forward "No link")
+        (let ((saved (copy-sequence kill-ring)))
+          (should-error (execute-kbd-macro (kbd "C-u y")) :type 'user-error)
+          (should (equal kill-ring saved)))))))
 
 (ert-deftest chirp-compose-counts-edits-with-x-weights ()
   (with-current-buffer (chirp-test--make-compose-buffer "")

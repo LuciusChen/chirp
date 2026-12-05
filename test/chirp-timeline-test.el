@@ -6,6 +6,7 @@
 ;;; Code:
 
 (require 'ert)
+(require 'seq)
 (require 'cl-lib)
 (require 'chirp-test-helpers
          (expand-file-name "chirp-test-helpers"

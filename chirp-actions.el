@@ -11,6 +11,7 @@
 
 (require 'cl-lib)
 (require 'dnd)
+(require 'seq)
 (require 'subr-x)
 (require 'transient)
 (require 'chirp-core)

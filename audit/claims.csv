@@ -1,0 +1,94 @@
+file,original_line,class,claim,evidence_or_judgment
+AGENTS.md,3,J,Scope and self-containment,"Editorial choice, evaluated with the whole guide."
+AGENTS.md,7,R,Chirp's purpose and transport ownership,"chirp.el, chirp-x.el and its transport helpers."
+AGENTS.md,8,M,Public require entry,All six held-out probes load chirp through require; package-lint also checks the main library.
+AGENTS.md,9,R,"Operation selection, normalization, read cache",chirp-backend.el and backend workflow tests.
+AGENTS.md,10,R,"State, history, window lifecycle and navigation",chirp-core.el and timeline/thread ERT.
+AGENTS.md,11,R,Rendering versus media responsibilities,chirp-render.el and chirp-media.el.
+AGENTS.md,12,M,Views should not bypass transport,Source contract checks direct HTTP retrieval and chirp-x private references in five view/render files.
+AGENTS.md,12,R,Write and compose routing,chirp-actions.el and chirp-backend-compose-routing-and-error-handling.
+AGENTS.md,12,J,Recognizing equivalent normalization or media logic,Semantic duplication requires review.
+AGENTS.md,16,J,Find the failing layer; avoid timing and fallback patches,Failure ownership depends on the incident.
+AGENTS.md,17,J,Minimum change for a real workflow; extra guards and prompts need a case,Design tradeoff.
+AGENTS.md,17,M,Editing and undo must work in drafts,chirp-compose-edits-inline-attachments-in-post-reply-and-quote.
+AGENTS.md,18,J,"Share equivalent operations, state ownership and earlier reads",Semantic identity depends on the task.
+AGENTS.md,19,J,Remove forwarding helpers unless the calculation clarifies a caller,Readability.
+AGENTS.md,20,J,Aim for about 30 lines; simplify state before splitting,Length alone was explicitly insufficient.
+AGENTS.md,21,M,Obsolete keys and menu actions,Existing dispatch ERT asserts specific removed suffixes and active bindings.
+AGENTS.md,21,J,"Delete obsolete tests, state and compatibility unless a real caller needs them",Reachability includes user configuration.
+AGENTS.md,22,J,Require a material benefit from refactoring,Design judgment.
+AGENTS.md,23,J,Read the surrounding implementation and integration boundary before editing,Reading alone does not establish understanding.
+AGENTS.md,27,M,Minimum Emacs and API compatibility,"Package-Requires, package-lint, CI 29.1 and 30.1."
+AGENTS.md,27,J,"Coordinate a baseline increase, release notes and docs",A deliberate release decision. No script locks the baseline forever.
+AGENTS.md,28,M,"Lexical binding, standard file header and footer, feature matching filename",chirp-source-contracts inspects libraries and ERT files.
+AGENTS.md,28,M,Package prefix and ERT discovery,"package-lint, source contracts, Makefile TEST_FILES wildcard."
+AGENTS.md,29,M,Namespace public definitions and avoid external private symbols,"package-lint, source contracts. Existing Vertico exceptions are limited to the preview reader and declaration."
+AGENTS.md,29,J,Choose whether a new symbol is public,Intended API audience.
+AGENTS.md,30,J,"Hyphenation, boolean naming and intentional unused arguments",Naming a predicate depends on its semantics. Byte compilation catches unused lexicals where supported.
+AGENTS.md,31,J,Keep established faces; avoid gratuitous face suffix renames,Public compatibility and taste.
+AGENTS.md,32,M,Indent with spaces and reject trailing whitespace,Git whitespace check with Elisp attributes.
+AGENTS.md,32,J,"Line length near 80, parentheses, indentation/readability and blank lines",Formatting preference with explicit exceptions.
+AGENTS.md,33,J,Choose when/unless/not/null and idiomatic arithmetic and comparison,Some rewrites alter result values. No blanket AST rewrites.
+AGENTS.md,34,M,Customize declaration requires type and group,Source contract checks their presence. Precision of a chosen type needs judgment.
+AGENTS.md,34,J,Choose per-buffer or shared lifetime,Depends on actual consumers.
+AGENTS.md,35,M,Modes activate on explicit use,"Compose and browsing entry ERT, notification timer lifecycle; coverage is scenario-specific."
+AGENTS.md,35,J,No conceivable change to active editing on load,An unrestricted claim about side effects cannot be proved by one load.
+AGENTS.md,36,J,Prefer flat control flow and stock protocols,Context-sensitive readability.
+AGENTS.md,37,J,"Select cl-loop, dolist or seq-do according to complexity",Collection semantics and readability.
+AGENTS.md,37,J,Avoid discarded mapcar side effects,Existing compiler warnings cover some discarded values. Macros and callback side effects make a blanket ban misleading.
+AGENTS.md,38,J,"Use primitives, vectors and direct predicate results",Equivalence depends on result contracts.
+AGENTS.md,39,J,"Prefer local data shapes, short positional signatures and meaningful structs","Tradeoff between type stability, call clarity and over-abstraction."
+AGENTS.md,40,J,"Use function quotes, local lambdas and named long-lived registrations; remove forwarding lambdas",Some symbols are data or intentional indirection.
+AGENTS.md,41,J,Thin interactive commands and separate computation from I/O,Task-specific ownership.
+AGENTS.md,42,M,"Public docs, complete first sentence, uppercase arguments",Checkdoc and package-lint over distributable sources. Natural-language quality is outside both checks.
+AGENTS.md,43,M,Explicit direct runtime dependencies,"Source contracts require top-level cl-lib and seq for uses, package-lint checks external dependency versions. No universal resolver for dynamic dispatch."
+AGENTS.md,43,J,Avoid declarations that conceal architectural ownership,Depends on why modules are split.
+AGENTS.md,47,J,Surface internal failures; recover only at appropriate nonessential boundaries,Recoverability depends on real outcomes.
+AGENTS.md,48,M,Report user-caused failures with user-error,Existing ERT plus missing-link workflow checks the condition and the intact kill ring.
+AGENTS.md,48,J,Distinguish a user error from an internal invariant and explain it well,Semantic attribution.
+AGENTS.md,49,J,Avoid wrapping errors unless behavior changes and the contract explains it,Intent and recovery semantics.
+AGENTS.md,50,M,No new third-party private APIs,"Source contract checks double-dash symbols in production, with two narrowly scoped legacy Vertico symbols."
+AGENTS.md,50,J,Request an upstream public operation when needed,External project decision.
+AGENTS.md,51,M,Require direct cl-lib at runtime,Source contract matches a top-level require in libraries and test files; a compile-time-only require fails.
+AGENTS.md,51,M,Load libraries with require instead of direct file loading,Source contract traverses literal call sites and rejects load/load-library. Dynamic dispatch still needs review.
+AGENTS.md,52,M,Keep internal function declarations accurate,Source contract compares owning file and callable arity to the loaded definition.
+AGENTS.md,52,J,Decide when lazy/cyclic declarations and variable declarations are necessary,Architecture judgment.
+AGENTS.md,53,J,Decide which dependencies are optional and when unavailability is recoverable,User-visible fallback policy.
+AGENTS.md,54,J,Name and scope legitimate shims and lazy registrations; prefer defalias where equivalent,No generic compatibility layer was added.
+AGENTS.md,55,M,Declare image-slice before using the dependency,Source contract checks literal require forms against Package-Requires.
+AGENTS.md,55,J,Confine the current geometry and decide when identical code can be removed,Depends on the future upstream public API.
+AGENTS.md,59,R,Browsing and editing use the appropriate parent modes and buffer-local state,define-derived-mode and defvar-local declarations.
+AGENTS.md,59,M,Local hook registration in mode bodies,Source contract checks direct add-hook forms in derived modes; nested dynamic forms require integration coverage.
+AGENTS.md,60,M,Autoload cookies target public commands/modes rather than private helpers and variables,"Source contracts inspect cookie target type and name, package-lint inspects libraries. Whether a new interactive function belongs in M-x is a design choice."
+AGENTS.md,60,J,"Choose which modes, maps and hooks are internal",Intended API audience.
+AGENTS.md,61,J,Use completing-read unless a specific product requirement justifies custom UI,Requirement-dependent.
+AGENTS.md,62,M,"Completion bounds, nonexclusive CAPF, hooks, asynchronous candidate delivery","Compose completion workflow ERT exercises the installed hook, changing text and callback behavior."
+AGENTS.md,62,J,Return quickly and avoid a separate context model unless needed,No arbitrary latency or complexity threshold.
+AGENTS.md,66,R,"Mode inheritance, read-only browsing versus editable drafts",Mode declarations; duplicated line 59.
+AGENTS.md,67,M,Render/copy durable link identity and preserve media identity,"Rendered-link workflow, held-out probes and existing slice/property regressions."
+AGENTS.md,67,J,Choose text properties or overlays for a new visual,Durability depends on lifetime and navigation.
+AGENTS.md,68,M,"Reuse thread per account, restore browsing state, route shared keys",Thread and timeline workflow ERT including view reuse and re-entry.
+AGENTS.md,68,R,No header line and dedicated browsing buffers,View mode and buffer lifecycle definitions.
+AGENTS.md,69,M,Text-first rendering and safe async callbacks,"Prefetch, redraw, session-change, and dead-target tests for concrete paths."
+AGENTS.md,69,J,Whether fetching asynchronously is possible for a new resource,Depends on the operation.
+AGENTS.md,70,M,"Use integer slices, copy descriptors, cover the canvas and join rows without gaps","Quoted media and sliced-grid ERT checks descriptors, offsets, heights and newlines; GUI smoke measures actual displayed slices."
+AGENTS.md,71,M,Zero spacing and media identity on cells,Existing quoted-thumbnail and reserved-cell ERT.
+AGENTS.md,72,M,Reserve shorter columns on subsequent rows,chirp-render-sliced-media-grid-reserves-shorter-image-column.
+AGENTS.md,73,M,Exercise display geometry in a graphical buffer,"make gui-smoke, graphical CI job, live local smoke. One fixture measures positions and continuity."
+AGENTS.md,73,J,"Aesthetic acceptability on every font, theme and platform",Remains a review judgment; no retained root instruction.
+AGENTS.md,77,M,Exercise installed command in its buffer and assert visible output,Extended copy-from-buffer/menu ERT; 6 held-out probes use actual keys and kill ring.
+AGENTS.md,77,J,Choose the I/O seam and observable contract for new behavior,Depends on the task.
+AGENTS.md,78,J,Extend a suitable workflow; remove redundant standalone tests,Equivalence of coverage requires review.
+AGENTS.md,79,M,Keep documented user-facing key changes in release notes,"check-release-notes.py, CI tree comparison. Replay separates all six omitted updates from three documented updates."
+AGENTS.md,79,J,Decide whether other UI/default/configuration changes need docs or a release note,Key-table check covers only a measurable subset.
+AGENTS.md,80,J,"README accuracy, brevity, line layout, empty headings and exceptions",User-facing editing concerns. Lint compares key actions; a literal prose line-length gate would penalize the existing table.
+AGENTS.md,84,M,"Whitespace, prohibited generated files, private symbols","CI Git checks, attributes and source contracts."
+AGENTS.md,84,J,Read all changes and identify code with no remaining real caller,Static search cannot establish Emacs dynamic reachability.
+AGENTS.md,85,M,Compile all distributable Lisp warning-free and remove compiler output,make compile.
+AGENTS.md,86,M,Check documentation for every library and argument formatting,make checkdoc; quality beyond Checkdoc is editorial.
+AGENTS.md,87,M,Run package-lint with main file and single-source package metadata,"make package-lint, CI and source contracts."
+AGENTS.md,88,M,Run all ERT files and compile sources plus tests,"Makefile test/compile and CI, including previously duplicated shell lines 90–100."
+AGENTS.md,102,M,"Canonical package metadata, author, maintainer, URL, version, minimum dependency versions",package-lint and package headers in chirp.el; the source contract rejects repeated implementation-file metadata.
+AGENTS.md,102,M,Keep Assisted-by directly after Author and retain source licenses,Source contract checks header placement and production copyright and SPDX headers.
+AGENTS.md,102,J,"Truthful contributor attribution, contactability and license provenance",Truth requires human knowledge. Header structure alone does not establish it.
+CLAUDE.md,3,R,Pointer to the root instructions,No independent rule. No candidate explicitly read this file.

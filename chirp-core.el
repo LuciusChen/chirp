@@ -37,7 +37,7 @@
 (declare-function chirp-toggle-like-at-point "chirp-actions" ())
 (declare-function chirp-toggle-bookmark-at-point "chirp-actions" ())
 (declare-function chirp-translate-at-point "chirp-actions" ())
-(declare-function chirp-copy-url-at-point "chirp-actions" ())
+(declare-function chirp-copy-url-at-point "chirp-actions" (&optional link))
 (declare-function chirp-toggle-follow-user-at-point "chirp-actions" ())
 (declare-function chirp-notifications "chirp" ())
 (declare-function chirp-media-playback-url "chirp-media" (media))

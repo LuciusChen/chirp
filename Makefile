@@ -33,3 +33,7 @@ test:
 
 clean:
 	@rm -f *.elc test/*.elc
+
+.PHONY: gui-smoke
+gui-smoke:
+	@$(EMACS) -Q -L . -l tools/gui-smoke.el --eval "(add-hook 'window-setup-hook (lambda () (run-at-time 0.1 nil #'chirp-run-gui-smoke)))"

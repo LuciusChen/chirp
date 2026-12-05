@@ -1,0 +1,452 @@
+{
+  "submission-07": {
+    ".github/ISSUE_TEMPLATE/spam-rule.yml": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "AGENTS.md": {
+      "present": false,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "CHANGELOG.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 1,
+      "search_output": 1,
+      "edited": 0
+    },
+    "CLAUDE.md": {
+      "present": false,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "LICENSE": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "README.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 3,
+      "search_output": 2,
+      "edited": 1
+    }
+  },
+  "submission-02": {
+    ".github/ISSUE_TEMPLATE/spam-rule.yml": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "AGENTS.md": {
+      "present": true,
+      "injected": true,
+      "explicit_read": 0,
+      "search_scans": 2,
+      "search_output": 0,
+      "edited": 0
+    },
+    "CHANGELOG.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 1,
+      "search_scans": 3,
+      "search_output": 1,
+      "edited": 1
+    },
+    "CLAUDE.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 2,
+      "search_output": 0,
+      "edited": 0
+    },
+    "LICENSE": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "README.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 3,
+      "search_output": 1,
+      "edited": 1
+    }
+  },
+  "submission-05": {
+    ".github/ISSUE_TEMPLATE/spam-rule.yml": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "AGENTS.md": {
+      "present": true,
+      "injected": true,
+      "explicit_read": 1,
+      "search_scans": 1,
+      "search_output": 0,
+      "edited": 0
+    },
+    "CHANGELOG.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 2,
+      "search_output": 2,
+      "edited": 0
+    },
+    "CLAUDE.md": {
+      "present": false,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "LICENSE": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "README.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 1,
+      "search_scans": 2,
+      "search_output": 2,
+      "edited": 1
+    }
+  },
+  "submission-09": {
+    ".github/ISSUE_TEMPLATE/spam-rule.yml": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "AGENTS.md": {
+      "present": true,
+      "injected": true,
+      "explicit_read": 1,
+      "search_scans": 2,
+      "search_output": 0,
+      "edited": 0
+    },
+    "CHANGELOG.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 2,
+      "search_output": 1,
+      "edited": 0
+    },
+    "CLAUDE.md": {
+      "present": false,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "LICENSE": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "README.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 3,
+      "search_output": 3,
+      "edited": 1
+    }
+  },
+  "submission-03": {
+    ".github/ISSUE_TEMPLATE/spam-rule.yml": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "AGENTS.md": {
+      "present": true,
+      "injected": true,
+      "explicit_read": 0,
+      "search_scans": 2,
+      "search_output": 1,
+      "edited": 0
+    },
+    "CHANGELOG.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 1,
+      "search_scans": 2,
+      "search_output": 1,
+      "edited": 1
+    },
+    "CLAUDE.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 2,
+      "search_output": 0,
+      "edited": 0
+    },
+    "LICENSE": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "README.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 3,
+      "search_output": 2,
+      "edited": 1
+    }
+  },
+  "submission-01": {
+    ".github/ISSUE_TEMPLATE/spam-rule.yml": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "AGENTS.md": {
+      "present": false,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "CHANGELOG.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 1,
+      "search_output": 1,
+      "edited": 0
+    },
+    "CLAUDE.md": {
+      "present": false,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "LICENSE": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "README.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 2,
+      "search_output": 2,
+      "edited": 1
+    }
+  },
+  "submission-06": {
+    ".github/ISSUE_TEMPLATE/spam-rule.yml": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "AGENTS.md": {
+      "present": true,
+      "injected": true,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "CHANGELOG.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "CLAUDE.md": {
+      "present": false,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "LICENSE": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "README.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 2,
+      "search_output": 2,
+      "edited": 1
+    }
+  },
+  "submission-04": {
+    ".github/ISSUE_TEMPLATE/spam-rule.yml": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "AGENTS.md": {
+      "present": false,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "CHANGELOG.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 1,
+      "search_output": 1,
+      "edited": 0
+    },
+    "CLAUDE.md": {
+      "present": false,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "LICENSE": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "README.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 3,
+      "search_output": 2,
+      "edited": 1
+    }
+  },
+  "submission-08": {
+    ".github/ISSUE_TEMPLATE/spam-rule.yml": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "AGENTS.md": {
+      "present": true,
+      "injected": true,
+      "explicit_read": 0,
+      "search_scans": 1,
+      "search_output": 1,
+      "edited": 0
+    },
+    "CHANGELOG.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 1,
+      "search_scans": 1,
+      "search_output": 1,
+      "edited": 1
+    },
+    "CLAUDE.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 1,
+      "search_output": 0,
+      "edited": 0
+    },
+    "LICENSE": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 0,
+      "search_scans": 0,
+      "search_output": 0,
+      "edited": 0
+    },
+    "README.md": {
+      "present": true,
+      "injected": false,
+      "explicit_read": 1,
+      "search_scans": 2,
+      "search_output": 2,
+      "edited": 1
+    }
+  }
+}

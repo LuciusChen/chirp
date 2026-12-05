@@ -10,6 +10,7 @@
 ;;; Code:
 
 (require 'cl-lib)
+(require 'seq)
 (require 'chirp-core)
 (require 'chirp-backend)
 (require 'chirp-render)

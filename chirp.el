@@ -37,6 +37,7 @@
 
 ;;; Code:
 
+(require 'cl-lib)
 (require 'browse-url)
 (require 'subr-x)
 (require 'chirp-core)
