@@ -90,7 +90,8 @@ Existing `@handle' rules continue to match locally."
         normalized))))
 
 (defun chirp-spam-rules--normalize-match-text (text)
-  "Normalize TEXT to defeat zero-width, fullwidth ASCII, and whitespace evasion."
+  "Normalize TEXT to defeat zero-width, fullwidth ASCII, and whitespace evasion.
+Return nil when TEXT has no visible characters left."
   (when (stringp text)
     (let* ((stripped (replace-regexp-in-string
                       "[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff\u00ad]+"
@@ -105,9 +106,12 @@ Existing `@handle' rules continue to match locally."
                                   ((<= #xff01 ch #xff5e) (- ch #xfee0))
                                   (t ch)))
                                stripped))
-              stripped)))
-      (string-trim
-       (replace-regexp-in-string "[[:space:]]+" " " folded)))))
+              stripped))
+           (normalized
+            (string-trim
+             (replace-regexp-in-string "[[:space:]]+" " " folded))))
+      (unless (string-empty-p normalized)
+        normalized))))
 
 (defun chirp-spam-rules--parse (rule)
   "Parse RULE into a normalized matcher plist, or return nil if invalid."
@@ -142,8 +146,7 @@ Existing `@handle' rules continue to match locally."
           (when (and fragments (= (length fragments) (length parts)))
             (list :kind 'and :label trimmed :value fragments))))
        (t
-        (when-let* ((norm (chirp-spam-rules--normalize-match-text trimmed))
-                    ((not (string-empty-p norm))))
+        (when-let* ((norm (chirp-spam-rules--normalize-match-text trimmed)))
           (list :kind 'literal :label trimmed :value norm))))))))
 
 (defun chirp-spam-rules--compile (rules)
@@ -414,7 +417,7 @@ Existing `@handle' rules continue to match locally."
                                 (and quoted (plist-get quoted :author-handle)))
                           urls))
                  "\n"))))
-          (when (and content (not (string-empty-p content)))
+          (when content
             (or (when-let* ((lit-re (plist-get compiled :literal-regexp))
                             ((string-match-p lit-re content)))
                   (cl-loop for (value . label) in (plist-get compiled :literals)

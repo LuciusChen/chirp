@@ -1549,9 +1549,9 @@ REQUEST describes the operation in generic error messages."
           (result message))
       (pcase-dolist (`(,pat . ,rep)
                      '(("^\\(Authorization\\|Cookie\\|X-Csrf-Token\\):[^\r\n]*" . "\\1: <redacted>")
-                       ("\\b\\(auth_token\\|ct0\\)=[^[:space:];,\"']+" . "\\1=<redacted>")
+                       ("\\b\\(auth_token\\|ct0\\)=[\"']?[^[:space:];,\"']+[\"']?" . "\\1=<redacted>")
                        ("\\bBearer[[:space:]]+[[:graph:]]+" . "Bearer <redacted>")))
-        (setq result (replace-regexp-in-string pat rep result)))
+        (setq result (replace-regexp-in-string pat rep result t)))
       result))))
 
 (defun chirp-clean-text (value)
