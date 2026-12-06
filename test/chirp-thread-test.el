@@ -64,6 +64,8 @@
     (with-temp-buffer
       (switch-to-buffer (current-buffer))
       (let ((post (list :kind 'tweet :id "42" :text "Hello" :quote-count 1))
+            (quote-page '((:kind tweet :id "43" :text "Quoted post"
+                           :author-handle "me" :author-self-p t)))
             (chirp-translation-language "zh")
             (chirp-rerender-idle-delay 0)
             translation quotes)
@@ -79,9 +81,7 @@
           (goto-char (text-property-any (point-min) (point-max) 'chirp-profile-view-mode 'quotes))
           (call-interactively (key-binding (kbd "RET")))
           (funcall translation '(("translation" . "你好")) nil)
-          (funcall quotes (list (list :kind 'tweet :id "43" :text "Quoted post"
-                                      :author-handle "me" :author-self-p t))
-                   nil)
+          (funcall quotes (copy-tree quote-page) nil)
           (let ((quote-text (copy-marker (1+ (chirp-entry-position-by-id "43"))))
                 (deadline (+ (float-time) 1)))
             (while (and (not (string-search "你好" (buffer-string))) (< (float-time) deadline))
@@ -91,9 +91,7 @@
             (should (eq (get-text-property (point) 'chirp-profile-view-mode) 'quotes))
             (goto-char (1+ (chirp-entry-position-by-id "43")))
             (call-interactively (key-binding (kbd "g")))
-            (funcall quotes (list (list :kind 'tweet :id "43" :text "Quoted post"
-                                        :author-handle "me" :author-self-p t))
-                     nil)
+            (funcall quotes (copy-tree quote-page) nil)
             (should (= (point) (1+ (chirp-entry-position-by-id "43"))))
             (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
                       ((symbol-function 'chirp-backend-request)
@@ -108,9 +106,7 @@
             (should (string-search "No quotes yet." (buffer-string)))
             (should (chirp-entry-position-by-id "42"))
             (call-interactively (key-binding (kbd "g")))
-            (funcall quotes (list (list :kind 'tweet :id "43" :text "Quoted post"
-                                        :author-handle "me" :author-self-p t))
-                     nil)
+            (funcall quotes (copy-tree quote-page) nil)
             (should-not (chirp-entry-position-by-id "43"))
             (should (string-search "No quotes yet." (buffer-string)))))))))
 

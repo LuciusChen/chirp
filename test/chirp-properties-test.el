@@ -40,20 +40,14 @@
 
 (defun chirp-prop--make-tweet (id &rest props)
   "Build a deterministic normalized tweet with ID and override PROPS."
-  (let* ((handle (or (plist-get props :author-handle) (format "user_%s" id)))
-         (text (or (plist-get props :text) (format "Post %s" id)))
-         (tweet (list :kind 'tweet :id id :text text
-                      :raw-text (or (plist-get props :raw-text) text)
-                      :author-name (or (plist-get props :author-name) (format "User %s" id))
-                      :author-handle handle
-                      :url (format "https://x.com/%s/status/%s" handle id)
-                      :conversation-id (or (plist-get props :conversation-id) "100")
-                      :like-count 1 :retweet-count 0 :reply-count 0
-                      :quote-count 0 :bookmark-count 0)))
-    (while props
-      (setq tweet (plist-put tweet (car props) (cadr props))
-            props (cddr props)))
-    tweet))
+  (let ((handle (or (plist-get props :author-handle) (format "user_%s" id)))
+        (text (or (plist-get props :text) (format "Post %s" id))))
+    (apply #'chirp-test-make-tweet
+           :id id :text text :raw-text text
+           :author-name (format "User %s" id) :author-handle handle
+           :url (format "https://x.com/%s/status/%s" handle id)
+           :conversation-id "100" :like-count 1 :retweet-count 0
+           :reply-count 0 :quote-count 0 :bookmark-count 0 props)))
 
 (defun chirp-prop--buffer-snapshot (buffer)
   "Return comparable `(TEXT FIT-SEPARATORS OVERLAYS)' for BUFFER."
