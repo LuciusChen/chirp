@@ -110,15 +110,14 @@
 
 (defun chirp-notifications--insert-row (item)
   "Insert notification ITEM as a tweet or a group activity."
-  (unless (gethash (chirp-get item "tweetId") chirp-deleted-posts)
-    (if-let* ((tweet (chirp-get item "tweet")))
-        (chirp-render-insert-tweet
-         tweet (pcase (chirp-get item "type")
-                 ("quote" "quoted a post")
-                 ("mention" "mentioned you")
-                 (_ (if (chirp-get item "replyToViewer") "replied to you" "replied")))
-         chirp-notifications--indent)
-      (chirp-render-fit-entry #'chirp-notifications--insert-activity item))))
+  (if-let* ((tweet (chirp-get item "tweet")))
+      (chirp-render-insert-tweet
+       tweet (pcase (chirp-get item "type")
+               ("quote" "quoted a post")
+               ("mention" "mentioned you")
+               (_ (if (chirp-get item "replyToViewer") "replied to you" "replied")))
+       chirp-notifications--indent)
+    (chirp-render-fit-entry #'chirp-notifications--insert-activity item)))
 
 (defun chirp-notifications--insert-activity (item)
   "Insert a group activity entry for notification ITEM."
@@ -192,7 +191,8 @@
          (lambda ()
            (chirp-notifications-open
             (unless (chirp--menu-view-p) (current-buffer))
-            (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All")))))
+            (pcase tab ("All" "Verified") ("Verified" "Mentions") (_ "All"))))
+         nil (lambda (item) (gethash (chirp-get item "tweetId") chirp-deleted-posts)))
       (chirp-visit-view kind (lambda (view) (chirp-notifications-open view tab))))))
 
 (defun chirp-notifications-check ()

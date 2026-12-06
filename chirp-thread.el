@@ -83,7 +83,8 @@ RELOAD requests fresh activity even when the saved count is zero."
        (list 'thread post) nil
        (lambda (from)
          (unless from (chirp-thread--insert-head post chirp-thread--ancestors))
-         (chirp-thread--insert-tabs post tab))))))
+         (chirp-thread--insert-tabs post tab))
+       (unless users #'chirp-post-deleted-p)))))
 
 (defun chirp-thread--view-tab (tab)
   "Show TAB for the current thread's focus post."

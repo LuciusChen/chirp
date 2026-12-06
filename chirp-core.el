@@ -863,18 +863,24 @@ When FROM is supplied, keep the heading and replace only the subview."
     (run-hooks 'chirp--after-render-hook)))
 
 (defun chirp-open-paged-list
-    (buffer title refresh fetch key insert-row empty &optional prefetch kind cycle-subview header)
+    (buffer title refresh fetch key insert-row empty
+            &optional prefetch kind cycle-subview header deleted-p)
   "Open BUFFER with TITLE and REFRESH for a cursor-paginated list.
 FETCH accepts success and error callbacks and a cursor.  KEY identifies
 each item, INSERT-ROW renders it, and EMPTY describes an empty list.
 Optional PREFETCH loads media for each new item in BUFFER.
 KIND identifies the view.  Optional CYCLE-SUBVIEW cycles subview tabs.
-HEADER inserts the heading and tabs, or only tabs when passed a position."
+HEADER inserts the heading and tabs, or only tabs when passed a position.
+DELETED-P identifies rows whose post has been deleted."
   (let ((token (chirp-begin-background-request buffer title))
         (seen (make-hash-table :test #'equal))
         rows cursor loading)
     (cl-labels
-        ((redraw (&optional from)
+        ((remaining (items)
+           (if (and deleted-p (> (hash-table-count chirp-deleted-posts) 0))
+               (seq-remove deleted-p items)
+             items))
+         (redraw (&optional from)
            (let ((inhibit-read-only t))
              (unless from (erase-buffer))
              (when header (funcall header from))
@@ -882,10 +888,11 @@ HEADER inserts the heading and tabs, or only tabs when passed a position."
              (unless rows (insert empty "\n"))))
          (receive (items envelope)
            (when (chirp-request-current-p buffer token)
-             (let* ((new (cl-loop for item in items for id = (funcall key item)
-                                  unless (gethash id seen)
-                                  collect item and do (puthash id t seen)))
-                    (had-rows rows)
+             (let* ((had-rows rows)
+                    (new (remaining
+                          (cl-loop for item in items for id = (funcall key item)
+                                   unless (gethash id seen)
+                                   collect item and do (puthash id t seen))))
                     (page cursor)
                     (next (chirp-backend-envelope-next-cursor envelope)))
                (setq rows (nconc rows new) loading nil)
@@ -908,7 +915,9 @@ HEADER inserts the heading and tabs, or only tabs when passed a position."
                        chirp--timeline-exhausted-p (null cursor)
                        chirp--timeline-load-more-function (and cursor #'load-page)
                        chirp--cycle-subview-function cycle-subview
-                       chirp--rerender-function (and prefetch #'redraw)))
+                       chirp--rerender-function
+                       (and (or prefetch deleted-p)
+                            (lambda () (setq rows (remaining rows)) (redraw)))))
                (cond ((and page (null cursor)) (chirp-set-status buffer "End of list" 'info))
                      ((and page (null new) (not (eq (car-safe kind) 'thread)))
                       (chirp-set-status buffer "No new entries on this page · N continues" 'info))
@@ -1549,9 +1558,9 @@ REQUEST describes the operation in generic error messages."
           (result message))
       (pcase-dolist (`(,pat . ,rep)
                      '(("^\\(Authorization\\|Cookie\\|X-Csrf-Token\\):[^\r\n]*" . "\\1: <redacted>")
-                       ("\\b\\(auth_token\\|ct0\\)=[^[:space:];,\"']+" . "\\1=<redacted>")
+                       ("\\b\\(auth_token\\|ct0\\)=[\"']?[^[:space:];,\"']+[\"']?" . "\\1=<redacted>")
                        ("\\bBearer[[:space:]]+[[:graph:]]+" . "Bearer <redacted>")))
-        (setq result (replace-regexp-in-string pat rep result)))
+        (setq result (replace-regexp-in-string pat rep result t)))
       result))))
 
 (defun chirp-clean-text (value)

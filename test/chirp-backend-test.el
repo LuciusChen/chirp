@@ -1412,6 +1412,7 @@
 
 (ert-deftest chirp-x-request-redacts-errors-before-displaying-them ()
   (dolist (reason '("Failed %20 auth_token=secret-tok; ct0=secret-ct0 Bearer tok123"
+                    "Failed %20 AUTH_TOKEN=\"secret-tok\"; CT0='secret-ct0'"
                     "Multibyte text in HTTP request: Cookie: auth_token=abc"))
     (let (reported)
       (cl-letf (((symbol-function 'message) (lambda (fmt &rest args) (setq reported (apply #'format fmt args))))
@@ -1422,6 +1423,7 @@
         (chirp-x--request "https://x.com/i/api/test" 'get #'ert-fail
                           :credentials '(:auth-token "test" :ct0 "test" :bearer-token "test")))
       (should (string-search (if (string-prefix-p "Failed" reason) "%20" "encoding error") reported))
+      (should-not (string-search "<REDACTED>" reported))
       (should-not (string-match-p (regexp-opt '("secret-tok" "secret-ct0" "tok123" "auth_token=abc")) reported)))))
 
 (ert-deftest chirp-x-transaction-reports-rejected-and-timed-out-requests ()

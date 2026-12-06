@@ -64,6 +64,8 @@
     (with-temp-buffer
       (switch-to-buffer (current-buffer))
       (let ((post (list :kind 'tweet :id "42" :text "Hello" :quote-count 1))
+            (quote-page '((:kind tweet :id "43" :text "Quoted post"
+                           :author-handle "me" :author-self-p t)))
             (chirp-translation-language "zh")
             (chirp-rerender-idle-delay 0)
             translation quotes)
@@ -79,7 +81,7 @@
           (goto-char (text-property-any (point-min) (point-max) 'chirp-profile-view-mode 'quotes))
           (call-interactively (key-binding (kbd "RET")))
           (funcall translation '(("translation" . "你好")) nil)
-          (funcall quotes (list '(:kind tweet :id "43" :text "Quoted post")) nil)
+          (funcall quotes (copy-tree quote-page) nil)
           (let ((quote-text (copy-marker (1+ (chirp-entry-position-by-id "43"))))
                 (deadline (+ (float-time) 1)))
             (while (and (not (string-search "你好" (buffer-string))) (< (float-time) deadline))
@@ -89,8 +91,24 @@
             (should (eq (get-text-property (point) 'chirp-profile-view-mode) 'quotes))
             (goto-char (1+ (chirp-entry-position-by-id "43")))
             (call-interactively (key-binding (kbd "g")))
-            (funcall quotes (list '(:kind tweet :id "43" :text "Quoted post")) nil)
-            (should (= (point) (1+ (chirp-entry-position-by-id "43"))))))))))
+            (funcall quotes (copy-tree quote-page) nil)
+            (should (= (point) (1+ (chirp-entry-position-by-id "43"))))
+            (cl-letf (((symbol-function 'y-or-n-p) (lambda (_) t))
+                      ((symbol-function 'chirp-backend-request)
+                       (lambda (args ok &rest _)
+                         (should (equal args '("delete" "43")))
+                         (funcall ok nil nil))))
+              (chirp-delete-at-point))
+            (setq deadline (+ (float-time) 1))
+            (while (and (chirp-entry-position-by-id "43") (< (float-time) deadline))
+              (accept-process-output nil 0.01))
+            (should-not (chirp-entry-position-by-id "43"))
+            (should (string-search "No quotes yet." (buffer-string)))
+            (should (chirp-entry-position-by-id "42"))
+            (call-interactively (key-binding (kbd "g")))
+            (funcall quotes (copy-tree quote-page) nil)
+            (should-not (chirp-entry-position-by-id "43"))
+            (should (string-search "No quotes yet." (buffer-string)))))))))
 
 (ert-deftest chirp-thread-continues-replies-and-can-retry ()
   "A failed page remains retryable, and repeated entries are displayed once."
@@ -181,7 +199,8 @@
 (ert-deftest chirp-thread-open-filters-keyword-spam-replies ()
   "Thread loading should hide matching replies without hiding the focus tweet."
   (with-temp-buffer
-    (let ((chirp-thread-spam-keywords '("dm me" "t.me/" "推广昵称" "  "))
+    (let ((chirp-thread-spam-keywords '("dm me" "t.me/" "推广昵称" "  "
+                                        ("Useful" "") "Useful && \u200b && reply"))
           (chirp-thread-spam-rules-file nil)
           thread-callback)
       (cl-letf (((symbol-function 'chirp-backend-thread)
@@ -577,21 +596,25 @@ t for any filter badge, or the expected rule text."
         (kill-buffer editor)))))
 
 (ert-deftest chirp-timeline-applies-user-spam-rules-without-builtin-defaults ()
-  "Persistent user rules should filter timelines while built-in defaults stay thread-only."
-  (let ((chirp-thread-spam-rules-file (expand-file-name "user-rules" chirp-cache-directory))
-        (chirp-thread-spam-keywords '("返佣"))
-        (chirp-backend--viewer-identity (cons (chirp-x-session-key) "me"))
-        (tweets (list '(:id "1" :text "聊一下返佣现象" :author-handle "alice")
-                      '(:id "2" :text "剧透警告" :author-handle "bob")
-                      '(:id "3" :text "hello" :author-handle "noisy_bot")
-                      '(:id "4" :text "剧透我自己发的" :author-handle "me"))))
+  "User mutes filter Home, Bookmarks keeps saved posts, and defaults apply to replies."
+  (let* ((chirp-thread-spam-rules-file (expand-file-name "user-rules" chirp-cache-directory))
+         (chirp-thread-spam-keywords '("返佣"))
+         (chirp-backend--viewer-identity (cons (chirp-x-session-key) "me"))
+         (tweets (list '(:id "1" :text "聊一下返佣现象" :author-handle "alice")
+                       '(:id "2" :text "剧透警告" :author-handle "bob")
+                       '(:id "3" :text "hello" :author-handle "noisy_bot")
+                       '(:id "4" :text "剧透我自己发的" :author-handle "me")))
+         (return-tweets (lambda (ok &rest _) (funcall ok tweets nil))))
     (make-directory chirp-cache-directory t)
     (with-temp-file chirp-thread-spam-rules-file (insert "@noisy_bot\n剧透\n"))
     (with-temp-buffer
-      (cl-letf (((symbol-function 'chirp-backend-feed)
-                 (lambda (ok &rest _) (funcall ok tweets nil))))
+      (cl-letf (((symbol-function 'chirp-backend-feed) return-tweets)
+                ((symbol-function 'chirp-backend-bookmarks) return-tweets))
         (chirp-timeline--open 'home :buffer (current-buffer))
         (dolist (id '("1" "4")) (should (chirp-entry-position-by-id id)))
-        (dolist (id '("2" "3")) (should-not (chirp-entry-position-by-id id)))))))
+        (dolist (id '("2" "3")) (should-not (chirp-entry-position-by-id id)))
+        (chirp-timeline-open-bookmarks (current-buffer))
+        (call-interactively (key-binding (kbd "g")))
+        (dolist (id '("2" "3")) (should (chirp-entry-position-by-id id)))))))
 
 ;;; chirp-thread-test.el ends here
