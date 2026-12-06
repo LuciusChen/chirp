@@ -36,4 +36,4 @@ clean:
 
 .PHONY: gui-smoke
 gui-smoke:
-	@$(EMACS) -Q -L . -l tools/gui-smoke.el --eval "(add-hook 'window-setup-hook (lambda () (run-at-time 0.1 nil #'chirp-run-gui-smoke)))"
+	@$(EMACS) -Q -L . -l test/chirp-thread-test.el -l tools/gui-smoke.el --eval "(add-hook 'window-setup-hook (lambda () (run-at-time 0.1 nil #'chirp-run-gui-smoke)))"

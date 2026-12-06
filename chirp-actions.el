@@ -679,11 +679,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                            following)
                 (plist-put item :follow-requested-p pending)
                 (unless tweet-p (setq visible-change t)))))))
-       ;; Only profile / user-list buffers render follow buttons visually.
-       (when (or visible-change
-                 (and chirp--profile-handle
-                      (string-equal-ignore-case handle chirp--profile-handle)))
-         (chirp-request-rerender buffer))))))
+       (when visible-change
+         (chirp-request-rerender buffer nil (cons 'user (downcase handle))))))))
 
 (defun chirp-actions--set-follow (follow)
   "Follow the account at point when FOLLOW is non-nil, otherwise unfollow it."
