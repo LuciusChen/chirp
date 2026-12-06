@@ -78,9 +78,7 @@ RELOAD requests fresh activity even when the saved count is zero."
              (chirp-backend-search (concat "quoted_tweet_id:" id) ok fail nil cursor "Latest"))))
        (lambda (item) (plist-get item :id))
        (if users (lambda (user) (chirp-render-insert-user-summary user 'compact))
-         (lambda (tweet)
-           (unless (chirp-post-deleted-p tweet)
-             (chirp-render-insert-tweet tweet))))
+         #'chirp-render-insert-tweet)
        empty (if users #'chirp-media-prefetch-user #'chirp-media-prefetch-tweet)
        (list 'thread post) nil
        (lambda (from)
