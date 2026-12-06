@@ -187,7 +187,7 @@ commands still work, and displays alt text when X provides it."
   "Pending timer used to coalesce lightweight Chirp rerenders.")
 
 (defvar-local chirp--pending-redraw nil
-  "Post IDs or media paths awaiting redraw, or t when the whole view has changed.")
+  "Entry keys awaiting redraw, or t when the whole view has changed.")
 
 (defvar-local chirp--scroll-timer nil
   "Coalesced timer checking whether scrolled windows reached the load zone.")
@@ -250,8 +250,11 @@ commands still work, and displays alt text when X provides it."
 (defvar chirp--session-generation 0
   "Monotonic counter incremented whenever the active Chirp session resets.")
 
-(defvar chirp--before-render-hook nil
-  "Hook run inside `chirp-render-into-buffer' right before redrawing content.")
+(defvar chirp--reset-view-hook nil
+  "Clear callbacks and data owned by the outgoing view.")
+
+(defvar chirp--reset-content-hook nil
+  "Discard display state when all buffer contents are replaced.")
 
 (defvar chirp--after-render-hook nil
   "Hook run inside `chirp-render-into-buffer' after redrawing content.")
@@ -809,16 +812,12 @@ revisited later."
   (if text-scale-mode text-scale-mode-amount 0))
 
 (defun chirp--reset-view-state ()
-  "Reset per-view buffer-local slots before a full render in `chirp-view-mode'."
-  (when (timerp chirp--rerender-timer)
-    (cancel-timer chirp--rerender-timer))
+  "Clear the outgoing view's navigation, callbacks and data."
   (when (timerp chirp--scroll-timer)
     (cancel-timer chirp--scroll-timer))
   (when (overlayp chirp--current-entry-overlay)
     (delete-overlay chirp--current-entry-overlay))
-  (setq-local chirp--rerender-timer nil
-              chirp--pending-redraw nil
-              chirp--scroll-timer nil
+  (setq-local chirp--scroll-timer nil
               chirp--scroll-windows nil
               chirp--current-entry-overlay nil
               chirp--timeline-kind nil
@@ -832,23 +831,34 @@ revisited later."
               chirp--profile-view-mode nil
               chirp--profile-switch-mode-function nil
               chirp--cycle-subview-function nil
-              chirp--toggle-hidden-replies-function nil))
+              chirp--toggle-hidden-replies-function nil)
+  (run-hooks 'chirp--reset-view-hook))
 
-(defun chirp-render-into-buffer (buffer title refresh render-fn)
-  "Render BUFFER with TITLE using REFRESH and RENDER-FN."
+(defun chirp--tabs-start ()
+  "Return the beginning of the subview tabs, if present."
+  (text-property-not-all (point-min) (point-max) 'chirp-profile-view-mode nil))
+
+(defun chirp-render-into-buffer (buffer title refresh render-fn &optional from)
+  "Render BUFFER with TITLE using REFRESH and RENDER-FN.
+When FROM is supplied, keep the heading and replace only the subview."
   (with-current-buffer buffer
-    (if (derived-mode-p 'chirp-view-mode)
-        (chirp--reset-view-state)
+    (unless (derived-mode-p 'chirp-view-mode)
       (chirp-view-mode))
-    (run-hooks 'chirp--before-render-hook)
+    (chirp--reset-view-state)
+    (unless from
+      (when (timerp chirp--rerender-timer)
+        (cancel-timer chirp--rerender-timer))
+      (setq-local chirp--rerender-timer nil chirp--pending-redraw nil)
+      (run-hooks 'chirp--reset-content-hook))
     (setq-local chirp--view-title title)
     (setq-local chirp--refresh-function refresh)
     (setq-local header-line-format nil)
     (chirp--apply-buffer-name buffer title)
     (let ((inhibit-read-only t))
-      (erase-buffer)
+      (if from (delete-region from (point-max)) (erase-buffer))
+      (goto-char (point-max))
       (funcall render-fn)
-      (goto-char (point-min)))
+      (goto-char (or from (point-min))))
     (chirp--update-current-entry-overlay)
     (run-hooks 'chirp--after-render-hook)))
 
@@ -859,15 +869,15 @@ FETCH accepts success and error callbacks and a cursor.  KEY identifies
 each item, INSERT-ROW renders it, and EMPTY describes an empty list.
 Optional PREFETCH loads media for each new item in BUFFER.
 KIND identifies the view.  Optional CYCLE-SUBVIEW cycles subview tabs.
-HEADER, when supplied, inserts a heading above the rows."
+HEADER inserts the heading and tabs, or only tabs when passed a position."
   (let ((token (chirp-begin-background-request buffer title))
         (seen (make-hash-table :test #'equal))
         rows cursor loading)
     (cl-labels
-        ((redraw ()
+        ((redraw (&optional from)
            (let ((inhibit-read-only t))
-             (erase-buffer)
-             (when header (funcall header))
+             (unless from (erase-buffer))
+             (when header (funcall header from))
              (mapc insert-row rows)
              (unless rows (insert empty "\n"))))
          (receive (items envelope)
@@ -882,8 +892,9 @@ HEADER, when supplied, inserts a heading above the rows."
                (with-current-buffer buffer
                  (cond
                   ((not page)
-                   (let ((anchor (and header (chirp--tab-anchor-at-point))))
-                     (chirp-render-into-buffer buffer title refresh #'redraw)
+                   (let ((anchor (and header (chirp-capture-point-anchor)))
+                         (from (and header (equal kind chirp--timeline-kind) (chirp--tabs-start))))
+                     (chirp-render-into-buffer buffer title refresh (lambda () (redraw from)) from)
                      (chirp-restore-point-anchor anchor))
                    (unless header (chirp-display-buffer buffer t)))
                   (had-rows
@@ -907,7 +918,10 @@ HEADER, when supplied, inserts a heading above the rows."
            (when (chirp-request-current-p buffer token)
              (setq loading nil)
              (if cursor (chirp-set-status buffer (concat reason " · N retry") 'error)
-               (chirp-show-error buffer title refresh reason))))
+               (if header
+                   (progn (setq empty reason) (receive nil nil)
+                          (chirp-set-status buffer reason 'error))
+                 (chirp-show-error buffer title refresh reason)))))
          (load-page (&optional _anchor)
            (unless loading
              (setq loading t)
@@ -944,7 +958,7 @@ idle timer of IDLE-WAIT seconds instead of redrawing during active input."
 (defun chirp-request-rerender (&optional buffer delay change)
   "Schedule a cached redraw of BUFFER after DELAY seconds.
 DELAY defaults to `chirp-rerender-idle-delay'.  Zero queues an immediate redraw.
-With CHANGE, redraw only entries showing that post ID or waiting for that file."
+CHANGE selects entries by post ID, (user . HANDLE), or missing file path."
   (let ((target (or buffer (current-buffer)))
         (wait (or delay chirp-rerender-idle-delay)))
     (when (buffer-live-p target)
@@ -1147,8 +1161,7 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
         (progn
           (when (eq anchor-id :scroll)
             (setq chirp--auto-page-attempt (cons chirp--timeline-next-cursor (point-max))))
-          (funcall chirp--timeline-load-more-function
-                   (or anchor-id (chirp-capture-point-anchor))))
+          (funcall chirp--timeline-load-more-function anchor-id))
       (unless (eq anchor-id :scroll)
         (user-error "Account changed; refresh this view first"))))
    (chirp--timeline-exhausted-p (message "No older posts."))
@@ -1198,8 +1211,8 @@ With CHANGE, redraw only entries showing that post ID or waiting for that file."
 
 (defun chirp-page-anchor (buffer anchor)
   "Resolve ANCHOR for a page about to be rendered in BUFFER.
-Automatic scrolling follows the reader's current position during the request."
-  (if (eq anchor :scroll)
+With nil or `:scroll', use the reading position when the response arrives."
+  (if (memq anchor '(nil :scroll))
       (with-current-buffer buffer (chirp-capture-point-anchor))
     anchor))
 
@@ -1774,9 +1787,10 @@ When MAX-COUNT is non-nil, return at most that many images."
   "Format numeric VALUE compactly, retaining the exact count on hover."
   (let* ((full (if value (format "%s" value) "-"))
          (n (string-to-number full))
-         (unit (seq-find (lambda (pair)
-                           (>= n (- (car pair) (/ (car pair) 20000))))
-                         '((1000000000 . "B") (1000000 . "M") (1000 . "K")))))
+         ;; Promote 1000.0K and 1000.0M to the next unit.
+         (unit (cond ((>= n (- 1000000000 50000)) '(1000000000 . "B"))
+                     ((>= n (- 1000000 50)) '(1000000 . "M"))
+                     ((>= n 1000) '(1000 . "K")))))
     (if unit
         (propertize (concat (string-remove-suffix ".0" (format "%.1f" (/ (float n) (car unit))))
                             (cdr unit))

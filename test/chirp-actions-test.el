@@ -515,7 +515,6 @@ Return `(COMPOSE SOURCE FOREIGN)'."
 (ert-deftest chirp-follow-tracks-confirmed-and-requested-relationships ()
   (let ((account 'account) path respond)
     (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () account))
-              ((symbol-function 'chirp-request-rerender) #'ignore)
               ((symbol-function 'chirp-x-graphql-request)
                (lambda (op vars ok &rest _)
                  (should (equal (plist-get op :name) "UserByScreenName"))
@@ -527,6 +526,19 @@ Return `(COMPOSE SOURCE FOREIGN)'."
                  (should (eq (plist-get opts :method) 'post))
                  (should (equal (chirp-get (plist-get opts :form) "user_id") "42"))
                  (setq path target respond ok))))
+      (with-temp-buffer
+        (chirp-profile--render (current-buffer) "Alice" #'ignore
+                               (list :kind 'user :handle "alice" :viewer-following-p t)
+                               (list (list :kind 'tweet :id "2" :text "Neighbor"))
+                               'posts '(posts replies))
+        (setq-local chirp-view-session account)
+        (let ((neighbor (copy-marker (1+ (chirp-entry-position-by-id "2")))))
+          (goto-char (point-min))
+          (call-interactively (key-binding (kbd "f")))
+          (funcall respond nil)
+          (chirp--run-pending-redraw (current-buffer))
+          (should (string-search "[Follow]" (buffer-string)))
+          (should (= neighbor (1+ (chirp-entry-position-by-id "2"))))))
       (chirp-test--with-entry
        (list :kind 'tweet :id "1" :author-handle "alice" :author-following-p t)
        (lambda (_view)

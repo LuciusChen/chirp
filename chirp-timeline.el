@@ -31,11 +31,11 @@
 (defvar-local chirp-timeline--unfiltered nil
   "Loaded posts before local rules, including posts hidden on older pages.")
 
-(defun chirp-timeline--reset-render-state ()
-  "Clear `chirp-timeline--unfiltered' before a full view render."
+(defun chirp-timeline--reset-view-state ()
+  "Clear `chirp-timeline--unfiltered' when replacing the current view."
   (setq-local chirp-timeline--unfiltered nil))
 
-(add-hook 'chirp--before-render-hook #'chirp-timeline--reset-render-state)
+(add-hook 'chirp--reset-view-hook #'chirp-timeline--reset-view-state)
 
 (defun chirp-timeline--title (kind)
   "Return the buffer title for timeline KIND."

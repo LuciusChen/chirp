@@ -1215,6 +1215,8 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
       (when (< start (point))
         (let ((entry (get-text-property start 'chirp-entry-item))
               (keys chirp-media-missing-files))
+          (when (and (eq (plist-get entry :kind) 'user) (plist-get entry :handle))
+            (push (cons 'user (downcase (plist-get entry :handle))) keys))
           (when (eq (plist-get entry :kind) 'tweet)
             (dolist (post (list entry (plist-get entry :quoted-tweet)))
               (when-let* ((id (plist-get post :id))) (push id keys))))
@@ -1249,7 +1251,7 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
           (chirp--update-current-entry-overlay))))))
 
 (defun chirp-render-refresh-entries (keys)
-  "Redraw entries matching KEYS, a list of post IDs and media paths.
+  "Redraw entries matching KEYS, post IDs, user keys or media paths.
 Return non-nil when the current buffer tracks fit entries for partial redraws."
   (when (text-property-not-all (point-min) (point-max) 'chirp-render--fit nil)
     (chirp-render--refit-entries
@@ -1681,7 +1683,7 @@ Indent the card with PREFIX."
               chirp-render--layout-scale 0
               chirp-render--metrics-cache nil))
 
-(add-hook 'chirp--before-render-hook #'chirp-render--reset-render-state)
+(add-hook 'chirp--reset-content-hook #'chirp-render--reset-render-state)
 
 (defun chirp-render--strip-trailing-separator (&optional remove-line)
   "Remove a graphical entry separator immediately before point.
@@ -1716,11 +1718,14 @@ preceding entry's trailing blank line so a fused section divider replaces it."
                              (and remove-line 'none)))))))
 
 (defun chirp-render-insert-tweet-list
-    (tweets &optional previous focus-id filtered thread-roles)
+    (tweets &optional previous focus-id filtered thread-roles skip)
   "Insert TWEETS, continuing the adjacent reply chain ending at PREVIOUS.
 In a thread, FOCUS-ID identifies the post to show in full.
 FILTERED associates revealed tweets with their matched rule labels.
-THREAD-ROLES is an alist mapping tweet objects to `ancestor' or `focus'."
+THREAD-ROLES maps tweets to `ancestor' or `focus'.  SKIP leaves that many
+leading cards in place while including them in reply-chain layout."
+  (when (and (> (or skip 0) 0) (eq (nth (1- skip) tweets) chirp-render--last-tweet))
+    (setq previous chirp-render--last-tweet tweets (nthcdr skip tweets) skip nil))
   (unless (and previous (eq previous chirp-render--last-tweet))
     (setq chirp-render--last-tweet previous
           chirp-render--reply-parents (make-hash-table :test #'equal))
@@ -1739,7 +1744,9 @@ THREAD-ROLES is an alist mapping tweet objects to `ancestor' or `focus'."
                   for grouped = (and parent (not role) (not direct-focus))
                   do (unless parent (clrhash chirp-render--reply-parents))
                   do (chirp-render--index-parent tweet chirp-render--reply-parents)
+                  do (setq chirp-render--last-tweet tweet)
                   collect (list tweet role (unless direct-focus parent) grouped direct-focus))))
+    (when skip (setq items (nthcdr skip items)))
     (when (nth 3 (car items))
       (chirp-render--strip-trailing-separator))
     (cl-loop for tail on items
@@ -1753,8 +1760,7 @@ THREAD-ROLES is an alist mapping tweet objects to `ancestor' or `focus'."
                  :expanded (and focus-id (equal focus-id (plist-get tweet :id)))
                  :filtered-rule (cdr (assq tweet filtered))
                  :thread-role role
-                 :separator (not next-grouped))
-             do (setq chirp-render--last-tweet tweet))))
+                 :separator (not next-grouped)))))
 
 (defun chirp-render-append-tweet-list (buffer tail)
   "Append the new posts in TAIL to BUFFER, preserving point and reply context.
@@ -1801,7 +1807,7 @@ The first post in TAIL is the last previously displayed post."
                               (if expanded "Hide" "Show") count
                               (if (= count 1) "reply" "replies"))
                       'face 'shadow 'chirp-replies-heading t
-                      'chirp-replies-count count
+                      'chirp-filter-state (cons count expanded)
                       'pointer 'hand 'mouse-face 'highlight
                       'help-echo "RET or click to toggle filtered replies")
           "\n\n"))

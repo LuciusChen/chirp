@@ -36,6 +36,16 @@
 (defvar-local chirp-thread--tab 'replies
   "Activity tab displayed in the current thread.")
 
+(defvar-local chirp-thread--ancestors nil
+  "Conversation above the current thread's focus.")
+
+(defun chirp-thread--insert-head (post ancestors)
+  "Insert ANCESTORS followed by the focused POST."
+  (chirp-render-insert-tweet-list
+   (append ancestors (and post (list post))) nil (plist-get post :id) nil
+   (append (mapcar (lambda (item) (cons item 'ancestor)) ancestors)
+           (and post (list (cons post 'focus))))))
+
 (defun chirp-thread--insert-tabs (post tab)
   "Insert the activity tabs for POST and select TAB."
   (setq chirp-thread--tab tab)
@@ -71,8 +81,8 @@ RELOAD requests fresh activity even when the saved count is zero."
          #'chirp-render-insert-tweet)
        empty (if users #'chirp-media-prefetch-user #'chirp-media-prefetch-tweet)
        (list 'thread post) nil
-       (lambda ()
-         (chirp-render-insert-tweet-list (list post) nil id nil (list (cons post 'focus)))
+       (lambda (from)
+         (unless from (chirp-thread--insert-head post chirp-thread--ancestors))
          (chirp-thread--insert-tabs post tab))))))
 
 (defun chirp-thread--view-tab (tab)
@@ -99,89 +109,105 @@ RELOAD requests fresh activity even when the saved count is zero."
   (interactive)
   (chirp-thread--view-tab 'reposts))
 
+(defun chirp-thread--insert-body (posts previous focus-id hidden expanded &optional retained)
+  "Insert POSTS after PREVIOUS, showing HIDDEN replies when EXPANDED.
+FOCUS-ID identifies direct replies.  RETAINED counts already displayed
+posts in fetch order, before grouping replies and related posts.  Return
+the earliest card whose layout can change at the section boundary."
+  (let* ((related-p (lambda (tweet) (eq (plist-get tweet :timeline-context) 'related)))
+         (groups (seq-group-by related-p posts))
+         (replies (alist-get nil groups))
+         (related (alist-get t groups))
+         (old-related (cl-count-if related-p posts :end (or retained 0)))
+         (old-replies (- (or retained 0) old-related))
+         (heading (and retained (text-property-any (point-min) (point-max) 'chirp-related-heading t)))
+         (footer (and retained (text-property-any (point-min) (point-max) 'chirp-replies-heading t)))
+         (filter-state (and hidden (cons (length hidden) expanded)))
+         (boundary (or footer heading (point-max)))
+         (changed-from (or (chirp--entry-position-backward boundary) (point-min)))
+         (inhibit-read-only t))
+    (when (or (> (length replies) old-replies)
+              (not (equal filter-state (and footer (get-text-property footer 'chirp-filter-state)))))
+      (goto-char boundary)
+      ;; A graphical related heading can take the place of the last card's
+      ;; separator.  Include that card when reopening the replies section.
+      (when (and heading (not footer) (> old-replies 0))
+        (goto-char (chirp--entry-position-backward (point)))
+        (cl-decf old-replies))
+      (delete-region (point) (if heading (save-excursion (goto-char heading) (line-beginning-position 2))
+                               (point-max)))
+      (when (or expanded (< old-replies (length replies)))
+        (chirp-render-insert-tweet-list replies previous focus-id nil nil old-replies))
+      (when hidden
+        (chirp-render-insert-filter-toggle (car filter-state) expanded)
+        (when expanded
+          (chirp-render-insert-tweet-list (mapcar #'car hidden) (or (car (last replies)) previous)
+                                          focus-id hidden)))
+      (when heading (chirp-render-insert-related-heading)))
+    (goto-char (point-max))
+    (when (> (length related) old-related)
+      (unless heading (chirp-render-insert-related-heading))
+      (chirp-render-insert-tweet-list related nil focus-id nil nil old-related))
+    changed-from))
+
+(defun chirp-thread--reading-y (window)
+  "Return the height above the reading line in WINDOW's text area."
+  (or (nth 2 (window-line-height nil window))
+      (when-let* ((xy (pos-visible-in-window-p (window-point window) window t)))
+        (- (cadr xy) (window-tab-line-height window) (window-header-line-height window)))))
+
+(defun chirp-thread--restore-reading-y (window y)
+  "Keep the reading line in WINDOW at its previous pixel offset Y."
+  (unless (equal y (chirp-thread--reading-y window))
+    (let* ((line (save-excursion (goto-char (window-point window))
+                                 (vertical-motion 0 window) (point)))
+           (size (window-text-pixel-size window (cons line (- (max 0 y))) line nil nil nil t)))
+      (set-window-start window (nth 2 size) t)
+      (set-window-vscroll window (max 0 (- (cadr size) y)) t))))
+
 (cl-defun chirp-thread--render-view
     (buffer title refresh ordered
-            &key anchor-id display-p tail hidden-entries show-hidden-p ancestors)
-  "Render ORDERED thread tweets into BUFFER.
-
-TITLE and REFRESH are the usual buffer metadata.  When ANCHOR-ID is non-nil,
-restore point to that entry.  DISPLAY-P shows the buffer.  When TAIL is
-non-nil, append replies after its first entry.  HIDDEN-ENTRIES holds
-`(TWEET . RULE)' pairs.  When SHOW-HIDDEN-P is non-nil,
-append filtered replies with their matched rule labels.  ANCESTORS precede
-the focus in conversation order."
+            &key anchor-id keep-head retained hidden-entries show-hidden-p ancestors)
+  "Render ORDERED posts and ANCESTORS into BUFFER with TITLE and REFRESH.
+ANCHOR-ID locates point.  KEEP-HEAD allows
+reuse of the conversation header.  RETAINED is the existing replies prefix.
+SHOW-HIDDEN-P expands the filtered posts in HIDDEN-ENTRIES.  Return the
+earliest position whose layout may have changed."
   (let* ((original-focus (car ordered))
-         (focus-id (plist-get original-focus :id)))
-    (setq ordered (chirp-remaining-posts ordered)
-          ancestors (chirp-remaining-posts ancestors)
-          tail (and tail (not (chirp-post-deleted-p (car tail))) (chirp-remaining-posts tail)))
+         (focus-id (plist-get original-focus :id))
+         (focus (and original-focus (not (chirp-post-deleted-p original-focus)) original-focus))
+         (posts (chirp-remaining-posts (cdr ordered)))
+         (ancestors (chirp-remaining-posts ancestors)))
     (when (> (hash-table-count chirp-deleted-posts) 0)
       (setq hidden-entries (seq-remove (lambda (item) (chirp-post-deleted-p (car item))) hidden-entries)))
-    (let ((focus-present (and ordered
-                              (or (eq (car ordered) original-focus)
-                                  (and focus-id
-                                       (equal (plist-get (car ordered) :id) focus-id)))
-                              (car ordered))))
-      (cl-flet* ((related-p (tweet) (eq (plist-get tweet :timeline-context) 'related))
-                 (insert-posts (posts previous)
-                   (let* ((groups (seq-group-by #'related-p posts))
-                          (replies (alist-get nil groups)))
-                     (chirp-render-insert-tweet-list replies previous focus-id)
-                     (when hidden-entries
-                       (chirp-render-insert-filter-toggle (length hidden-entries) show-hidden-p)
-                       (when show-hidden-p
-                         (chirp-render-insert-tweet-list
-                          (mapcar #'car hidden-entries) (or (car (last replies)) previous)
-                          focus-id hidden-entries)))
-                     (when-let* ((related (alist-get t groups)))
-                       (chirp-render-insert-related-heading)
-                       (chirp-render-insert-tweet-list related nil focus-id)))))
-        (with-current-buffer buffer
-          (let* ((heading (and tail (text-property-any (point-min) (point-max)
-                                                       'chirp-related-heading t)))
-                 (footer (and tail (text-property-any (point-min) (point-max)
-                                                      'chirp-replies-heading t)))
-                 (rendered-hidden (and footer (get-text-property footer 'chirp-replies-count)))
-                 (inhibit-read-only t))
-            (cond
-             ((and heading
-                   (eql (or rendered-hidden 0) (length hidden-entries))
-                   (seq-every-p #'related-p (cdr tail))
-                   (when-let* ((last-pos (chirp--entry-position-backward (point-max)))
-                               ((> last-pos heading))
-                               (last-related (get-text-property last-pos 'chirp-entry-item))
-                               ((and (related-p last-related)
-                                     (not (chirp-post-deleted-p last-related)))))
-                     (goto-char (point-max))
-                     (chirp-render-insert-tweet-list (cdr tail) last-related focus-id)
-                     t)))
-             ((and tail (not heading))
-              (goto-char (point-max))
-              (when footer
-                (delete-region footer (point)))
-              (insert-posts (cdr tail) (car tail)))
-             (t
-              (chirp-render-into-buffer
-               buffer title refresh
-               (lambda ()
-                 (if (or ordered ancestors hidden-entries)
-                     (let* ((focus focus-present)
-                            (head (append ancestors (and focus (list focus))))
-                            (body (if focus (cdr ordered) ordered))
-                            (roles (append (mapcar (lambda (item) (cons item 'ancestor)) ancestors)
-                                           (and focus (list (cons focus 'focus))))))
-                       (chirp-render-insert-tweet-list head nil focus-id nil roles)
-                       (when focus (chirp-thread--insert-tabs focus 'replies))
-                       (insert-posts body (car (last head))))
-                   (chirp-render-insert-empty "No thread data returned."))))))))))
     (with-current-buffer buffer
-      (setq-local chirp--timeline-kind (and focus-id (not (chirp-post-deleted-p original-focus))
-                                            (list 'thread original-focus)))
-      (or (chirp-restore-point-anchor anchor-id)
-          (and ancestors (chirp-restore-point-anchor focus-id))
-          (chirp-move-point-to-first-entry)))
-    (when display-p
-      (chirp-display-buffer buffer))))
+      (let* ((from (and (or keep-head retained) focus
+                        (equal chirp--timeline-kind (list 'thread focus))
+                        (equal ancestors chirp-thread--ancestors)
+                        (chirp--tabs-start)))
+             (changed-from (or from (point-min))))
+        (cl-flet ((body (count)
+                    (chirp-thread--insert-body posts (or focus (car (last ancestors))) focus-id
+                                               hidden-entries show-hidden-p count)))
+          (if (and from retained (eq chirp-thread--tab 'replies)
+                   (equal retained (seq-take ordered (length retained))))
+              (setq changed-from (body (length (chirp-remaining-posts (cdr retained)))))
+            (chirp-render-into-buffer
+             buffer title refresh
+             (lambda ()
+               (if (or focus posts ancestors hidden-entries)
+                   (progn
+                     (unless from (chirp-thread--insert-head focus ancestors))
+                     (when focus (chirp-thread--insert-tabs focus 'replies))
+                     (body nil))
+                 (chirp-render-insert-empty "No thread data returned.")))
+             from)))
+        (setq-local chirp-thread--ancestors ancestors
+                    chirp--timeline-kind (and focus-id focus (list 'thread focus)))
+        (or (chirp-restore-point-anchor anchor-id)
+            (and ancestors (chirp-restore-point-anchor focus-id))
+            (chirp-move-point-to-first-entry))
+        changed-from))))
 
 (defun chirp-thread-open (tweet-or-url &optional focus-id buffer)
   "Open a thread for TWEET-OR-URL focused on FOCUS-ID in BUFFER."
@@ -217,35 +243,36 @@ the focus in conversation order."
                    hidden-entries hidden)))
          (toggle-hidden ()
            (setq show-hidden-p (not show-hidden-p))
-           (render-current 'chirp-replies-heading)
+           (render-current 'chirp-replies-heading nil saved-ordered)
            (when show-hidden-p
              (let ((hidden-tweets (mapcar #'car hidden-entries)))
                (chirp-render-prepare-tweets hidden-tweets buffer))))
-         (render-current (&optional anchor-id display-p tail)
-           (chirp-thread--render-view
-            buffer title refresh saved-ordered
-            :anchor-id anchor-id :display-p (and display-p (not shown))
-            :tail tail :hidden-entries hidden-entries :show-hidden-p show-hidden-p
-            :ancestors ancestors)
-           (when display-p (setq shown t))
-           (with-current-buffer buffer
-             (setq-local chirp--timeline-next-cursor next-cursor
-                         chirp--timeline-exhausted-p (and ready (not next-cursor))
-                         chirp--timeline-load-more-function
-                         (and next-cursor #'load-more)
-                         chirp--toggle-hidden-replies-function
-                         (and hidden-entries #'toggle-hidden))
-             (when ready
-               (setq-local chirp-spam-rules-reapply-function
+         (render-current (&optional anchor-id display-p retained)
+           (prog1 (chirp-thread--render-view
+                   buffer title refresh saved-ordered :anchor-id anchor-id :retained retained
+                   :hidden-entries hidden-entries :show-hidden-p show-hidden-p
+                   :ancestors ancestors :keep-head display-p)
+             (when (and display-p (not shown))
+               (setq shown t)
+               (chirp-display-buffer buffer))
+             (with-current-buffer buffer
+               (setq-local chirp--timeline-next-cursor next-cursor
+                           chirp--timeline-exhausted-p (and ready (not next-cursor))
+                           chirp--timeline-load-more-function
+                           (and next-cursor #'load-more)
+                           chirp--toggle-hidden-replies-function
+                           (and hidden-entries #'toggle-hidden))
+               (when ready
+                 (setq-local chirp-spam-rules-reapply-function
+                             (lambda ()
+                               (partition-current)
+                               (apply-prefetched-article)
+                               (present-current (chirp-capture-point-anchor)))))
+               (setq-local chirp--rerender-function
                            (lambda ()
-                             (partition-current)
-                             (apply-prefetched-article)
-                             (present-current (chirp-capture-point-anchor)))))
-             (setq-local chirp--rerender-function
-                         (lambda ()
-                           (render-current
-                            (with-current-buffer buffer
-                              (chirp-capture-point-anchor)))))))
+                             (render-current
+                              (with-current-buffer buffer
+                                (chirp-capture-point-anchor))))))))
          (load-more (anchor-id)
            (unless (or loading-more (null next-cursor))
              (setq loading-more t)
@@ -255,19 +282,23 @@ the focus in conversation order."
               (lambda (tweets envelope)
                 (when (chirp-request-current-p buffer token)
                   (let* ((cursor (chirp-backend-envelope-next-cursor envelope))
-                         (old-count (length saved-ordered))
-                         (old-ancestors ancestors))
+                         (previous saved-ordered)
+                         (merged (chirp-append-unique-tweets all-tweets tweets))
+                         (added (nthcdr (length all-tweets) merged)))
                     (setq next-cursor (chirp-next-page-cursor next-cursor cursor)
-                          loading-more nil
-                          all-tweets (chirp-append-unique-tweets all-tweets tweets))
+                          loading-more nil all-tweets merged)
                     (partition-current)
                     (apply-prefetched-article)
-                    (let ((tail (and (equal old-ancestors ancestors) (not show-hidden-p)
-                                     (> old-count 0)
-                                     (nthcdr (1- old-count) saved-ordered))))
-                      (render-current (chirp-page-anchor buffer anchor-id) nil tail)
-                      (chirp-render-prepare-tweets
-                       (if tail (cdr tail) (append ancestors saved-ordered)) buffer)))
+                    (let* ((window (chirp-buffer-window buffer))
+                           (reader (and window (window-point window)))
+                           (y (and reader (chirp-thread--reading-y window)))
+                           (from (render-current (chirp-page-anchor buffer anchor-id) nil previous)))
+                      (when (and y (>= reader from))
+                        (with-current-buffer buffer (chirp-thread--restore-reading-y window y))))
+                    (chirp-render-prepare-tweets
+                     (chirp-remaining-posts (if show-hidden-p added
+                                              (seq-difference added (mapcar #'car hidden-entries) #'eq)))
+                     buffer))
                   (if next-cursor (chirp-clear-status buffer)
                     (chirp-set-status buffer "End of thread" 'info))))
               (lambda (reason)
@@ -276,12 +307,17 @@ the focus in conversation order."
                   (chirp-set-status buffer (concat reason " · N retry") 'error)))
               next-cursor)))
          (present-current (&optional anchor-id display-p)
+           (when display-p
+             (with-current-buffer buffer
+               (when (and saved-ordered (equal chirp--timeline-kind (list 'thread (car saved-ordered))))
+                 (setcar saved-ordered (cadr chirp--timeline-kind))
+                 (when all-tweets (setcar all-tweets (car saved-ordered))))))
            (render-current (or anchor-id (with-current-buffer buffer
                                            (chirp--tab-anchor-at-point)))
                            display-p)
            (chirp-media-prefetch-article-body (car saved-ordered) buffer)
            (chirp-render-prepare-tweets (append ancestors saved-ordered) buffer))
-         (apply-prefetched-article ()
+         (apply-prefetched-article (&optional in-place)
            (let ((focus (car saved-ordered)))
              (when (and focus prefetched-article (not (eq focus prefetched-article))
                         (equal (plist-get focus :id) (plist-get prefetched-article :id))
@@ -293,7 +329,7 @@ the focus in conversation order."
                ;; and keep `all-tweets' aligned so later repartitions preserve
                ;; in-place metric/translation updates on the focus post.
                (let ((original focus))
-                 (setq focus (copy-sequence focus))
+                 (unless in-place (setq focus (copy-sequence focus)))
                  (dolist (key '(:article-title :article-url :article-cover-url :article-preview
                                 :article-body :article-text))
                    (when-let* ((value (plist-get prefetched-article key))
@@ -305,12 +341,16 @@ the focus in conversation order."
                                         (not (chirp-tweet-article-body prefetched-article t))))
                  (setq saved-ordered (cons focus (cdr saved-ordered)))
                  (when (eq (car all-tweets) original)
-                   (setq all-tweets (cons focus (cdr all-tweets))))))))
+                   (setq all-tweets (cons focus (cdr all-tweets))))
+                 focus))))
          (handle-article-success (article-tweet _envelope)
            (when (chirp-request-current-p buffer token)
              (setq prefetched-article article-tweet)
-             (when (apply-prefetched-article)
-               (present-current (with-current-buffer buffer (chirp-capture-point-anchor))))
+             (when-let* ((focus (apply-prefetched-article t)))
+               (with-current-buffer buffer
+                 (chirp-render-refresh-entries (list (plist-get focus :id))))
+               (chirp-media-prefetch-article-body focus buffer)
+               (chirp-render-prepare-tweets (list focus) buffer))
              (chirp-clear-status buffer)))
          (maybe-request-article (tweet)
            (when (and (not article-requested-p)
@@ -328,7 +368,12 @@ the focus in conversation order."
       (when (and (listp tweet-or-url)
                  (eq (plist-get tweet-or-url :kind) 'tweet)
                  (or (null focus-id) (equal (plist-get tweet-or-url :id) focus-id)))
-        (setq saved-ordered (list tweet-or-url))
+        (with-current-buffer buffer
+          (when (equal chirp--timeline-kind (list 'thread tweet-or-url))
+            (setq ancestors chirp-thread--ancestors shown (eq buffer (window-buffer)))))
+        (setq saved-ordered (list (if (chirp-thread--article-fetch-needed-p tweet-or-url)
+                                      (copy-sequence tweet-or-url)
+                                    tweet-or-url)))
         (present-current nil t))
       (when (and (listp tweet-or-url) (plist-get tweet-or-url :id))
         (maybe-request-article tweet-or-url))
@@ -352,7 +397,8 @@ the focus in conversation order."
              (chirp-clear-status buffer))))
        (lambda (message)
          (when (chirp-request-current-p buffer token)
-           (chirp-show-error buffer title refresh message)))))))
+           (if shown (chirp-set-status buffer message 'error)
+             (chirp-show-error buffer title refresh message))))))))
 
 (provide 'chirp-thread)
 

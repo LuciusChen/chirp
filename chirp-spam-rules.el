@@ -178,11 +178,11 @@ Existing `@handle' rules continue to match locally."
 (defvar-local chirp-spam-rules-reapply-function nil
   "Function to reapply saved rules to the posts loaded in this view.")
 
-(defun chirp-spam-rules--reset-render-state ()
-  "Clear `chirp-spam-rules-reapply-function' before a full view render."
+(defun chirp-spam-rules--reset-view-state ()
+  "Clear `chirp-spam-rules-reapply-function' when replacing the current view."
   (setq-local chirp-spam-rules-reapply-function nil))
 
-(add-hook 'chirp--before-render-hook #'chirp-spam-rules--reset-render-state)
+(add-hook 'chirp--reset-view-hook #'chirp-spam-rules--reset-view-state)
 
 (defun chirp-spam-rules--default-alist ()
   "Pair editable reply labels with their configured Lisp rules."

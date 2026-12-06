@@ -1,6 +1,7 @@
 ;;; gui-smoke.el --- Exercise actual display geometry -*- lexical-binding: t; -*-
 
 (require 'cl-lib)
+(require 'ert)
 (require 'chirp-render)
 
 (defun chirp-check-visible-slices ()
@@ -37,7 +38,11 @@
 (defun chirp-run-gui-smoke ()
   "Run the display check after mapping the frame and return its exit status."
   (condition-case err
-      (progn (chirp-check-visible-slices) (kill-emacs 0))
+      (progn
+        (chirp-check-visible-slices)
+        (let ((result (ert-run-test (ert-get-test 'chirp-thread-paginates-while-reading-filtered-replies))))
+          (unless (ert-test-passed-p result) (error "Pagination failed: %S" result)))
+        (kill-emacs 0))
     (error (princ (error-message-string err) #'external-debugging-output)
            (kill-emacs 1))))
 
