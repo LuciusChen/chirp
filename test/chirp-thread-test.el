@@ -86,7 +86,11 @@
               (accept-process-output nil 0.01))
             (should (string-search "你好" (buffer-string)))
             (should (= quote-text (1+ (chirp-entry-position-by-id "43"))))
-            (should (eq (get-text-property (point) 'chirp-profile-view-mode) 'quotes))))))))
+            (should (eq (get-text-property (point) 'chirp-profile-view-mode) 'quotes))
+            (goto-char (1+ (chirp-entry-position-by-id "43")))
+            (call-interactively (key-binding (kbd "g")))
+            (funcall quotes (list '(:kind tweet :id "43" :text "Quoted post")) nil)
+            (should (= (point) (1+ (chirp-entry-position-by-id "43"))))))))))
 
 (ert-deftest chirp-thread-continues-replies-and-can-retry ()
   "A failed page remains retryable, and repeated entries are displayed once."

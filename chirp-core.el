@@ -892,7 +892,7 @@ HEADER inserts the heading and tabs, or only tabs when passed a position."
                (with-current-buffer buffer
                  (cond
                   ((not page)
-                   (let ((anchor (and header (chirp--tab-anchor-at-point)))
+                   (let ((anchor (and header (chirp-capture-point-anchor)))
                          (from (and header (equal kind chirp--timeline-kind) (chirp--tabs-start))))
                      (chirp-render-into-buffer buffer title refresh (lambda () (redraw from)) from)
                      (chirp-restore-point-anchor anchor))
