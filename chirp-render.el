@@ -19,8 +19,6 @@
 (require 'chirp-media)
 (require 'nerd-icons nil t)
 
-(declare-function image-size "image.c" (spec &optional pixels frame))
-
 (defface chirp-author-face
   '((t :inherit (bold font-lock-keyword-face)))
   "Face used for author names."
@@ -1037,27 +1035,20 @@ BLUE-VERIFIED-P adds a badge.  AVATAR-SIZE overrides the default pixel width."
 (defun chirp-render--rendered-thumbnail-row-metrics
     (text minimum-height window)
   "Return rendered metrics for TEXT using MINIMUM-HEIGHT in WINDOW, or nil."
-  (when (and window
-             (display-graphic-p (window-frame window)))
+  (when (and (window-live-p window) (display-graphic-p (window-frame window)))
     (let ((remapping face-remapping-alist))
       (with-temp-buffer
         (setq-local face-remapping-alist remapping
                     line-spacing 0
                     truncate-lines t)
         (insert text (propertize "x" 'face 'default))
-        (when-let* ((rendered-height
-                     (ignore-errors
-                       (cdr (buffer-text-pixel-size
-                             (current-buffer) window t))))
+        (when-let* ((rendered-height (cdr (buffer-text-pixel-size nil window t)))
                     ((numberp rendered-height))
                     ((> rendered-height 0)))
           (insert (propertize
                    " " 'display
                    `(space :height (,rendered-height) :ascent 100)))
-          (when-let* ((probe-height
-                       (ignore-errors
-                         (cdr (buffer-text-pixel-size
-                               (current-buffer) window t))))
+          (when-let* ((probe-height (cdr (buffer-text-pixel-size nil window t)))
                       ((numberp probe-height))
                       ((> probe-height 0)))
             (let* ((content-ascent (- (* 2 rendered-height) probe-height))

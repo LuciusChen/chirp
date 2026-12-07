@@ -396,8 +396,7 @@ Return nil when TEXT has no visible characters left."
                     (parsed-hosts
                      (cl-loop for url in urls
                               for host = (and (stringp url)
-                                              (when-let* ((p (ignore-errors (url-generic-parse-url url))))
-                                                (url-host p)))
+                                              (url-host (url-generic-parse-url url)))
                               when (and (stringp host) (not (string-empty-p host)))
                               collect (downcase host))))
           (cl-loop for (target . label) in hosts

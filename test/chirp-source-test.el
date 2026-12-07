@@ -71,7 +71,7 @@
                      (not (string-prefix-p "make-chirp-" name)))
             ;; Vertico has no public API for its highlighted candidate.
             (should (and (equal file "chirp-actions.el")
-                         (memq (cadr form) '(chirp-compose--preview-post vertico--candidate))
+                         (eq (cadr form) 'chirp-compose--preview-post)
                          (memq sym '(vertico--candidate vertico--input)))))))))
   (goto-char (point-min))
   (while (re-search-forward "^;;;###autoload[ \t]*$" nil t)

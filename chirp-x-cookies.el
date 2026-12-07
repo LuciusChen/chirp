@@ -15,11 +15,6 @@
 (require 'cl-lib)
 (require 'subr-x)
 
-(declare-function sqlite-available-p "sqlite.c" ())
-(declare-function sqlite-open "sqlite.c" (&optional file))
-(declare-function sqlite-select "sqlite.c" (db query &optional values return-type))
-(declare-function sqlite-close "sqlite.c" (db))
-
 (defcustom chirp-x-cookie-browser nil
   "Preferred browser symbol for automatic X cookie import, or nil for auto.
 
@@ -215,10 +210,12 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
       (progn (chirp-x-cookies--record-issue :missing-tools "GnuTLS AES-128-CBC")
              nil)
     (when (and (> (length ciphertext) 0) (zerop (% (length ciphertext) 16)))
-      (when-let* ((plain (car (ignore-errors
-                                (gnutls-symmetric-decrypt
-                                 'AES-128-CBC (copy-sequence key-bytes)
-                                 (make-string 16 32) ciphertext))))
+      ;; GnuTLS signals plain errors on cipher failure.  Try the next profile.
+      (when-let* ((plain (condition-case-unless-debug nil
+                             (car (gnutls-symmetric-decrypt
+                                   'AES-128-CBC (copy-sequence key-bytes)
+                                   (make-string 16 32) ciphertext))
+                           (error nil)))
                   ((> (length plain) 0))
                   (pad (aref plain (1- (length plain))))
                   ((<= 1 pad 16))
@@ -319,17 +316,15 @@ Supported values are `chrome', `dia', `arc', `brave', `edge', `chromium',
        (chirp-x-cookies--record-denied label))
      nil)))
 
-(defun chirp-x-cookies--with-db-copy (db-file fn &optional label)
-  "Copy SQLite DB-FILE (with WAL/SHM if present) to a temp dir and call FN.
-
-Optional LABEL identifies the browser for permission-error reporting."
-  (when (and (fboundp 'sqlite-available-p)
-             (sqlite-available-p)
+(defun chirp-x-cookies--query-db-copy (db-file query values label)
+  "Run QUERY with VALUES on a temporary copy of DB-FILE and its WAL/SHM.
+Use the browser LABEL when reporting permission errors."
+  (when (and (sqlite-available-p)
+             (fboundp 'sqlite-open) (fboundp 'sqlite-select) (fboundp 'sqlite-close)
              (file-regular-p db-file)
              (file-readable-p db-file))
     (let* ((tmp-dir (make-temp-file "chirp-cookies-" t))
-           (copy (expand-file-name (file-name-nondirectory db-file) tmp-dir))
-           db)
+           (copy (expand-file-name (file-name-nondirectory db-file) tmp-dir)))
       (unless (eq system-type 'windows-nt)
         (set-file-modes tmp-dir #o700))
       (unwind-protect
@@ -340,15 +335,14 @@ Optional LABEL identifies the browser for permission-error reporting."
                   (let ((sidecar (concat db-file suffix)))
                     (when (file-readable-p sidecar)
                       (copy-file sidecar (concat copy suffix) t))))
-                (setq db (sqlite-open copy))
-                (funcall fn db))
+                (when-let* ((db (sqlite-open copy)))
+                  (unwind-protect (sqlite-select db query values)
+                    (sqlite-close db))))
             (file-error
              (when (chirp-x-cookies--permission-error-p err)
                (chirp-x-cookies--record-denied label))
              nil)
-            (error nil))
-        (when db
-          (ignore-errors (sqlite-close db)))
+            (sqlite-error nil))
         (ignore-error file-error (delete-directory tmp-dir t))))))
 
 (defun chirp-x-cookies--profile-db-files (spec)
@@ -399,67 +393,59 @@ Optional LABEL identifies the browser for permission-error reporting."
   "Read X `(AUTH-TOKEN . CT0)' and timestamp from Firefox DB-FILE, or nil.
 
 Optional LABEL identifies the browser for permission-error reporting."
-  (chirp-x-cookies--with-db-copy
-   db-file
-   (lambda (db)
-     (let ((rows (sqlite-select
-                  db
-                  "SELECT name, value, lastAccessed FROM moz_cookies
-                   WHERE name IN ('auth_token', 'ct0')
-                     AND host IN ('.x.com', 'x.com')
-                     AND (expiry IS NULL OR expiry = 0 OR expiry > ?)
-                   ORDER BY lastAccessed DESC"
-                  (list (floor (float-time)))))
-           auth ct0 latest)
-       (dolist (row rows)
-         (pcase-let ((`(,name ,value ,accessed) row))
-           (when (and (stringp value) (not (string-blank-p value)))
-             (cond
-              ((and (equal name "auth_token") (not auth))
-               (setq auth value))
-              ((and (equal name "ct0") (not ct0))
-               (setq ct0 value)))
-             (when (numberp accessed)
-               (setq latest (max (or latest 0) accessed))))))
-       (when (and auth ct0)
-         (list :auth-token auth :ct0 ct0 :timestamp (or latest 0)))))
-   label))
+  (let ((rows (chirp-x-cookies--query-db-copy
+               db-file
+               "SELECT name, value, lastAccessed FROM moz_cookies
+                WHERE name IN ('auth_token', 'ct0')
+                  AND host IN ('.x.com', 'x.com')
+                  AND (expiry IS NULL OR expiry = 0 OR expiry > ?)
+                ORDER BY lastAccessed DESC"
+               (list (floor (float-time))) label))
+        auth ct0 latest)
+    (dolist (row rows)
+      (pcase-let ((`(,name ,value ,accessed) row))
+        (when (and (stringp value) (not (string-blank-p value)))
+          (cond
+           ((and (equal name "auth_token") (not auth))
+            (setq auth value))
+           ((and (equal name "ct0") (not ct0))
+            (setq ct0 value)))
+          (when (numberp accessed)
+            (setq latest (max (or latest 0) accessed))))))
+    (when (and auth ct0)
+      (list :auth-token auth :ct0 ct0 :timestamp (or latest 0)))))
 
 (defun chirp-x-cookies--scan-chromium-db (db-file &optional label)
   "Return raw X cookie rows from Chromium DB-FILE when both cookies exist.
 
 Optional LABEL identifies the browser for permission-error reporting."
-  (chirp-x-cookies--with-db-copy
-   db-file
-   (lambda (db)
-     (let* ((now-filetime (+ (* (floor (float-time)) 1000000)
-                             chirp-x-cookies--chromium-epoch-offset))
-            (rows (sqlite-select
-                   db
-                   "SELECT host_key, name, value, encrypted_value, last_access_utc
-                    FROM cookies
-                    WHERE name IN ('auth_token', 'ct0')
-                      AND host_key IN ('.x.com', 'x.com')
-                      AND (expires_utc IS NULL OR expires_utc = 0 OR expires_utc > ?)
-                    ORDER BY last_access_utc DESC"
-                   (list now-filetime)))
-            auth-row ct0-row)
-       (dolist (row rows)
-         (let ((name (nth 1 row)))
-           (cond
-            ((and (equal name "auth_token") (not auth-row))
-             (setq auth-row row))
-            ((and (equal name "ct0") (not ct0-row))
-             (setq ct0-row row)))))
-       (when (and auth-row ct0-row)
-         (let ((raw-ts (max (or (nth 4 auth-row) 0)
-                            (or (nth 4 ct0-row) 0))))
-           (list :auth-row auth-row
-                 :ct0-row ct0-row
-                 :timestamp (if (> raw-ts chirp-x-cookies--chromium-epoch-offset)
-                                (- raw-ts chirp-x-cookies--chromium-epoch-offset)
-                              raw-ts))))))
-   label))
+  (let* ((now-filetime (+ (* (floor (float-time)) 1000000)
+                          chirp-x-cookies--chromium-epoch-offset))
+         (rows (chirp-x-cookies--query-db-copy
+                db-file
+                "SELECT host_key, name, value, encrypted_value, last_access_utc
+                 FROM cookies
+                 WHERE name IN ('auth_token', 'ct0')
+                   AND host_key IN ('.x.com', 'x.com')
+                   AND (expires_utc IS NULL OR expires_utc = 0 OR expires_utc > ?)
+                 ORDER BY last_access_utc DESC"
+                (list now-filetime) label))
+         auth-row ct0-row)
+    (dolist (row rows)
+      (let ((name (nth 1 row)))
+        (cond
+         ((and (equal name "auth_token") (not auth-row))
+          (setq auth-row row))
+         ((and (equal name "ct0") (not ct0-row))
+          (setq ct0-row row)))))
+    (when (and auth-row ct0-row)
+      (let ((raw-ts (max (or (nth 4 auth-row) 0)
+                         (or (nth 4 ct0-row) 0))))
+        (list :auth-row auth-row
+              :ct0-row ct0-row
+              :timestamp (if (> raw-ts chirp-x-cookies--chromium-epoch-offset)
+                             (- raw-ts chirp-x-cookies--chromium-epoch-offset)
+                           raw-ts))))))
 
 (defun chirp-x-cookies--resolve-chromium-row (row spec secret-cache)
   "Extract plaintext cookie value from Chromium ROW using SPEC and SECRET-CACHE."
@@ -645,7 +631,7 @@ Each entry is a plist `(:browser SYMBOL :profile NAME :label DISPLAY)'.
 Prioritizes currently running and default browsers, skips unreadable
 directories, and does not touch the OS Keychain."
   (chirp-x-cookies--reset-issues)
-  (if (not (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (if (not (sqlite-available-p))
       (progn
         (setq chirp-x-cookies--last-issues
               (plist-put chirp-x-cookies--last-issues :sqlite-unavailable t))
@@ -688,7 +674,7 @@ Auto-detection scans currently running browsers first, then the system default
 browser, and only touches remaining browsers if earlier candidates fail or are
 exhausted.  Duplicate `(auth_token . ct0)' pairs are skipped."
   (chirp-x-cookies--reset-issues)
-  (if (not (and (fboundp 'sqlite-available-p) (sqlite-available-p)))
+  (if (not (sqlite-available-p))
       (progn
         (setq chirp-x-cookies--last-issues
               (plist-put chirp-x-cookies--last-issues :sqlite-unavailable t))

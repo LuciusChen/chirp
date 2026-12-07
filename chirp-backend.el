@@ -913,7 +913,7 @@ pagination.  TAG selects a topic on Home."
   (let ((ms (cond ((integerp stamp) stamp)
                   ((not (stringp stamp)) nil)
                   ((string-match-p "\\`[0-9]+\\'" stamp) (string-to-number stamp))
-                  (t (when-let* ((time (ignore-errors (parse-iso8601-time-string stamp t))))
+                  (t (when-let* ((time (ignore-error wrong-type-argument (parse-iso8601-time-string stamp t))))
                        (car (time-convert time 1000)))))))
     (and ms (> ms 0) ms)))
 

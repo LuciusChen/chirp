@@ -23,7 +23,6 @@
 (require 'chirp-spam-rules)
 (require 'chirp-timeline)
 (require 'chirp-thread)
-(declare-function vertico--candidate "ext:vertico" (&optional hl))
 
 (declare-function chirp-me "chirp" ())
 (declare-function chirp-profile "chirp" (handle))

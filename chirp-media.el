@@ -19,8 +19,6 @@
 (require 'warnings)
 (require 'chirp-core)
 
-(declare-function image-size "image.c" (spec &optional pixels frame))
-
 (defcustom chirp-media-cache-max-bytes (* 256 1024 1024)
   "Maximum total size in bytes kept under `chirp-cache-directory', or nil.
 When exceeded, Chirp lazily removes the oldest cached media files."
@@ -294,7 +292,7 @@ Return the number of removed cache files."
 
 (defun chirp-media--url-extension (url fallback)
   "Return a recognized media file extension for URL, or FALLBACK."
-  (let* ((parsed (ignore-errors (url-generic-parse-url url)))
+  (let* ((parsed (and (stringp url) (url-generic-parse-url url)))
          (path-and-query (and parsed (url-path-and-query parsed)))
          (path (car path-and-query))
          (query (cdr path-and-query))
@@ -317,8 +315,7 @@ Return the number of removed cache files."
 (defun chirp-media--image-type-from-header (file)
   "Return the image type symbol detected from FILE's header bytes, or nil."
   (when (and (stringp file) (file-readable-p file))
-    (or (and (fboundp 'image-type-from-file-header)
-             (ignore-errors (image-type-from-file-header file)))
+    (or (ignore-error file-error (image-type-from-file-header file))
         (condition-case nil
             (with-temp-buffer
               (set-buffer-multibyte nil)
@@ -784,14 +781,14 @@ below a square crop transparent."
                             (integerp meta-h) (> meta-h 0))
                        (chirp-media--thumbnail-dimensions
                         meta-w meta-h chirp-media-thumbnail-size))
-                      ((when-let* (((fboundp 'image-size))
-                                   (sig (chirp-media--file-signature file))
-                                   (dims (or (gethash sig chirp-media--image-size-cache)
-                                             (when-let* ((img (ignore-errors (create-image file)))
-                                                         (sz (ignore-errors (image-size img t))))
-                                               (chirp-cache-put sig sz chirp-media--image-size-cache 512)))))
-                         (chirp-media--thumbnail-dimensions
-                          (car dims) (cdr dims) chirp-media-thumbnail-size)))
+                      ((when (fboundp 'image-size)
+                         (when-let* ((sig (chirp-media--file-signature file))
+                                     (dims (or (gethash sig chirp-media--image-size-cache)
+                                               (when-let* ((img (ignore-error unknown-image-type (create-image file)))
+                                                           (sz (image-size img t)))
+                                                 (chirp-cache-put sig sz chirp-media--image-size-cache 512)))))
+                           (chirp-media--thumbnail-dimensions
+                            (car dims) (cdr dims) chirp-media-thumbnail-size))))
                       ;; SVG can still embed a video poster Emacs cannot size.
                       (video (cons chirp-media-thumbnail-size chirp-media-thumbnail-size)))))
           (when size
@@ -948,7 +945,7 @@ canvas for a square of side WIDTH, leaving extra rows transparent."
 (defun chirp-media--download-filename (media)
   "Return a default download file name for MEDIA."
   (let* ((url (chirp-media-download-url media))
-         (parsed (and (stringp url) (ignore-errors (url-generic-parse-url url))))
+         (parsed (and (stringp url) (url-generic-parse-url url)))
          (path (and parsed (url-filename parsed)))
          (base (and path
                     (car (split-string (file-name-nondirectory path) "\\?"))))
