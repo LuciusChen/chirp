@@ -1282,17 +1282,23 @@ With nil or `:scroll', use the reading position when the response arrives."
   (plist-get (chirp-entry-at-point) :id))
 
 (defun chirp-entry-position-by-id (id)
-  "Return the start of a post by ID or by its (MODULE . ID) feed position."
+  "Return the start of a post by ID or by its (MODULE . ID) feed position.
+Prefer an exact feed-position match over a grouped copy with the same ID."
   (when id
     (let ((pos (chirp--entry-position-forward (point-min)))
-          found)
-      (while (and pos (not found))
-        (let ((entry (get-text-property pos 'chirp-entry-item)))
-          (when (equal (if (consp id) (chirp-tweet-key entry) (plist-get entry :id)) id)
-            (setq found pos)))
-        (unless found
-          (setq pos (chirp--entry-position-forward (min (point-max) (1+ pos))))))
-      found)))
+          fallback)
+      (catch 'found
+        (while pos
+          (let* ((entry (get-text-property pos 'chirp-entry-item))
+                 (entry-id (plist-get entry :id))
+                 (module (plist-get entry :feed-module))
+                 (key (if module (cons module entry-id) entry-id)))
+            (cond
+             ((equal key id) (throw 'found pos))
+             ((and (not fallback) (not (consp id)) (equal entry-id id))
+              (setq fallback pos))))
+          (setq pos (chirp--entry-position-forward (min (point-max) (1+ pos)))))
+        fallback))))
 
 (defun chirp-goto-entry-id (id)
   "Move point to the entry whose id equals ID."
