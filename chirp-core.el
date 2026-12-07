@@ -1073,6 +1073,11 @@ CHANGE selects entries by post ID, (user . HANDLE), or missing file path."
   (when-let* ((tab (get-text-property (point) 'chirp-profile-view-mode)))
     (list :tab tab)))
 
+(defun chirp--entry-position-key (entry)
+  "Return the ID of ENTRY, paired with its feed module when grouped."
+  (let ((id (plist-get entry :id)))
+    (if-let* ((module (plist-get entry :feed-module))) (cons module id) id)))
+
 (defun chirp-capture-point-anchor ()
   "Return a stable anchor describing the current point location."
   (cond
@@ -1091,7 +1096,7 @@ CHANGE selects entries by post ID, (user . HANDLE), or missing file path."
                                         when (and (eq (plist-get post :kind) 'tweet)
                                                   (not (chirp--post-removed-p post key chirp-view-session)))
                                         return (plist-get post :id)))
-            (list :entry-id (if (plist-get entry :feed-module) (chirp-tweet-key entry) (plist-get entry :id))
+            (list :entry-id (chirp--entry-position-key entry)
                   :offset (- (point) entry-start))))
       (list :position (point))))))
 
@@ -1289,13 +1294,10 @@ Prefer an exact feed-position match over a grouped copy with the same ID."
           fallback)
       (catch 'found
         (while pos
-          (let* ((entry (get-text-property pos 'chirp-entry-item))
-                 (entry-id (plist-get entry :id))
-                 (module (plist-get entry :feed-module))
-                 (key (if module (cons module entry-id) entry-id)))
+          (let ((entry (get-text-property pos 'chirp-entry-item)))
             (cond
-             ((equal key id) (throw 'found pos))
-             ((and (not fallback) (not (consp id)) (equal entry-id id))
+             ((equal (chirp--entry-position-key entry) id) (throw 'found pos))
+             ((and (not fallback) (not (consp id)) (equal (plist-get entry :id) id))
               (setq fallback pos))))
           (setq pos (chirp--entry-position-forward (min (point-max) (1+ pos)))))
         fallback))))
@@ -1833,9 +1835,7 @@ When MAX-COUNT is non-nil, return at most that many images."
 
 (defun chirp-tweet-key (tweet)
   "Return the merge key for TWEET, keeping each feed module's copy distinct."
-  (if-let* ((module (plist-get tweet :feed-module)))
-      (cons module (plist-get tweet :id))
-    (or (plist-get tweet :id) (plist-get tweet :url) (plist-get tweet :text))))
+  (or (chirp--entry-position-key tweet) (plist-get tweet :url) (plist-get tweet :text)))
 
 (defun chirp-thread-context (focus tweets)
   "Split TWEETS into (ANCESTORS . OTHERS) relative to FOCUS.
