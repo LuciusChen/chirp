@@ -24,7 +24,8 @@ checkdoc:
 	@$(BATCH) --eval '(progn (require (quote checkdoc)) (let ((failed nil)) (dolist (file command-line-args-left) (with-current-buffer (get-buffer-create "*Warnings*") (erase-buffer)) (checkdoc-file file) (with-current-buffer "*Warnings*" (when (> (buffer-size) 0) (princ (buffer-string)) (setq failed t)))) (setq command-line-args-left nil) (when failed (kill-emacs 1))))' $(SRCS)
 
 package-lint:
-	@$(BATCH) --eval '(progn (require (quote package-lint)) (setq package-lint-main-file "chirp.el"))' -f package-lint-batch-and-exit $(SRCS)
+	@$(BATCH) --eval '(add-to-list (quote package-archives) (cons "melpa" "https://melpa.org/packages/") t)' \
+		--eval '(progn (require (quote package-lint)) (setq package-lint-main-file "chirp.el"))' -f package-lint-batch-and-exit $(SRCS)
 
 test:
 	@$(BATCH) --eval '(setq native-comp-enable-subr-trampolines nil)' \

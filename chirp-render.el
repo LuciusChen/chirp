@@ -32,7 +32,7 @@
   :group 'chirp)
 
 (defface chirp-handle-face
-  '((t :inherit font-lock-variable-name-face))
+  '((t :inherit chirp-link-face :underline nil))
   "Face used for handles."
   :group 'chirp)
 
@@ -933,7 +933,7 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
               (propertize (concat "@" handle) 'face 'chirp-handle-face)))
      (handle
       (insert (chirp-render-account-label
-               (concat "@" handle) 'chirp-quoted-tweet-face verified)))
+               (concat "@" handle) 'chirp-handle-face verified)))
      (name
       (insert (chirp-render-account-label name 'chirp-quoted-tweet-face verified)))
      (t
