@@ -69,10 +69,11 @@
 
 (defun chirp--clipboard-cookies ()
   "Return `(AUTH-TOKEN . CT0)' parsed from clipboard cURL or Cookie text, or nil."
-  (let ((text (or (and (fboundp 'gui-get-selection)
-                       (ignore-errors (gui-get-selection 'CLIPBOARD 'STRING)))
-                  (and (fboundp 'current-kill)
-                       (ignore-errors (current-kill 0 t))))))
+  (let* ((paste (or (gui-get-selection 'CLIPBOARD 'STRING)
+                    (and interprogram-paste-function
+                         (ignore-error file-error (funcall interprogram-paste-function)))
+                    (car (or kill-ring-yank-pointer kill-ring))))
+         (text (if (consp paste) (car paste) paste)))
     (and (stringp text)
          (chirp-x-parse-cookie-input text))))
 

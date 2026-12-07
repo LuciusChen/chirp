@@ -308,7 +308,7 @@ and RANDOM-BYTE override current time and the random mask byte for tests."
               (goto-char (point-min))
               (when (and (looking-at "HTTP/[0-9.]+ 200[ \t\r\n]")
                          (re-search-forward "\r?\n\r?\n" nil t)
-                         (< (point) (point-max)))
+                         (not (eobp)))
                 (1- (point)))))))
     (unless (or (eq http-status 200) cached-header-end)
       (error "X transaction %s retrieval failed%s"
