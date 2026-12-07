@@ -2,27 +2,32 @@
 
 This file records user-visible Chirp changes from 2026-08-01 onward. Earlier history remains available in Git.
 
-## Unreleased
+## 0.2.0 — 2026-12-07
 
-- Keep the saved session, filter rules, and clipboard attachments under `chirp-cache-directory` when you move it.
+### Breaking Changes
 
-- Keep replies grouped with the conversation when the timeline skips a post by the same author.
+- Rename `chirp-compose-attach-image` to `chirp-compose-attach-media` and `chirp-compose-paste-image` to `chirp-compose-paste-media`. Update custom bindings that use the old names.
 
-- Copy a link from a post or its website card with `C-u y`. Plain `y` always copies the post URL.
-
-- Align follow, like, and repost notifications. Show a rounded thumbnail of the post’s own first attachment beside the notification text. Clicking the thumbnail opens the post.
-
-- Reuse one thread buffer per account when opening posts and replies.
-
-- Resume an open draft with its compose command, including replies and quotes on the same post.
-
-- Attach or paste images and MP4, MOV, WebM, or MPEG-TS videos at the cursor. Continue typing after the attachment and delete or undo attachments with ordinary editing commands.
-
-- Rename `chirp-compose-attach-image` to `chirp-compose-attach-media` and `chirp-compose-paste-image` to `chirp-compose-paste-media`. Custom bindings must use the new names.
-
-- Continue through mixed photo and video galleries after playing a video.
+### Added
 
 - Compose a thread with `x n`, add posts or split long text on demand, delete a divider to join posts, and attach media to individual posts.
+- Attach or paste images and MP4, MOV, WebM, or MPEG-TS videos at the cursor. Continue typing after the attachment and delete or undo attachments with ordinary editing commands.
+- Resume an open draft with its compose command, including replies and quotes on the same post.
+- Copy a link from a post or its website card with `C-u y`. Plain `y` always copies the post URL.
+- Browse grouped conversations in For You and Following. Follow a reply to its parent or use **More replies…** to open the original post and read the thread.
+
+### Changed
+
+- Reuse one thread buffer per account when opening posts and replies.
+- Align follow, like, and repost notifications. Show a rounded thumbnail of the post’s own first attachment beside the notification text. Clicking the thumbnail opens the post.
+
+### Fixed
+
+- Keep a feed conversation together when a page ends partway through it. Refreshing preserves the selected card when the same post appears both on its own and in a conversation.
+- Preserve reading position when switching thread tabs and loading more replies.
+- Keep the saved session, filter rules, and clipboard attachments under `chirp-cache-directory` when you move it.
+- Keep replies grouped with the conversation when the timeline skips a post by the same author.
+- Continue through mixed photo and video galleries after playing a video.
 
 ## 0.1.0 — 2026-12-03
 
