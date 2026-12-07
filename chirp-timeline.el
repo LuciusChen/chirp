@@ -108,17 +108,20 @@ UNFILTERED includes loaded posts hidden by local rules."
     (setq append-after valid-append
           unfiltered (if (eq unfiltered tweets) visible (chirp-remaining-posts unfiltered))
           tweets visible))
-  (if append-after
-      (chirp-render-append-tweet-list buffer append-after)
-    (chirp-render-into-buffer
-     buffer title refresh
-     (lambda ()
-       (if tweets
-           (chirp-render-insert-tweet-list tweets)
-         (chirp-render-insert-empty
-          (pcase kind
-            ('bookmarks "No saved bookmarks.  x actions · g refresh")
-            (_ "No posts returned.  x actions · g refresh")))))))
+  (let ((insert-posts (if (memq kind '(home following))
+                          #'chirp-render-insert-feed
+                        #'chirp-render-insert-tweet-list)))
+    (if append-after
+        (chirp-render-append-tweet-list buffer append-after insert-posts)
+      (chirp-render-into-buffer
+       buffer title refresh
+       (lambda ()
+         (if tweets
+             (funcall insert-posts tweets)
+           (chirp-render-insert-empty
+            (pcase kind
+              ('bookmarks "No saved bookmarks.  x actions · g refresh")
+              (_ "No posts returned.  x actions · g refresh"))))))))
   (with-current-buffer buffer
     (setq chirp--timeline-kind kind
           chirp--timeline-limit limit
@@ -227,7 +230,7 @@ keeps the selected window."
             (let ((states (and home (null fresh)
                                (mapcar #'chirp-capture-window-state
                                        (get-buffer-window-list buffer nil t))))
-                  (first-new (and home (plist-get (car fresh) :id)))
+                  (first-new (and home fresh (list :entry-id (chirp-tweet-key (car fresh)))))
                   (by-key (make-hash-table :test #'equal :size (max 16 (length previous-tweets)))))
               (dolist (tweet previous-tweets)
                 (when-let* ((key (chirp-tweet-key tweet))) (puthash key tweet by-key)))

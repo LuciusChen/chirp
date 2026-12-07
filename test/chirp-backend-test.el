@@ -80,6 +80,127 @@
   "Return a minimal TweetDetail payload containing ENTRIES."
   (chirp-backend-test--timeline-payload '("data" "threaded_conversation_with_injections_v2") entries))
 
+(ert-deftest chirp-following-opens-the-gap-in-a-server-grouped-conversation ()
+  (save-window-excursion
+    (with-temp-buffer
+      (let* ((quoted (append (chirp-backend-test--tweet "90" "Quoted post")
+                             (chirp-backend-test--payload-at-path
+                              '("core" "user_results" "result" "core")
+                              '(("screen_name" . "jasper") ("name" . "Jasper")))))
+             (views (cons "count" "10"))
+             (root (chirp-backend-test--tweet "100" "Original post"
+                    (list "views" views)
+                    `("quoted_status_result" . (("result" . ,quoted)))))
+             (missing (chirp-backend-test--tweet "101" "Intervening reply"))
+             (author (car (chirp-backend-test--payload-at-path
+                           '("core" "user_results" "result" "core")
+                           '(("screen_name" . "goldengrape") ("name" . "Goldengrape")))))
+             (reply (chirp-backend-test--tweet "102" "First visible reply" author
+                                               '("views" . (("count" . "155")))))
+             (last (chirp-backend-test--tweet "103" "Second visible reply" author))
+             (sibling (chirp-backend-test--tweet "103b" "Sibling reply to root" author))
+             (standalone (chirp-backend-test--tweet "104" "Next post" author))
+             (posts (list root missing reply last))
+             (module "home-conversation-103")
+             (view (current-buffer)) requests opened)
+        (push '("in_reply_to_status_id_str" . "100") (cdr (assoc "legacy" sibling)))
+        (push '("in_reply_to_screen_name" . "goldengrape") (cdr (assoc "legacy" sibling)))
+        (push '("in_reply_to_screen_name" . "mewking") (cdr (assoc "legacy" standalone)))
+        (push (car (chirp-backend-test--payload-at-path
+                    '("extended_entities" "media")
+                    '((("type" . "photo") ("media_url_https" . "https://example.com/root.jpg")))))
+              (cdr (assoc "legacy" root)))
+        (cl-loop for (parent child) on posts
+                 for handle in '("goldengrape" "mewking" "goldengrape")
+                 do (push (cons "in_reply_to_status_id_str" (chirp-get parent "rest_id"))
+                          (cdr (assoc "legacy" child)))
+                 do (push (cons "in_reply_to_screen_name" handle) (cdr (assoc "legacy" child))))
+        (let ((group `(("entryId" . ,module)
+                       ("content" . (("displayType" . "VerticalConversation")
+                                     ("items" . ,(mapcar #'chirp-backend-test--module-item
+                                                        (list root reply last sibling))))))))
+          (cl-letf (((symbol-function 'chirp-x-graphql-request)
+                     (lambda (op vars ok &rest _)
+                       (push (plist-get op :name) requests)
+                       (funcall ok
+                                (pcase (car requests)
+                                  ("HomeLatestTimeline"
+                                   (chirp-backend-test--home-timeline-payload
+                                    (list (chirp-backend-test--timeline-entry root) group
+                                          (chirp-backend-test--timeline-entry standalone))))
+                                  ("HomeTimeline"
+                                   (chirp-backend-test--home-timeline-payload
+                                    (list group (chirp-backend-test--timeline-entry root))))
+                                  ("TweetDetail"
+                                   (push (chirp-get vars "focalTweetId") opened)
+                                   (chirp-backend-test--thread-payload
+                                    (mapcar #'chirp-backend-test--timeline-entry posts)))
+                                  (_ (ert-fail (car requests))))))))
+            (chirp-timeline--open 'following :buffer view :limit 2)
+            (should (= (how-many "Original post" (point-min) (point-max)) 2))
+            (goto-char (chirp-entry-position-by-id (cons module "100")))
+            (should-not (get-text-property (point) 'line-prefix))
+            (search-forward "Original post")
+            (should (text-property-not-all (point) (chirp-entry-position-by-id "102") 'chirp-media-item nil))
+            (search-forward "Quoted post")
+            (re-search-forward "^──  More replies…  ──$")
+            (let ((gap (line-beginning-position)))
+              ;; The gap divider sits outside the reply entry and uses link styling.
+              (should-not (get-text-property gap 'chirp-entry-item))
+              (should (equal (get-text-property gap 'line-prefix) "  "))
+              (should (eq (get-text-property (+ gap 4) 'face) 'chirp-link-face))
+              (goto-char (chirp-entry-position-by-id "102"))
+              (should (looking-at-p "Goldengrape @goldengrape.*155\n↳ replying to @mewking\nFirst visible reply"))
+              (search-forward "@mewking")
+              (should (eq (get-text-property (match-beginning 0) 'face) 'chirp-handle-face))
+              (call-interactively (key-binding (kbd "RET")))
+              (should (equal (chirp-entry-id-at-point) "101"))
+              (call-interactively (key-binding (kbd "q")))
+              (should (eq (current-buffer) view))
+              (goto-char (chirp-entry-position-by-id "103"))
+              (should (looking-at-p "Goldengrape @goldengrape\n↳ replying to @goldengrape\nSecond visible reply"))
+              (search-forward "↳ replying to @goldengrape")
+              (should (eq (get-text-property (1- (point)) 'face) 'chirp-handle-face))
+              (beginning-of-line)
+              (funcall (key-binding [mouse-1])
+                       (list 'mouse-1 (list (selected-window) (point) '(0 . 0) nil)))
+              (should (equal (chirp-entry-id-at-point) "102"))
+              ;; A sibling reply to the visible root does not add a false gap divider.
+              (goto-char (chirp-entry-position-by-id "103b"))
+              (should (looking-at-p "Goldengrape @goldengrape\n↳ replying to @goldengrape\nSibling reply to root"))
+              (should (= (how-many "^──  More replies…  ──$" (point-min) (point-max)) 1))
+              (should-not (search-forward "Next post" nil t))
+              (should-not (string-search "Intervening reply" (buffer-string)))
+              (funcall (key-binding [mouse-1])
+                       (list 'mouse-1 (list (selected-window) gap '(0 . 0) nil))))
+            (should (equal (chirp-entry-id-at-point) "100"))
+            (should (string-search "Intervening reply" (buffer-string)))
+            (call-interactively (key-binding (kbd "q")))
+            (should (eq (current-buffer) view))
+            (chirp-load-more)
+            (dolist (body '("First visible reply" "Second visible reply" "Sibling reply to root"))
+              (goto-char (point-min))
+              (search-forward body)
+              (should (equal (get-text-property (line-beginning-position) 'wrap-prefix) "  ")))
+            ;; A standalone reply without a parent ID stays flush at col 0 with a mention-only link.
+            (goto-char (chirp-entry-position-by-id "104"))
+            (should-not (get-text-property (point) 'line-prefix))
+            (should (looking-at-p "Goldengrape @goldengrape\nreplying to @mewking\nNext post"))
+            ;; Refreshing For You while point is on a standalone duplicate stays on that card.
+            (chirp-timeline--open 'home :buffer view :limit 10)
+            (dotimes (_ 4) (call-interactively (key-binding (kbd "n"))))
+            (should (equal (chirp-entry-id-at-point) "100"))
+            (should-not (plist-get (chirp-entry-at-point) :feed-module))
+            (setcdr views "200")
+            (call-interactively (key-binding (kbd "g")))
+            (should (equal (chirp-entry-id-at-point) "100"))
+            (should-not (plist-get (chirp-entry-at-point) :feed-module))
+            (should (> (point) (chirp-entry-position-by-id (cons module "100"))))
+            (should (equal (plist-get (chirp-entry-at-point) :view-count) "200"))
+            (should (equal opened '("100" "101")))
+            (should (equal requests '("HomeTimeline" "HomeTimeline"
+                                      "TweetDetail" "TweetDetail" "HomeLatestTimeline")))))))))
+
 (ert-deftest chirp-backend-feed-graphql-pagination-following-and-errors ()
   "Home/Following feeds should pick operations, preserve pagination, and reject malformed data."
   (let (operation variables next-cursor tweets success failure)

@@ -777,8 +777,8 @@ ERRBACK receives a single human-readable string."
                       (when-let* ((entry (chirp-get instruction "entry")))
                         (list entry)))))
 
-(defun chirp-backend--timeline-next-cursor (entries)
-  "Return the bottom cursor or a continuation for collapsed replies in ENTRIES."
+(defun chirp-backend--timeline-next-cursor (entries &optional feed)
+  "Return a page cursor from ENTRIES, ignoring reply continuations in a FEED."
   (let (more)
     (catch 'bottom
       (dolist (entry entries)
@@ -790,13 +790,14 @@ ERRBACK receives a single human-readable string."
             (pcase (chirp-get item "cursorType")
               ("Bottom" (throw 'bottom (chirp-get item "value")))
               ((or "ShowMore" "ShowMoreThreads")
-               (unless more (setq more (chirp-get item "value"))))))))
+               (unless (or feed more) (setq more (chirp-get item "value"))))))))
       more)))
 
-(defun chirp-backend--timeline-page (payload paths label &optional users)
+(defun chirp-backend--timeline-page (payload paths label &optional users feed)
   "Return normalized tweets paired with the bottom cursor from PAYLOAD.
 PATHS locates the timeline.  LABEL names it in errors.
-When USERS is non-nil, collect profile entries instead of posts."
+When USERS is non-nil, collect profile entries instead of posts.
+For a home FEED, preserve the placement of posts in conversation modules."
   (let* ((timeline
           (cl-loop for path in paths
                    for value = (chirp-get-in payload path)
@@ -811,16 +812,29 @@ When USERS is non-nil, collect profile entries instead of posts."
                          for result = (chirp-get-in entry '("content" "itemContent" "user_results" "result"))
                          for user = (and result (chirp-normalize-user result))
                          when user collect user)
-              (chirp-collect-top-level-tweets
-               (cl-mapcan #'chirp-backend--timeline-entry-tweets entries)))
-            (chirp-backend--timeline-next-cursor entries)))))
+              (cl-loop for entry in entries
+                       for posts = (chirp-collect-top-level-tweets
+                                    (chirp-backend--timeline-entry-tweets entry))
+                       for id = (chirp-get entry "entryId")
+                       when (and feed id
+                                 (or (equal (chirp-get-in entry '("content" "displayType"))
+                                            "VerticalConversation")
+                                     (string-prefix-p "home-conversation-" id)))
+                       do (dolist (post posts) (plist-put post :feed-module id))
+                       append posts))
+            (chirp-backend--timeline-next-cursor entries feed)))))
 
 (defun chirp-backend--deliver-page (items remote limit callback)
-  "Pass up to LIMIT ITEMS to CALLBACK, retaining the rest before REMOTE."
-  (let* ((rest (nthcdr limit items))
-         (next (if rest (list :remaining rest :remote remote) remote)))
-    (funcall callback (if rest (seq-take items limit) items)
-             (and next `(("pagination" . (("nextCursor" . ,next))))))))
+  "Deliver LIMIT ITEMS to CALLBACK, finishing any feed module at the boundary.
+Retain the rest for the next page before REMOTE."
+  (let* ((tail (nthcdr (1- limit) items))
+         (module (plist-get (car tail) :feed-module))
+         (rest (cdr tail)))
+    (while (and module (equal module (plist-get (car rest) :feed-module)))
+      (setq rest (cdr rest) limit (1+ limit)))
+    (let ((next (if rest (list :remaining rest :remote remote) remote)))
+      (funcall callback (if rest (seq-take items limit) items)
+               (and next `(("pagination" . (("nextCursor" . ,next)))))))))
 
 (defun chirp-backend--with-local-cursor (cursor limit callback remote-fn)
   "Serve local buffered CURSOR page up to LIMIT to CALLBACK, else run REMOTE-FN."
@@ -861,7 +875,8 @@ USERS selects profile entries."
             (condition-case err
                 (pcase-let ((`(,tweets . ,next)
                              (chirp-backend--timeline-page
-                              payload paths (or label (plist-get operation :name)) users)))
+                              payload paths (or label (plist-get operation :name))
+                              users (memq operation-key '(home following)))))
                   (when focus-id
                     (if-let* ((focus (seq-find (lambda (tweet)
                                                  (or (equal (plist-get tweet :id) focus-id)

@@ -1014,7 +1014,9 @@ CHANGE selects entries by post ID, (user . HANDLE), or missing file path."
   "Jump to the parent post at point or open its thread."
   (interactive)
   (if-let* ((parent-id (chirp-reply-parent-id-at-point)))
-      (or (chirp-goto-entry-id parent-id)
+      (or (when-let* ((module (plist-get (chirp-entry-at-point) :feed-module)))
+            (chirp-goto-entry-id (cons module parent-id)))
+          (chirp-goto-entry-id parent-id)
           (chirp-thread-open parent-id))
     (user-error "No reply parent available at point")))
 
@@ -1071,6 +1073,11 @@ CHANGE selects entries by post ID, (user . HANDLE), or missing file path."
   (when-let* ((tab (get-text-property (point) 'chirp-profile-view-mode)))
     (list :tab tab)))
 
+(defun chirp--entry-position-key (entry)
+  "Return the ID of ENTRY, paired with its feed module when grouped."
+  (let ((id (plist-get entry :id)))
+    (if-let* ((module (plist-get entry :feed-module))) (cons module id) id)))
+
 (defun chirp-capture-point-anchor ()
   "Return a stable anchor describing the current point location."
   (cond
@@ -1089,7 +1096,8 @@ CHANGE selects entries by post ID, (user . HANDLE), or missing file path."
                                         when (and (eq (plist-get post :kind) 'tweet)
                                                   (not (chirp--post-removed-p post key chirp-view-session)))
                                         return (plist-get post :id)))
-            (list :entry-id (plist-get entry :id) :offset (- (point) entry-start))))
+            (list :entry-id (chirp--entry-position-key entry)
+                  :offset (- (point) entry-start))))
       (list :position (point))))))
 
 (defun chirp-point-position-from-anchor (anchor)
@@ -1279,16 +1287,20 @@ With nil or `:scroll', use the reading position when the response arrives."
   (plist-get (chirp-entry-at-point) :id))
 
 (defun chirp-entry-position-by-id (id)
-  "Return the start position of the entry whose id equals ID."
+  "Return the start of a post by ID or by its (MODULE . ID) feed position.
+Prefer an exact feed-position match over a grouped copy with the same ID."
   (when id
     (let ((pos (chirp--entry-position-forward (point-min)))
-          found)
-      (while (and pos (not found))
-        (when (equal (plist-get (get-text-property pos 'chirp-entry-item) :id) id)
-          (setq found pos))
-        (unless found
-          (setq pos (chirp--entry-position-forward (min (point-max) (1+ pos))))))
-      found)))
+          fallback)
+      (catch 'found
+        (while pos
+          (let ((entry (get-text-property pos 'chirp-entry-item)))
+            (cond
+             ((equal (chirp--entry-position-key entry) id) (throw 'found pos))
+             ((and (not fallback) (not (consp id)) (equal (plist-get entry :id) id))
+              (setq fallback pos))))
+          (setq pos (chirp--entry-position-forward (min (point-max) (1+ pos)))))
+        fallback))))
 
 (defun chirp-goto-entry-id (id)
   "Move point to the entry whose id equals ID."
@@ -1376,6 +1388,8 @@ view, cycle that view's subview tab instead."
       (chirp-search (funcall prop 'chirp-hashtag)))
      ((funcall prop 'chirp-link-url)
       (browse-url (funcall prop 'chirp-link-url)))
+     ((funcall prop 'chirp-thread-id)
+      (chirp-thread-open (funcall prop 'chirp-thread-id)))
      ((funcall prop 'chirp-expand-tweet-id)
       (chirp--expand-tweet (funcall prop 'chirp-expand-tweet-id)))
      ((and (funcall prop 'chirp-profile-view-mode)
@@ -1820,10 +1834,8 @@ When MAX-COUNT is non-nil, return at most that many images."
       value)))
 
 (defun chirp-tweet-key (tweet)
-  "Return a stable merge key for normalized TWEET."
-  (or (plist-get tweet :id)
-      (plist-get tweet :url)
-      (plist-get tweet :text)))
+  "Return the merge key for TWEET, keeping each feed module's copy distinct."
+  (or (chirp--entry-position-key tweet) (plist-get tweet :url) (plist-get tweet :text)))
 
 (defun chirp-thread-context (focus tweets)
   "Split TWEETS into (ANCESTORS . OTHERS) relative to FOCUS.

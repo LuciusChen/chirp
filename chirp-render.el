@@ -133,9 +133,6 @@
   "Face used for the related tweets heading in thread views."
   :group 'chirp)
 
-(defconst chirp-render-list-reply-prefix "  "
-  "Indentation used for direct replies to the previous visible tweet.")
-
 (defconst chirp-render-media-line-spacing 0.25
   "Vertical spacing around graphical media rows, relative to default line height.")
 
@@ -946,26 +943,33 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
                 (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
               "\n"))))
 
-(defun chirp-render--insert-list-reply-context (tweet reply-parent)
-  "Link to TWEET's parent, using REPLY-PARENT for missing metadata."
-  (let ((parent-id (or (plist-get tweet :reply-to-id) (plist-get reply-parent :id)))
-        (handle (or (plist-get tweet :reply-to-handle)
-                    (plist-get reply-parent :author-handle))))
-    (when parent-id
+(defun chirp-render--insert-reply-context (tweet reply-parent context)
+  "Insert TWEET's reply target line below the author.
+REPLY-PARENT supplies missing metadata.  A string CONTEXT supplies fallback
+notification prose and keeps mention-only links."
+  (let* ((notification (stringp context))
+         (parent-id (unless notification
+                      (or (plist-get tweet :reply-to-id) (plist-get reply-parent :id))))
+         (handle (or (plist-get tweet :reply-to-handle)
+                     (plist-get reply-parent :author-handle))))
+    (cond
+     (parent-id
       (let ((start (point)))
-        (if handle
-            (progn
-              (insert (propertize "↳ replying to "
-                                  'face 'chirp-thread-reply-context-face))
-              (insert (propertize (format "@%s" handle)
-                                  'face 'chirp-handle-face)))
-          (insert (propertize "↳ reply"
-                              'face 'chirp-thread-reply-context-face)))
-        (insert "\n")
+        (insert (propertize (if handle "↳ replying to" "↳ reply")
+                            'face 'chirp-thread-reply-context-face))
+        (when handle
+          (insert " " (propertize (concat "@" handle) 'face 'chirp-handle-face)))
         (add-text-properties
-         start (max start (1- (point)))
-         `(chirp-reply-parent-id ,parent-id
-                                 pointer hand))))))
+         start (point)
+         (list 'chirp-reply-parent-id parent-id 'pointer 'hand
+               'mouse-face 'highlight 'help-echo "Go to parent post"))
+        (insert "\n")))
+     (handle
+      (insert (propertize "replying to " 'face 'chirp-thread-reply-context-face))
+      (chirp-render--insert-mention-handle handle)
+      (insert "\n"))
+     (notification
+      (chirp-render--insert-face-text context 'chirp-thread-reply-context-face)))))
 
 (defun chirp-render--index-parent (tweet parents)
   "Index TWEET in PARENTS for replies later in the same chain."
@@ -1550,21 +1554,43 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
         (when prefix (put-text-property start (point) 'line-prefix prefix)))
     (insert "\n")))
 
+(defun chirp-render--reply-indent ()
+  "Return the outer indentation prefix for a nested reply card."
+  (or (chirp-render--author-prefix (chirp-render--author-avatar-size)) "  "))
+
+(defun chirp-render--insert-reply-gap (thread-id)
+  "Insert a standalone clickable divider for omitted replies in THREAD-ID."
+  (let* ((start (point))
+         (indent (chirp-render--reply-indent))
+         (rule (propertize "──" 'face 'chirp-reply-rail))
+         (label (propertize "More replies…"
+                            'face 'chirp-link-face
+                            'mouse-face 'highlight)))
+    (insert rule "  " label "  " rule)
+    (add-text-properties
+     start (point)
+     (list 'chirp-thread-id thread-id
+           'pointer 'hand
+           'help-echo "RET or click: open full thread"))
+    (insert "\n\n")
+    (put-text-property start (1- (point)) 'line-prefix indent)))
+
 (cl-defun chirp-render--insert-tweet
-    (tweet &key prefix show-reply-context expanded reply-parent filtered-rule
+    (tweet &key prefix nested show-reply-context expanded reply-parent filtered-rule
            thread-role (separator t))
   "Insert TWEET at point, optionally prefixed for thread rendering.
 
-Use PREFIX for indentation.  When SHOW-REPLY-CONTEXT is
-non-nil, show the reply target.  A string supplies context when no target
-handle is available.  EXPANDED shows the full post and article, and
-REPLY-PARENT supplies the visible parent.  FILTERED-RULE labels a revealed
-reply with its matched rule.  THREAD-ROLE is `ancestor', `focus', or nil.
-When SEPARATOR is nil, omit the divider hairline and leave a blank line;
-when it is `none', omit the trailing blank line as well (e.g. before a
-fused section divider)."
+Use PREFIX for view-wide indentation.  When NESTED is non-nil, indent the card
+to the parent tweet's body margin while keeping the trailing separator
+full-width.  When SHOW-REPLY-CONTEXT is non-nil, show the reply target below
+the author; a string supplies fallback notification context.  EXPANDED shows
+the full post and article, and REPLY-PARENT supplies the visible parent.
+FILTERED-RULE labels a revealed reply with its matched rule.  THREAD-ROLE is
+`ancestor', `focus', or nil.  When SEPARATOR is nil, omit the divider hairline
+and leave a blank line; when it is `none', omit the trailing blank line too,
+such as before a fused section divider."
   (let* ((start (point))
-         (outer-prefix prefix)
+         (outer-prefix (if nested (chirp-render--reply-indent) prefix))
          (notification (stringp show-reply-context))
          (avatar-size (chirp-render--author-avatar-size))
          (prefix (chirp-render--author-prefix avatar-size outer-prefix))
@@ -1578,8 +1604,6 @@ fused section divider)."
     (when filtered-rule
       (chirp-render--insert-face-text (format "[filtered: %s]" filtered-rule)
                                       'chirp-thread-reply-context-face))
-    (when reply-parent
-      (chirp-render--insert-list-reply-context tweet reply-parent))
     (when retweeted-by
       (insert (chirp-render--icon 'nerd-icons-faicon "nf-fa-retweet"
                                   'chirp-social-context-face "⇄")
@@ -1597,14 +1621,8 @@ fused section divider)."
     (insert (if avatar-size
                 (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
               "\n"))
-    (when (and show-reply-context (not reply-parent))
-      (if-let* ((target (plist-get tweet :reply-to-handle)))
-          (progn
-            (insert (propertize "replying to " 'face 'chirp-thread-reply-context-face))
-            (chirp-render--insert-mention-handle target)
-            (insert "\n"))
-        (when notification
-          (chirp-render--insert-face-text show-reply-context 'chirp-thread-reply-context-face))))
+    (when show-reply-context
+      (chirp-render--insert-reply-context tweet reply-parent show-reply-context))
     (chirp-render--insert-tweet-body tweet (and expanded 'full))
     (if (and expanded (chirp-tweet-article-body tweet))
         (chirp-render--insert-article-body tweet prefix)
@@ -1639,7 +1657,7 @@ fused section divider)."
     (chirp-render-indent meta-start (point) prefix)
     (unless (eq separator 'none)
       (if (and separator (not (memq thread-role '(ancestor focus))))
-          (chirp-render-insert-entry-separator outer-prefix)
+          (chirp-render-insert-entry-separator (unless nested outer-prefix))
         (insert "\n")))
     (chirp-render-mark-entry start (point) tweet)
     (put-text-property meta-start (point) 'rear-nonsticky t)))
@@ -1745,7 +1763,7 @@ leading cards in place while including them in reply-chain layout."
              for next-grouped = (nth 3 (cadr tail))
              do (chirp-render-fit-entry
                  #'chirp-render--insert-tweet tweet
-                 :prefix (and parent (not role) chirp-render-list-reply-prefix)
+                 :nested (and parent (not role))
                  :reply-parent parent
                  :show-reply-context (not direct-focus)
                  :expanded (and focus-id (equal focus-id (plist-get tweet :id)))
@@ -1753,14 +1771,40 @@ leading cards in place while including them in reply-chain layout."
                  :thread-role role
                  :separator (not next-grouped)))))
 
-(defun chirp-render-append-tweet-list (buffer tail)
+(defun chirp-render-insert-feed (tweets &optional previous)
+  "Insert home feed TWEETS in X's conversation groups, continuing PREVIOUS."
+  (cl-loop with root = previous
+           with seen = (and previous (list (cons (plist-get previous :id) previous)))
+           for tail on tweets
+           for tweet = (car tail)
+           for module = (plist-get tweet :feed-module)
+           for joined = (and module (equal module (plist-get previous :feed-module)))
+           for reply-id = (plist-get tweet :reply-to-id)
+           for parent = (and joined reply-id (cdr (assoc reply-id seen)))
+           for gap = (and joined reply-id (not parent)
+                          (or (plist-get tweet :conversation-id)
+                              (plist-get root :conversation-id) (plist-get root :id)))
+           unless joined do (setq root tweet seen nil)
+           when (and joined (eq tail tweets)) do (chirp-render--strip-trailing-separator)
+           when gap do (chirp-render--insert-reply-gap gap)
+           do (chirp-render-fit-entry
+               #'chirp-render--insert-tweet tweet
+               :nested joined
+               :show-reply-context t
+               :reply-parent parent
+               :separator (not (and module (equal module (plist-get (cadr tail) :feed-module)))))
+           do (when-let* ((id (plist-get tweet :id))) (push (cons id tweet) seen))
+           do (setq previous tweet)))
+
+(defun chirp-render-append-tweet-list (buffer tail &optional insert-posts)
   "Append the new posts in TAIL to BUFFER, preserving point and reply context.
-The first post in TAIL is the last previously displayed post."
+The first post in TAIL is the last previously displayed post.
+INSERT-POSTS defaults to `chirp-render-insert-tweet-list'."
   (with-current-buffer buffer
     (let ((inhibit-read-only t))
       (save-excursion
         (goto-char (point-max))
-        (chirp-render-insert-tweet-list (cdr tail) (car tail))))))
+        (funcall (or insert-posts #'chirp-render-insert-tweet-list) (cdr tail) (car tail))))))
 
 (defun chirp-render-insert-related-heading ()
   "Insert the centered heading for a thread's related tweets."
