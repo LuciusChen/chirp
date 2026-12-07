@@ -91,7 +91,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `x n` | Compose a new thread. |
 | `c` / `r` / `Q` | Compose a post, reply, or quote. |
 | `l` / `R` / `B` | Toggle like, repost, or bookmark. Removing the current post from Likes or Bookmarks moves point to the next post, or the previous one at the end. |
-| `t` | Translate the post inline. |
+| `t` | Translate the post or profile bio at point inline. |
 | `a` / `f` | Open the author's profile / follow, unfollow, or cancel a follow request. |
 | `m` / `D` | Open the first media item / download the item at point or choose one from the post. |
 | `y` / `C-u y` / `o` | Copy the post URL / copy the link under point (including website cards) / open in browser. |

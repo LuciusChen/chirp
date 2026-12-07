@@ -1079,30 +1079,37 @@ ERRBACK receives request failures."
           :errback fail))
        callback error-fn (* 5 60))))))
 
-(defun chirp-backend-translate (tweet-id language callback &optional errback)
-  "Translate TWEET-ID into LANGUAGE and call CALLBACK, or ERRBACK on failure."
+(defun chirp-backend-translate (id language callback &optional errback bio)
+  "Translate post ID into LANGUAGE and call CALLBACK, or ERRBACK on failure.
+When BIO is supplied, translate that profile's current bio using its user ID."
   (chirp-backend--cached-read
-   (list :translation (chirp-x-session-key) tweet-id language)
+   (list :translation id language bio)
    (lambda (done fail)
      (cond
-      ((not (and (stringp tweet-id) (string-match-p "\\`[0-9]+\\'" tweet-id)))
-       (funcall fail "Tweet translation requires a numeric tweet ID"))
+      ((not (and (stringp id) (string-match-p "\\`[0-9]+\\'" id)))
+       (funcall fail "Translation requires a numeric ID"))
       ((not (and (stringp language)
                  (string-match-p "\\`[[:alpha:]]\\{2,3\\}\\(?:-[[:alnum:]]\\{2,8\\}\\)*\\'" language)))
-       (funcall fail "Tweet translation requires an ISO language code"))
+       (funcall fail "Translation requires an ISO language code"))
       (t
        (chirp-x-api-request
         'web
-        (format (concat "1.1/strato/column/None/tweetId=%s,destinationLanguage=Some(%s),"
-                        "translationSource=Some(Google),feature=None,timeout=None,"
-                        "onlyCached=None/translation/service/translateTweet")
-                tweet-id language)
+        (concat "1.1/strato/column/None/"
+                (format (if bio
+                            (concat "profileUserId=%s,destinationLanguage=Some(%s),"
+                                    "translationSource=Some(Google)/translation/service/translateProfile")
+                          (concat "tweetId=%s,destinationLanguage=Some(%s),translationSource=Some(Google),"
+                                  "feature=None,timeout=None,onlyCached=None/translation/service/translateTweet"))
+                        id language))
         (lambda (payload)
-          (if-let* ((translation (chirp-first-nonblank (chirp-get payload "translation"))))
+          (when bio (setq payload (chirp-get payload "profileTranslation")))
+          (if-let* ((raw (chirp-get payload "translation"))
+                    ((stringp raw))
+                    (translation (chirp-first-nonblank (chirp-clean-text raw))))
               (funcall done
                        (append `(("id" . ,(or (chirp-first-nonblank (chirp-get payload "id_str" "id"))
-                                              tweet-id))
-                                 ("translation" . ,(chirp-clean-text translation)))
+                                              id))
+                                 ("translation" . ,translation))
                                (cl-loop for key in '("sourceLanguage" "localizedSourceLanguage"
                                                      "destinationLanguage" "translationSource"
                                                      "translationState")

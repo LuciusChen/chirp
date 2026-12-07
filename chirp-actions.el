@@ -23,6 +23,7 @@
 (require 'chirp-spam-rules)
 (require 'chirp-timeline)
 (require 'chirp-thread)
+(require 'chirp-profile)
 
 (declare-function chirp-me "chirp" ())
 (declare-function chirp-profile "chirp" (handle))
@@ -1437,40 +1438,40 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
                       (or (null chirp-view-session) (equal session chirp-view-session))
                       (equal language (string-trim chirp-translation-language))
                       (or (null source-tweet) (chirp-actions--auto-translate-p source-tweet language)))
-             (if-let* ((translation (chirp-first-nonblank (chirp-get data "translation"))))
-                 (let ((destination (or (chirp-first-nonblank (chirp-get data "destinationLanguage"))
-                                        language))
-                       (source (and source-tweet
-                                    (chirp-first-nonblank (chirp-get data "sourceLanguage")
-                                                          (plist-get source-tweet :language)))))
-                   (chirp-set-tweet-state-override tweet-id :translation-auto-source source session)
-                   (chirp-set-tweet-state-override tweet-id :translation translation session)
-                   (chirp-set-tweet-state-override tweet-id :translation-language destination session)
-                   (chirp-map-session-views
-                    session
-                    (lambda (view)
-                      (chirp-update-tweet-by-id
-                       view tweet-id
-                       (lambda (tweet)
-                         (plist-put tweet :translation translation)
-                         (plist-put tweet :translation-language destination)
-                         (plist-put tweet :translation-auto-source source))
-                       t))
-                    buffer)
-                   (unless source-tweet (message "Translated to %s." destination)))
-               (unless source-tweet (chirp-actions--show-error "No translated text returned by X")))))))
+             (let ((translation (chirp-get data "translation"))
+                   (destination (or (chirp-first-nonblank (chirp-get data "destinationLanguage")) language))
+                   (source (and source-tweet
+                                (chirp-first-nonblank (chirp-get data "sourceLanguage")
+                                                      (plist-get source-tweet :language)))))
+               (chirp-set-tweet-state-override tweet-id :translation-auto-source source session)
+               (chirp-set-tweet-state-override tweet-id :translation translation session)
+               (chirp-set-tweet-state-override tweet-id :translation-language destination session)
+               (chirp-map-session-views
+                session
+                (lambda (view)
+                  (chirp-update-tweet-by-id
+                   view tweet-id
+                   (lambda (tweet)
+                     (plist-put tweet :translation translation)
+                     (plist-put tweet :translation-language destination)
+                     (plist-put tweet :translation-auto-source source))
+                   t))
+                buffer)
+               (unless source-tweet (message "Translated to %s." destination)))))))
      (if source-tweet #'ignore #'chirp-actions--show-error))))
 
 (defun chirp-translate-at-point ()
-  "Translate the tweet at point and show the result below its text."
+  "Translate the post or profile bio at point and show the result inline."
   (interactive)
-  (let ((tweet-id (or (plist-get (chirp-actions--tweet-at-point) :id)
-                     (user-error "Current tweet has no id")))
-        (language (string-trim chirp-translation-language)))
+  (let ((language (string-trim chirp-translation-language)))
     (when (string-empty-p language)
       (user-error "Translation language must not be empty"))
     (message "Translating to %s..." language)
-    (chirp-actions--translate tweet-id language (current-buffer))))
+    (if-let* ((user (chirp-profile-bio-at-point)))
+        (chirp-profile-translate-bio user language)
+      (chirp-actions--translate (or (plist-get (chirp-actions--tweet-at-point) :id)
+                                    (user-error "Current tweet has no id"))
+                                language (current-buffer)))))
 
 (defvar-local chirp-actions--translation-timer nil
   "Pending idle scan of this view's visible posts.")
@@ -1586,7 +1587,7 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                                      (plist-get (chirp-entry-at-point) :bookmarked-p))
                                  "Remove bookmark" "Bookmark")))
     ("t" "Translate" chirp-translate-at-point
-     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p))))
+     :inapt-if (lambda () (not (or (chirp-actions--tweet-entry-p) (chirp-profile-bio-at-point)))))
     ("d" "Delete post" chirp-delete-at-point
      :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
                             (or (not (eq (plist-get entry :kind) 'tweet))

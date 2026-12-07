@@ -32,6 +32,29 @@
 
 (add-hook 'chirp--reset-view-hook #'chirp-profile--reset-view-state)
 
+(defun chirp-profile-bio-at-point ()
+  "Return the active profile if point is on its card and it has a bio."
+  (and (eq (chirp-entry-at-point) chirp-profile--user)
+       (plist-get chirp-profile--user :id)
+       (chirp-first-nonblank (plist-get chirp-profile--user :bio))
+       chirp-profile--user))
+
+(defun chirp-profile-translate-bio (user language)
+  "Translate USER's bio into LANGUAGE in the current profile card."
+  (let ((buffer (current-buffer))
+        (session (chirp-x-session-key)))
+    (chirp-backend-translate
+     (plist-get user :id) language
+     (lambda (data _envelope)
+       (when (and (buffer-live-p buffer) (equal session (chirp-x-session-key)))
+         (with-current-buffer buffer
+           (when (and (eq user chirp-profile--user)
+                      (equal language (string-trim chirp-translation-language)))
+             (plist-put user :bio-translation (cons language (chirp-get data "translation")))
+             (chirp-render-refresh-entries (list (cons 'user (downcase (plist-get user :handle)))))
+             (message "Translated to %s." language)))))
+     nil (plist-get user :bio))))
+
 (defun chirp-profile--title (handle mode)
   "Return a title for HANDLE profile subview MODE."
   (let ((base (format "@%s" (string-remove-prefix "@" handle))))

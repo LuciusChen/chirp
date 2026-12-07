@@ -2,6 +2,10 @@
 
 This file records user-visible Chirp changes from 2026-08-01 onward. Earlier history remains available in Git.
 
+## Unreleased
+
+- Press `t` on a profile card to show the translated bio below the original.
+
 ## 0.2.0 — 2026-12-07
 
 ### Breaking Changes

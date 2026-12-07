@@ -43,7 +43,7 @@
 
 (defface chirp-translation-face
   '((t :inherit font-lock-doc-face))
-  "Face used for translated tweet text."
+  "Face used for translated text."
   :group 'chirp)
 
 (defface chirp-link-face
@@ -482,6 +482,12 @@ When ACTIVE is non-nil, emphasize the metric."
   "Insert TEXT using FACE and end the line."
   (insert (propertize text 'face face) "\n"))
 
+(defun chirp-render--insert-translation (text language)
+  "Insert translated TEXT with its LANGUAGE label."
+  (chirp-render--insert-face-text
+   (if language (format "Translation · %s" language) "Translation") 'chirp-meta-face)
+  (chirp-render--insert-face-text text 'chirp-translation-face))
+
 (defun chirp-render--insert-tweet-body (tweet &optional mode)
   "Insert TWEET and its translation.  MODE is `full', `quote', or nil."
   (let* ((id (plist-get tweet :id))
@@ -519,9 +525,7 @@ When ACTIVE is non-nil, emphasize the metric."
         (chirp-render--insert-filled-text
          (if (and (eq mode 'quote) limit) (replace-regexp-in-string "[ \t\n\r]+" " " text t) text)))
       (when translation
-        (chirp-render--insert-face-text
-         (if lang (format "Translation · %s" lang) "Translation") 'chirp-meta-face)
-        (chirp-render--insert-face-text (preview translation limit) 'chirp-translation-face)))
+        (chirp-render--insert-translation (preview translation limit) lang)))
     (when folded
       (insert (propertize "Show more" 'face 'chirp-link-face 'pointer 'hand
                           'mouse-face 'highlight 'chirp-expand-tweet-id id)
@@ -1888,7 +1892,10 @@ INSERT-POSTS defaults to `chirp-render-insert-tweet-list'."
                 (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
               "\n"))
     (when-let* ((bio (plist-get user :bio)) ((not (string-empty-p bio))))
-      (chirp-render--insert-filled-text bio))
+      (chirp-render--insert-filled-text bio)
+      (when-let* ((translation (and profile-header (plist-get user :bio-translation)))
+                  ((not (equal bio (cdr translation)))))
+        (chirp-render--insert-translation (cdr translation) (car translation))))
     (unless (eq layout 'compact)
       (when (and follow (not layout)) (insert follow "\n"))
       (pcase-dolist (`(,kind ,label ,key ,hint)

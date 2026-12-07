@@ -60,7 +60,7 @@
   :group 'chirp)
 
 (defcustom chirp-translation-language "zh"
-  "Target language code for manual and automatic tweet translations."
+  "Target language code for post and profile bio translations."
   :type 'string
   :group 'chirp)
 
