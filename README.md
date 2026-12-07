@@ -106,7 +106,7 @@ Open timelines keep their position and loaded pages. Press `g` for fresh posts. 
 
 Opening another post or reply reuses the same thread buffer for your account. If you opened the thread from a timeline, `q` returns you to your place there. Recommendations appear under **Related tweets**, after the conversation and its replies.
 
-![Thread view with inline photos, replies, and related posts](screenshots/thread.png)
+![Thread view with inline keyboard photos, activity tabs, and an indented reply](screenshots/thread.png)
 
 Profiles show **Posts**, **Replies**, **Highlights**, and **Media** tabs (plus **Likes** on your own profile). The follow button sits beside `@username`. Press `RET` or click the handle to open the profile in your browser, or a count to open its account list.
 
@@ -124,7 +124,7 @@ Use `C-x 0` to put a draft aside. Press `c` or `x n` to resume your account's po
 
 Open a thread draft with `x n`. Each post has its own text and attachments. The mode line shows the current post’s character count and, for multiple posts, its position in the thread. Use `C-c C-n` to add a post below the current one, or `C-c /` to split its text to fit. Existing attachments stay with the first part. Delete a divider to join two posts. Publish the full thread with `C-c C-c`. Empty sections are skipped. If sending fails, the draft keeps the unconfirmed posts for retry.
 
-![Compose buffer showing a quote draft below the timeline](screenshots/compose.png)
+![Two-post thread draft below the original post, with an attached photo and the second post’s character count](screenshots/compose.png)
 
 | Key | Action |
 | --- | --- |
