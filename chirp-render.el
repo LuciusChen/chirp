@@ -1562,22 +1562,19 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
   "Return the outer indentation prefix for a nested reply card."
   (or (chirp-render--author-prefix (chirp-render--author-avatar-size)) "  "))
 
+(defun chirp-render--center-padding (text)
+  "Return display space that centers TEXT in its window."
+  `(space :align-to (- center (,(/ (string-width text) 2.0) . width))))
+
 (defun chirp-render--insert-reply-gap (thread-id)
   "Insert a standalone clickable divider for omitted replies in THREAD-ID."
-  (let* ((start (point))
-         (indent (chirp-render--reply-indent))
-         (rule (propertize "──" 'face 'chirp-reply-rail))
-         (label (propertize "More replies…"
-                            'face 'chirp-link-face
-                            'mouse-face 'highlight)))
-    (insert rule "  " label "  " rule)
-    (add-text-properties
-     start (point)
-     (list 'chirp-thread-id thread-id
-           'pointer 'hand
-           'help-echo "RET or click: open full thread"))
-    (insert "\n\n")
-    (put-text-property start (1- (point)) 'line-prefix indent)))
+  (let* ((rule (propertize "──" 'face 'chirp-reply-rail))
+         (title (propertize "More replies" 'face 'chirp-link-face 'mouse-face 'highlight))
+         (label (concat rule "  " title "  " rule)))
+    (insert (propertize label 'line-prefix (chirp-render--center-padding label)
+                        'chirp-thread-id thread-id 'pointer 'hand
+                        'help-echo "RET or click: open full thread")
+            "\n")))
 
 (cl-defun chirp-render--insert-tweet
     (tweet &key prefix nested show-reply-context expanded reply-parent filtered-rule
@@ -1789,7 +1786,7 @@ leading cards in place while including them in reply-chain layout."
                           (or (plist-get tweet :conversation-id)
                               (plist-get root :conversation-id) (plist-get root :id)))
            unless joined do (setq root tweet seen nil)
-           when (and joined (eq tail tweets)) do (chirp-render--strip-trailing-separator)
+           when (or gap (and joined (eq tail tweets))) do (chirp-render--strip-trailing-separator gap)
            when gap do (chirp-render--insert-reply-gap gap)
            do (chirp-render-fit-entry
                #'chirp-render--insert-tweet tweet
@@ -1815,7 +1812,6 @@ INSERT-POSTS defaults to `chirp-render-insert-tweet-list'."
   (let ((title (propertize "Related tweets" 'face 'chirp-thread-related-context)))
     (if (and chirp-show-entry-separators (chirp-render--graphic-p))
         (let* ((padded (concat "  " title "  "))
-               (half (/ (string-width padded) 2.0))
                start trail)
           (chirp-render--strip-trailing-separator t)
           (setq start (point))
@@ -1823,7 +1819,7 @@ INSERT-POSTS defaults to `chirp-render-insert-tweet-list'."
           (let ((ov-left (make-overlay start (1+ start) nil t)))
             (overlay-put ov-left 'evaporate t)
             (overlay-put ov-left 'after-string
-                         (propertize " " 'display `(space :align-to (- center (,half . width)))
+                         (propertize " " 'display (chirp-render--center-padding padded)
                                      'face 'chirp-entry-separator)))
           (insert "  " title " ")
           (setq trail (point))
@@ -1837,7 +1833,7 @@ INSERT-POSTS defaults to `chirp-render-insert-tweet-list'."
       (let* ((rule (propertize "───" 'face 'chirp-reply-rail))
              (label (concat rule "  " title "  " rule))
              (lead (propertize " " 'chirp-related-heading t
-                               'display `(space :align-to (- center (,(/ (string-width label) 2.0) . width))))))
+                               'display (chirp-render--center-padding label))))
         (insert lead label (propertize "\n" 'line-spacing chirp-render-card-line-spacing))))))
 
 (defun chirp-render-insert-filter-toggle (count expanded)
