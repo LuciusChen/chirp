@@ -45,6 +45,9 @@ Relative paths are resolved under `chirp-cache-directory'.")
 (defvar-local chirp-compose-target-url nil
   "Target URL shown in the current Chirp compose buffer.")
 
+(defvar-local chirp-compose--continuation nil
+  "Cons (ROOT-ID . PARENT-ID) while continuing a partially sent thread.")
+
 (defvar-local chirp-compose--notice nil
   "Transient warning or status notice shown in the compose header line.")
 
@@ -67,7 +70,7 @@ Relative paths are resolved under `chirp-cache-directory'.")
   "Non-nil while the current compose buffer is sending a draft.")
 
 (defvar-local chirp-compose--count-cache nil
-  "Modification tick and formatted character count of the current draft.")
+  "Cached `(TICK START END LABEL)' for the active post in this draft.")
 
 (defvar-local chirp-compose--mention nil
   "Current completion (QUERY ROWS PENDING).
@@ -79,13 +82,6 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
 (defvar-local chirp-compose--header-shortcuts nil
   "Shortcut hints for this draft.")
 
-(defvar chirp-compose-thread-mode-map
-  (let ((map (make-sparse-keymap)))
-    (define-key map (kbd "C-c C-n") #'chirp-compose-add-post)
-    (define-key map (kbd "C-c /") #'chirp-compose-split-post)
-    map)
-  "Additional editing keys in a thread draft.")
-
 (defvar chirp-compose-mode-map
   (let ((map (make-sparse-keymap)))
     (set-keymap-parent map text-mode-map)
@@ -95,6 +91,7 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
     (define-key map (kbd "C-c C-a") #'chirp-compose-attach-media)
     (define-key map (kbd "C-c C-v") #'chirp-compose-paste-media)
     (define-key map (kbd "C-c C-l") #'chirp-compose-insert-post-link)
+    (define-key map (kbd "C-c /") #'chirp-compose-split-post)
     (define-key map (kbd "M-TAB") #'chirp-compose-complete-mention)
     (define-key map [remap completion-at-point] #'chirp-compose-complete-mention)
     (define-key map [remap indent-for-tab-command]
@@ -115,9 +112,13 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
   "Keymap attached to clickable target tweet headers in compose buffers.")
 
 (define-derived-mode chirp-compose-mode text-mode "Chirp-Compose"
-  "Major mode for composing Chirp posts."
+  "Major mode for composing Chirp posts and threads."
   (setq-local chirp-compose--header-shortcuts (chirp-compose--format-shortcuts)
               header-line-format '(:eval (chirp-compose--header-line)))
+  (let ((table (make-display-table)))
+    (when standard-display-table (set-char-table-parent table standard-display-table))
+    (aset table ?\f (make-vector 16 (make-glyph-code ?─ 'chirp-reply-rail)))
+    (setq-local buffer-display-table table))
   (add-hook 'kill-buffer-hook #'chirp-compose--cleanup-temp-attachments nil t)
   (setq-local require-final-newline nil)
   (setq-local line-spacing 0)
@@ -130,100 +131,125 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
             #'chirp-compose-mention-completion-at-point nil t)
   (visual-line-mode 1))
 
-(defvar-local chirp-compose--thread-tick nil
-  "Modification tick when the active post was last selected.")
+(defun chirp-compose--sections ()
+  "Return `(START END)' for each post in the editable body."
+  (save-excursion
+    (save-restriction
+      (widen)
+      (let* ((body-start (or (and chirp-compose-body-start-marker
+                                  (marker-position chirp-compose-body-start-marker))
+                             (point-min)))
+             (body-end (or (and chirp-compose-body-end-marker
+                                (marker-position chirp-compose-body-end-marker))
+                           (point-max)))
+             (start body-start)
+             sections)
+        (goto-char body-start)
+        (while (search-forward "\f" body-end t)
+          (let* ((dpos (1- (point)))
+                 (prev-end (if (and (> dpos start) (eq (char-before dpos) ?\n))
+                               (1- dpos)
+                             dpos)))
+            (push (list start prev-end) sections)
+            (setq start (if (and (< (point) body-end) (eq (char-after) ?\n))
+                            (1+ (point))
+                          (point)))
+            (goto-char start)))
+        (push (list start body-end) sections)
+        (nreverse sections)))))
 
-(define-derived-mode chirp-compose-thread-mode chirp-compose-mode "Chirp-Thread"
-  "Edit the posts of a thread together."
-  (setq-local chirp-compose--header-shortcuts (chirp-compose--format-shortcuts t))
-  (add-hook 'post-command-hook #'chirp-compose--select-thread-post nil t))
-
-(defconst chirp-compose--divider
-  (propertize "\n" 'chirp-thread-divider t 'rear-nonsticky t
-              'display (propertize "\n────────\n" 'face 'chirp-reply-rail))
-  "Single editable break between posts in a thread draft.")
-
-(defun chirp-compose--thread-sections ()
-  "Return (START END) for each post in this draft."
-  (save-restriction
-    (widen)
-    (cl-loop for start = (point-min) then (1+ divider)
-             for divider = (text-property-any start (point-max) 'chirp-thread-divider t)
-             collect (list start (or divider (point-max)))
-             while divider)))
-
-(defun chirp-compose--select-thread-post ()
-  "Point the ordinary compose commands at the active post."
-  (unless (eq chirp-compose-kind 'thread) (user-error "Open a thread draft with x n"))
-  (unless (and (eq chirp-compose--thread-tick (buffer-chars-modified-tick))
-               (<= chirp-compose-body-start-marker (point) chirp-compose-body-end-marker))
-    (let* ((sections (chirp-compose--thread-sections))
-           (index (cl-position-if (lambda (part) (<= (car part) (point)))
-                                  sections :from-end t))
-           (active (nth index sections)))
-      (setq chirp-compose--thread-tick (buffer-chars-modified-tick)
-            chirp-compose--count-cache nil
-            mode-line-process
-            (list (if (cdr sections) (format " %d/%d ·" (1+ index) (length sections)) "")
-                  '(:eval (chirp-compose--count-label))))
-      (set-marker chirp-compose-body-start-marker (car active))
-      (set-marker chirp-compose-body-end-marker (cadr active))
-      (force-mode-line-update))))
-
-;;;###autoload
-(defun chirp-compose-add-post ()
-  "Add an empty post below the current one."
-  (interactive)
-  (chirp-compose--select-thread-post)
-  (save-restriction
-    (widen)
-    (goto-char chirp-compose-body-end-marker)
-    (insert chirp-compose--divider))
-  (chirp-compose--select-thread-post))
+(defun chirp-compose--active-section (&optional sections)
+  "Return `(START END INDEX)' for point within SECTIONS."
+  (let* ((sections (or sections (chirp-compose--sections)))
+         (pt (point))
+         (idx (or (cl-position-if (lambda (section) (<= (car section) pt))
+                                  sections :from-end t)
+                  0)))
+    (append (nth idx sections) (list idx))))
 
 ;;;###autoload
 (defun chirp-compose-split-post ()
-  "Split the current post at natural breaks within the standard length limit."
+  "Split the current post to fit, cut at point, or start a new post."
   (interactive)
-  (chirp-compose--select-thread-post)
-  (let* ((content (chirp-compose--content))
-         (parts (chirp-backend-split-post (string-trim (car content)))))
-    (unless (cdr parts) (user-error "This post already fits"))
+  (barf-if-buffer-read-only)
+  (pcase-let* ((`(,start ,end ,_) (chirp-compose--active-section))
+               (`(,body . ,files) (chirp-compose--content start end))
+               (parts (chirp-backend-split-post (string-trim body))))
     (save-restriction
       (widen)
       (atomic-change-group
-        (delete-region chirp-compose-body-start-marker chirp-compose-body-end-marker)
-        (goto-char chirp-compose-body-start-marker)
-        (insert (pop parts))
-        (seq-do #'chirp-compose--insert-attachment (cdr content))
-        (dolist (text parts)
-          (insert chirp-compose--divider text)))))
-  (chirp-compose--select-thread-post))
+        (cond
+         ((cdr parts)
+          (delete-region start end)
+          (goto-char start)
+          (insert (pop parts))
+          (seq-do #'chirp-compose--insert-attachment files)
+          (dolist (text parts) (insert "\n\f\n" text))
+          (when (and (< (point) chirp-compose-body-end-marker)
+                     (not (eq (char-after) ?\n)))
+            (save-excursion (insert "\n"))))
+         ((and (< start (point)) (< (point) end)
+               (let ((before (chirp-compose--content start (point)))
+                     (after (chirp-compose--content (point) end)))
+                 (and (or (cdr before) (not (string-empty-p (string-trim (car before)))))
+                      (or (cdr after) (not (string-empty-p (string-trim (car after))))))))
+          (let ((left (save-excursion (skip-chars-backward " \t\n" start) (point)))
+                (right (save-excursion (skip-chars-forward " \t\n" end) (point))))
+            (delete-region left right)
+            (goto-char left)
+            (insert "\n\f\n")))
+         (t
+          (goto-char end)
+          (insert (if (and (< start end) (eq (char-before end) ?\n)) "\f\n" "\n\f\n"))
+          (when (and (< (point) chirp-compose-body-end-marker)
+                     (not (eq (char-after) ?\n)))
+            (save-excursion (insert "\n"))))))))
+  (setq chirp-compose--count-cache nil)
+  (force-mode-line-update))
 
 (defun chirp-compose--count-label ()
-  "Return the weighted character count for the mode line."
-  (let ((tick (buffer-chars-modified-tick)))
-    (unless (eq tick (car chirp-compose--count-cache))
-      (let* ((text (string-trim (car (chirp-compose--content))))
-             (n (chirp-backend-tweet-weighted-length text))
-             (label (format " %d/%d%s" n chirp-backend-standard-post-limit
-                            (cond ((<= n chirp-backend-standard-post-limit) "")
-                                  ((eq chirp-compose-kind 'thread) " · Split")
-                                  (t " · Note")))))
+  "Return the weighted character count and post index for the mode line."
+  (let* ((tick (buffer-chars-modified-tick))
+         (cache chirp-compose--count-cache)
+         (pt (if (and chirp-compose-body-start-marker chirp-compose-body-end-marker)
+                 (max (marker-position chirp-compose-body-start-marker)
+                      (min (point) (marker-position chirp-compose-body-end-marker)))
+               (point))))
+    (unless (and cache
+                 (eq tick (nth 0 cache))
+                 (<= (nth 1 cache) pt (nth 2 cache)))
+      (pcase-let* ((sections (chirp-compose--sections))
+                   (`(,start ,end ,idx) (chirp-compose--active-section sections))
+                   (multi (consp (cdr sections)))
+                   (thread-p (or chirp-compose--continuation multi))
+                   (text (string-trim (car (chirp-compose--content start end))))
+                   (n (chirp-backend-tweet-weighted-length text))
+                   (pos (if multi (format " %d/%d ·" (1+ idx) (length sections)) ""))
+                   (label (format "%s %d/%d%s" pos n chirp-backend-standard-post-limit
+                                  (cond ((<= n chirp-backend-standard-post-limit) "")
+                                        (thread-p " · Split")
+                                        (t " · Note")))))
         (setq chirp-compose--count-cache
-              (cons tick (cond ((> n chirp-backend-long-post-limit) (propertize label 'face 'error))
-                               ((> n 280) (propertize label 'face 'mode-line-emphasis))
-                               ((> n 260) (propertize label 'face 'warning))
-                               (t label))))))
-    (cdr chirp-compose--count-cache)))
+              (list tick start end
+                    (cond ((or (> n chirp-backend-long-post-limit)
+                               (and thread-p (> n chirp-backend-standard-post-limit)))
+                           (propertize label 'face 'error))
+                          ((> n chirp-backend-standard-post-limit)
+                           (propertize label 'face 'mode-line-emphasis))
+                          ((> n 260) (propertize label 'face 'warning))
+                          (t label))))))
+    (nth 3 chirp-compose--count-cache)))
 
 (defun chirp-compose--mention-bounds ()
   "Return the bounds of the draft's @mention at or just before point."
-  (when (and chirp-compose-body-start-marker
-             (<= chirp-compose-body-start-marker (point) chirp-compose-body-end-marker))
+  (when-let* ((section (and chirp-compose-body-start-marker
+                            (<= chirp-compose-body-start-marker (point)
+                                chirp-compose-body-end-marker)
+                            (chirp-compose--active-section)))
+              ((<= (car section) (point) (cadr section))))
     (save-excursion
       (save-restriction
-        (narrow-to-region chirp-compose-body-start-marker chirp-compose-body-end-marker)
+        (narrow-to-region (car section) (cadr section))
         (when (eq (char-after) ?@) (forward-char))
         (skip-chars-forward "A-Za-z0-9_")
         (save-match-data
@@ -878,8 +904,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (chirp-browse-externally chirp-compose-target-url)
     (user-error "No target URL for this draft")))
 
-(defun chirp-compose--format-shortcuts (&optional thread)
-  "Return compose shortcut hints, using thread actions when THREAD is non-nil."
+(defun chirp-compose--format-shortcuts ()
+  "Return compact compose shortcut hints for the header line."
   (concat
    " "
    (mapconcat
@@ -887,12 +913,8 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (concat (propertize (car pair) 'face 'help-key-binding)
               " "
               (propertize (cdr pair) 'face 'shadow)))
-    (if thread
-        '(("C-c C-n" . "add post") ("C-c /" . "split post") ("C-c C-a" . "attach media")
-          ("C-c C-c" . "send thread"))
-      '(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c C-a" . "attach media")
-      ("C-c C-v" . "paste media")
-      ("C-c C-l" . "link to @handle's post")))
+    '(("C-c C-c" . "send") ("C-c C-k" . "cancel") ("C-c /" . "split")
+      ("C-c C-a" . "media") ("C-c C-v" . "paste"))
     "  ")))
 
 (defun chirp-compose--header-line ()
@@ -976,9 +998,10 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   "Return (TEXT . FILES) between START and END, defaulting to the active post."
   (save-restriction
     (widen)
-    (let ((pos (or start chirp-compose-body-start-marker))
-          (limit (or end chirp-compose-body-end-marker))
-          text files)
+    (let* ((active (unless (and start end) (chirp-compose--active-section)))
+           (pos (or start (car active)))
+           (limit (or end (cadr active)))
+           text files)
       (while (< pos limit)
         (if-let* ((file (get-text-property pos 'chirp-image-file)))
             (progn (push file files) (setq pos (1+ pos)))
@@ -1112,11 +1135,12 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))))
   (barf-if-buffer-read-only)
   (setq file (expand-file-name file))
   (chirp-x-media-size file)
-  (let ((files (cdr (chirp-compose--content))))
+  (let* ((section (chirp-compose--active-section))
+         (files (cdr (chirp-compose--content (car section) (cadr section)))))
     (when (>= (length files) 4) (user-error "Up to four attachments per post"))
-    (when (member file files) (user-error "File already attached")))
-  (goto-char (max chirp-compose-body-start-marker (min (point) chirp-compose-body-end-marker)))
-  (chirp-compose--insert-attachment file))
+    (when (member file files) (user-error "File already attached"))
+    (goto-char (max (car section) (min (point) (cadr section))))
+    (chirp-compose--insert-attachment file)))
 
 ;;;###autoload
 (defun chirp-compose-paste-media ()
@@ -1159,13 +1183,9 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))))
   (when (get-buffer-window draft t) (quit-windows-on draft))
   (kill-buffer draft))
 
-(defun chirp-compose--draft-posts ()
-  "Return nonempty posts as (TEXT FILES START), in sending order."
-  (cl-loop for (start end) in
-           (if (eq chirp-compose-kind 'thread)
-               (chirp-compose--thread-sections)
-             (list (list chirp-compose-body-start-marker
-                         chirp-compose-body-end-marker)))
+(defun chirp-compose--draft-posts (&optional sections)
+  "Return nonempty posts in SECTIONS as (TEXT FILES START), in sending order."
+  (cl-loop for (start end) in (or sections (chirp-compose--sections))
            for (body . files) = (chirp-compose--content start end)
            for text = (string-trim body)
            when (or files (not (string-empty-p text)))
@@ -1178,31 +1198,45 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))))
   (when (and chirp-compose--session
              (not (equal chirp-compose--session (chirp-x-session-key))))
     (user-error "X session changed.  Open a new draft or restore the original session"))
-  (let ((draft (current-buffer))
-        (source chirp-compose-source-buffer)
-        (frame (selected-frame))
-        (session (chirp-x-session-key))
-        (posts (chirp-compose--draft-posts)))
+  (let* ((draft (current-buffer))
+         (source chirp-compose-source-buffer)
+         (frame (selected-frame))
+         (session (chirp-x-session-key))
+         (sections (chirp-compose--sections))
+         (thread-p (or chirp-compose--continuation (consp (cdr sections))))
+         (posts (chirp-compose--draft-posts sections))
+         (step 0)
+         (total (length posts)))
     (unless posts (user-error "Add text or attach media"))
-    (when (eq chirp-compose-kind 'thread)
-      (cl-loop for (text) in posts
-               when (> (chirp-backend-tweet-weighted-length text)
-                       chirp-backend-standard-post-limit)
-               do (user-error "Use C-c / to split the long post: %s"
-                              (truncate-string-to-width text 40 nil nil "…"))))
+    (cl-flet ((fail-section (marker fmt &rest args)
+                (let ((pos (marker-position marker)))
+                  (unless (<= (point-min) pos (point-max)) (widen))
+                  (goto-char pos))
+                (apply #'user-error fmt args)))
+      (cl-loop for (text files start) in posts
+               when (> (length files) 4)
+               do (fail-section start "Up to four attachments per post")
+               when (and thread-p
+                         (> (chirp-backend-tweet-weighted-length text)
+                            chirp-backend-standard-post-limit))
+               do (fail-section start "Use C-c / to split the long post: %s"
+                                (truncate-string-to-width text 40 nil nil "…"))))
     (setq chirp-compose-sending t
           chirp-compose--notice nil
           buffer-read-only t)
-    (message "Sending draft...")
     (cl-labels ((restore (reason)
                   (when (buffer-live-p draft)
                     (with-current-buffer draft
                       (setq chirp-compose-sending nil
                             buffer-read-only nil
                             chirp-compose--notice
-                            (if (string-match-p "outcome is unknown" reason)
-                                "Check your posts with C-c C-o before retrying"
-                              "Draft retained · C-c C-c retry · C-c C-k cancel")))
+                            (cond
+                             ((string-match-p "outcome is unknown" reason)
+                              "Check your posts with C-c C-o before retrying")
+                             (chirp-compose--continuation
+                              "Continuing thread · C-c C-c retry · C-c C-k cancel")
+                             (t
+                              "Draft retained · C-c C-c retry · C-c C-k cancel"))))
                     (unless (or (get-buffer-window draft t)
                                 (not (eq frame (selected-frame)))
                                 (seq-some (lambda (window)
@@ -1217,36 +1251,44 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))))
                    (if (buffer-live-p draft) (format "%s (%s)" reason (buffer-name draft)) reason)))
                 (send-next ()
                   (with-current-buffer draft
-                    (condition-case err
-                        (chirp-backend-compose
-                         :kind (if (eq chirp-compose-kind 'thread)
-                                   (if chirp-compose-target-id 'reply 'post)
-                                 chirp-compose-kind)
-                         :text (caar posts) :attachments (cadar posts)
-                         :target-id chirp-compose-target-id :target-handle chirp-compose-target-handle
-                         :callback #'sent :errback #'restore)
-                      (error (restore (error-message-string err))))))
+                    (let ((cont chirp-compose--continuation))
+                      (message "%s" (if (> total 1)
+                                        (format "Sending thread %d/%d…" (cl-incf step) total)
+                                      "Sending draft…"))
+                      (condition-case err
+                          (chirp-backend-compose
+                           :kind (if cont 'reply chirp-compose-kind)
+                           :text (caar posts) :attachments (cadar posts)
+                           :target-id (if cont (cdr cont) chirp-compose-target-id)
+                           :target-handle (unless cont chirp-compose-target-handle)
+                           :callback #'sent :errback #'restore)
+                        (error (restore (error-message-string err)))))))
                 (sent (data _envelope)
                   (chirp-backend-clear-cache)
-                  (let ((id (plist-get data :id))
-                        (same-session (equal session (chirp-x-session-key))))
-                    (when (and same-session id)
-                      (setq chirp-actions--last-sent (cons session id)))
+                  (let* ((id (plist-get data :id))
+                         (same-session (equal session (chirp-x-session-key)))
+                         (root-id (or (and (buffer-live-p draft)
+                                           (car (buffer-local-value 'chirp-compose--continuation draft)))
+                                      id)))
+                    (when (and same-session root-id)
+                      (setq chirp-actions--last-sent (cons session root-id)))
                     (pop posts)
                     (cond
                      ((null posts)
                       (when (buffer-live-p draft) (chirp-compose--discard draft))
-                      (message (if (and same-session id) "Sent.  x v to view" "Sent.")))
+                      (message (if (and same-session root-id) "Sent.  x v to view" "Sent.")))
                      ((buffer-live-p draft)
                       (with-current-buffer draft
                         (save-restriction
                           (widen)
                           (let ((inhibit-read-only t))
-                            (delete-region (point-min) (nth 2 (car posts)))
-                            (goto-char (point-min))
-                            (setq chirp-compose-target-id id chirp-compose--session session)
-                            (chirp-compose--select-thread-post)
-                            (setq buffer-undo-list nil)))
+                            (delete-region chirp-compose-body-start-marker (nth 2 (car posts)))
+                            (when (< (point) chirp-compose-body-start-marker)
+                              (goto-char chirp-compose-body-start-marker))
+                            (setq chirp-compose--continuation (cons root-id id)
+                                  chirp-compose--session session
+                                  chirp-compose--count-cache nil
+                                  buffer-undo-list nil)))
                         (if same-session (send-next) (restore "X session changed"))))))))
       (send-next)
       (when (and (buffer-live-p draft) (buffer-local-value 'chirp-compose-sending draft))
@@ -1256,8 +1298,11 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))))
   "Cancel the current draft."
   (interactive)
   (when chirp-compose-sending (user-error "Draft is still sending"))
-  (when (or (null (chirp-compose--draft-posts))
-            (yes-or-no-p "Discard this draft? "))
+  (when (or (and (null chirp-compose--continuation)
+                 (null (chirp-compose--draft-posts)))
+            (yes-or-no-p (if chirp-compose--continuation
+                             "Discard remaining thread posts? "
+                           "Discard this draft? ")))
     (chirp-compose--discard (current-buffer))))
 
 (defun chirp-compose--view-buffer-p (buffer)
@@ -1292,14 +1337,14 @@ When TWEET is non-nil, use it as the reply or quote target."
                               (and (eq chirp-compose-kind kind)
                                    (equal chirp-compose--session session)
                                    (not chirp-compose-sending)
-                                   (or (memq kind '(post thread))
+                                   (or (eq kind 'post)
                                        (equal chirp-compose-target-id id)))))
                           (buffer-list)))
          (source-authors (unless draft (chirp-compose--collect-authors source tweet))))
     (pop-to-buffer (or draft (generate-new-buffer "*chirp compose*"))
                    chirp-compose--display-action)
     (unless draft
-      (if (eq kind 'thread) (chirp-compose-thread-mode) (chirp-compose-mode))
+      (chirp-compose-mode)
       (setq-local chirp-compose--session session
                   chirp-compose-kind kind
                   chirp-compose-target-id id
@@ -1309,21 +1354,14 @@ When TWEET is non-nil, use it as the reply or quote target."
       (rename-buffer (pcase kind
                        ('reply (format "*chirp compose: Reply @%s*" (or chirp-compose-target-handle "?")))
                        ('quote (format "*chirp compose: Quote @%s*" (or chirp-compose-target-handle "?")))
-                       ('thread "*chirp compose: Thread*")
                        (_ "*chirp compose: Post*"))
                      t)
       (chirp-compose--init-display tweet)
       (set-buffer-modified-p nil))
     (setq-local chirp-compose-source-buffer source)))
 
-;;;###autoload
-(defun chirp-compose-thread ()
-  "Open a draft for a new thread."
-  (interactive)
-  (chirp-compose-open 'thread))
-
 (defun chirp-compose-post ()
-  "Open a compose buffer for a new post."
+  "Open a compose buffer for a new post or thread."
   (interactive)
   (chirp-compose-open 'post))
 
@@ -1567,7 +1605,6 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
     ("q" "Close menu" transient-quit-one)]
    ["Post"
     ("c" "New post" chirp-compose-post)
-    ("n" "New thread" chirp-compose-thread)
     ("r" "Reply" chirp-reply-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'reply))))
     ("Q" "Quote" chirp-quote-at-point

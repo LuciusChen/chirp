@@ -88,8 +88,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `x g m` / `x @` | Browse a list you own or follow / open a profile by handle. |
 | `/` / `i` | Search X with minibuffer history / open notifications. |
 | `q` | Leave the view. Timeline menu buffers keep their position and loaded pages for the current account. |
-| `x n` | Compose a new thread. |
-| `c` / `r` / `Q` | Compose a post, reply, or quote. |
+| `c` / `r` / `Q` | Compose a post, reply, or quote (split into a thread with `C-c /`). |
 | `l` / `R` / `B` | Toggle like, repost, or bookmark. Removing the current post from Likes or Bookmarks moves point to the next post, or the previous one at the end. |
 | `t` | Translate the post or profile bio at point inline. |
 | `a` / `f` | Open the author's profile / follow, unfollow, or cancel a follow request. |
@@ -120,14 +119,15 @@ After two idle seconds in a focused For You, Following, topic, list, or communit
 
 Drafts open below your timeline. When you reply to a reply, the draft shows its author and the account they replied to. When you quote a reply, the preview shows who the quoted post was replying to. Sending or cancelling restores the previous window layout. Pasting or attaching media inserts it at the cursor. Keep typing after it, or press Backspace to remove it. Drafts over 280 weighted characters are sent as long posts, up to 25,000 characters if your X account allows them.
 
-Use `C-x 0` to put a draft aside. Press `c` or `x n` to resume your account's post or thread draft. For a reply or quote, press `r` or `Q` on the same post. Text, attachments, and point stay where you left them.
+Use `C-x 0` to put a draft aside. Press `c` to resume your account's post draft, or `r` / `Q` on the same post for a reply or quote. Text, attachments, and point stay where you left them.
 
-Open a thread draft with `x n`. Each post has its own text and attachments. The mode line shows the current post’s character count and, for multiple posts, its position in the thread. Use `C-c C-n` to add a post below the current one, or `C-c /` to split its text to fit. Existing attachments stay with the first part. Delete a divider to join two posts. Publish the full thread with `C-c C-c`. Empty sections are skipped. If sending fails, the draft keeps the unconfirmed posts for retry.
+Any draft (`c`, `r`, or `Q`) can become a thread. Press `C-c /` to split a post over 280 characters at natural breaks (keeping existing attachments with the first part), cut a shorter post at point, or start a new post at the end. Each post has its own text and attachments, and the mode line shows its position and character count. Delete a divider (such as `C-k` on it) to join two posts. Publish the full thread with `C-c C-c`. Empty sections are skipped. If sending fails partway through, the draft keeps the unconfirmed posts for retry, and `x v` opens the thread from its first post.
 
 ![Two-post thread draft below the original post, with an attached photo and the second post’s character count](screenshots/compose.png)
 
 | Key | Action |
 | --- | --- |
+| `C-c /` | Split a long post to fit, split a shorter post at point, or start the next post in a thread. |
 | `C-c C-a` | Attach a JPEG (including progressive JPEG), PNG, GIF, WebP, BMP, TIFF, MP4, MOV, WebM, or MPEG-TS file with `chirp-compose-attach-media` (up to four attachments per post). Delete an attachment like text. |
 | `C-c C-v` | Use `chirp-compose-paste-media` to paste a clipboard image, video data on macOS, or a media file copied in Finder, Explorer, or a Linux file manager. On Wayland this uses `wl-paste`, and on X11 it uses `xclip`. |
 | `M-TAB` (also `TAB` with `tab-always-indent` set to `complete`) | After `@` and two characters, match visible authors first and search X by name or handle, including accounts you don’t follow. Each row shows the account’s display name. Select a row to insert its `@handle`. X results are cached for five minutes across drafts. |
