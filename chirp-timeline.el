@@ -65,8 +65,8 @@
 
 (defun chirp-timeline--merge-refreshed-tweets (kind current fetched)
   "Merge FETCHED posts into CURRENT for timeline KIND.
-Return (ALL VISIBLE FRESH) in feed order.  Keep the reader's
-existing order on For You when every recommendation is known or hidden."
+Return (ALL VISIBLE FRESH) in feed order.  On For You, prepend additions
+and preserve the order of previously loaded posts."
   (let ((posts (make-hash-table :test #'equal))
         (seen (make-hash-table :test #'equal))
         additions)
@@ -85,7 +85,7 @@ existing order on For You when every recommendation is known or hidden."
       (cl-flet ((visible-p (post) (gethash post visible)))
         (let* ((added (nreverse additions))
                (fresh (seq-filter #'visible-p added))
-               (head (if (and (eq kind 'home) (null fresh)) added fetched))
+               (head (if (eq kind 'home) added fetched))
                (all (cl-loop for tweet in (append head current)
                              for key = (chirp-tweet-key tweet)
                              for post = (gethash key posts)

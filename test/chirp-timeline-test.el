@@ -595,13 +595,13 @@
                   ((symbol-function 'chirp-render-prepare-tweets) #'ignore))
           (setq page (list a b) remote-cursor "old-feed")
           (chirp-timeline--open 'home :buffer (current-buffer))
-          ;; The complete ranked response precedes the old reading history.
+          ;; Only new posts precede the old reading history.
           (setq page (list b x y) remote-cursor "after-x")
           (call-interactively (key-binding (kbd "g")))
           (should (equal (chirp-entry-id-at-point) "x"))
           (should (= (window-start) (point)))
           (should (equal (mapcar #'chirp-tweet-key (chirp-timeline--buffer-tweets (current-buffer)))
-                         '("b" "x" "y" "a")))
+                         '("x" "y" "a" "b")))
           (should (equal requests '(nil nil)))
           (should (equal chirp--timeline-next-cursor "after-x"))
           ;; This head is all repeats; the same response already contains z.
