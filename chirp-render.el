@@ -1566,10 +1566,11 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
 
 (defun chirp-render--insert-reply-gap (thread-id)
   "Insert a standalone clickable divider for omitted replies in THREAD-ID."
-  (let* ((rule (propertize "──" 'face 'chirp-reply-rail))
-         (title (propertize "More replies" 'face 'chirp-link-face 'mouse-face 'highlight))
-         (label (concat rule "  " title "  " rule)))
-    (insert (propertize label 'line-prefix (chirp-render--center-padding label)
+  (let ((label (concat (propertize "›  " 'face 'chirp-reply-rail)
+                       (propertize "More replies" 'face 'chirp-link-face 'mouse-face 'highlight)
+                       (propertize "  ‹" 'face 'chirp-reply-rail))))
+    (insert (propertize label 'line-prefix (chirp-render--author-prefix (chirp-render--author-avatar-size)
+                                                                        (chirp-render--reply-indent))
                         'chirp-thread-id thread-id 'pointer 'hand
                         'help-echo "RET or click: open full thread")
             "\n")))
