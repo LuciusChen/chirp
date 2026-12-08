@@ -567,7 +567,6 @@ A QUOTED card opens its post so the parent remains in view."
             (chirp-tweet-article-body tweet))
     (let* ((title (plist-get tweet :article-title))
            (preview (chirp-tweet-article-preview tweet))
-           (expand (and (not quoted) (chirp-tweet-article-body tweet t) (plist-get tweet :id)))
            (bounds
             (chirp-render--insert-card-block
              prefix
@@ -602,8 +601,7 @@ A QUOTED card opens its post so the parent remains in view."
       (when bounds
         (add-text-properties
          (car bounds) (max (car bounds) (1- (cdr bounds)))
-         `(pointer hand help-echo "Read article"
-                   ,@(when expand (list 'chirp-expand-tweet-id expand))))))))
+         '(pointer hand help-echo "Open article in post details"))))))
 
 (defun chirp-render--table-cells (line)
   "Split a pipe table LINE, keeping escaped pipes inside cells."
@@ -1599,7 +1597,6 @@ such as before a fused section divider."
          (handle (plist-get tweet :author-handle))
          (retweeted-by (plist-get tweet :retweeted-by))
          (created-at (plist-get tweet :created-at))
-         (expanded (or expanded (chirp--tweet-expanded-p tweet)))
          header-start
          meta-start)
     (when filtered-rule
@@ -1624,7 +1621,7 @@ such as before a fused section divider."
               "\n"))
     (when show-reply-context
       (chirp-render--insert-reply-context tweet reply-parent show-reply-context))
-    (chirp-render--insert-tweet-body tweet (and expanded 'full))
+    (chirp-render--insert-tweet-body tweet (and (or expanded (chirp--tweet-expanded-p tweet)) 'full))
     (if (and expanded (chirp-tweet-article-body tweet))
         (chirp-render--insert-article-body tweet prefix)
       (chirp-render--insert-article-card tweet prefix))

@@ -48,7 +48,6 @@
 (declare-function chirp-media-open-at-point "chirp-media" ())
 (declare-function chirp-media-download-at-point "chirp-media" ())
 (declare-function chirp-media-prefetch-tweet "chirp-media" (tweet buffer &optional quoted))
-(declare-function chirp-media-prefetch-article-body "chirp-media" (tweet buffer))
 
 (defgroup chirp nil
   "Browse X/Twitter from Emacs."
@@ -1319,17 +1318,15 @@ Prefer an exact feed-position match over a grouped copy with the same ID."
   (and (hash-table-p chirp--expanded-tweet-ids)
        (gethash (plist-get tweet :id) chirp--expanded-tweet-ids)))
 
-(defun chirp--expand-tweet (tweet-id &optional tweet)
-  "Expand TWEET-ID inline and rerender the current view.
-When TWEET is supplied, prefetch its article body media."
+(defun chirp--expand-tweet (tweet-id)
+  "Expand TWEET-ID inline and rerender the current view."
   (unless (hash-table-p chirp--expanded-tweet-ids)
     (setq-local chirp--expanded-tweet-ids (make-hash-table :test #'equal)))
-  (chirp-media-prefetch-article-body (or tweet (chirp-entry-at-point)) (current-buffer))
   (puthash tweet-id t chirp--expanded-tweet-ids)
   (chirp-render-refresh-entries (list tweet-id)))
 
 (defun chirp--expand-target-at-point ()
-  "Return `(ID . TWEET)' to toggle inline expansion at point, or nil."
+  "Return the tweet ID to expand or collapse at point, or nil."
   (let* ((entry (chirp-entry-at-point))
          (entry-id (plist-get entry :id))
          (quoted (and (not (chirp--text-property-at-point 'chirp-subentry-item))
@@ -1346,15 +1343,14 @@ When TWEET is supplied, prefetch its article body media."
             (cl-pushnew id foldable-ids :test #'equal))
           (setq pos (or (next-single-property-change pos 'chirp-expand-tweet-id nil end) end)))))
     (cond
-     (direct-id
-      (cons direct-id (if (equal direct-id quoted-id) quoted entry)))
+     (direct-id)
      ((and entry-id (or (chirp--tweet-expanded-p entry) (member entry-id foldable-ids)))
-      (cons entry-id entry))
+      entry-id)
      ((and quoted-id (or (chirp--tweet-expanded-p quoted) (member quoted-id foldable-ids)))
-      (cons quoted-id quoted)))))
+      quoted-id))))
 
 (defun chirp-toggle-expand-at-point ()
-  "Toggle inline expansion of the post, quote, article, or replies at point.
+  "Toggle inline expansion of the post, quote, or replies at point.
 
 When nothing at point is expandable in a Profile, Notifications, or Search
 view, cycle that view's subview tab instead."
@@ -1363,14 +1359,13 @@ view, cycle that view's subview tab instead."
    ((and (chirp--text-property-at-point 'chirp-replies-heading)
          (functionp chirp--toggle-hidden-replies-function))
     (funcall chirp--toggle-hidden-replies-function))
-   ((when-let* ((target (chirp--expand-target-at-point)))
-      (let ((id (car target)))
-        (if (and (hash-table-p chirp--expanded-tweet-ids)
-                 (gethash id chirp--expanded-tweet-ids))
-            (progn (remhash id chirp--expanded-tweet-ids)
-                   (chirp-render-refresh-entries (list id)))
-          (chirp--expand-tweet id (cdr target)))
-        t)))
+   ((when-let* ((id (chirp--expand-target-at-point)))
+      (if (and (hash-table-p chirp--expanded-tweet-ids)
+               (gethash id chirp--expanded-tweet-ids))
+          (progn (remhash id chirp--expanded-tweet-ids)
+                 (chirp-render-refresh-entries (list id)))
+        (chirp--expand-tweet id))
+      t))
    ((chirp-subview-tab-p)
     (chirp-cycle-subview))
    (t

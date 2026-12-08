@@ -82,7 +82,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `n` / `p` | Move to the next or previous entry. At the end, `n` loads the next page. |
 | `N` / `g` | Load an older page or retry it / refresh the current view. |
 | `RET` | Open the item at point. On a “↳ replying to …” line, jump to the parent post or open the thread if the parent is missing from the timeline. |
-| `TAB` | Expand or collapse **Show more**, article previews, or filtered replies at point; otherwise cycle thread, profile, notification, or Top/Latest search tabs. |
+| `TAB` | Expand or collapse **Show more** or filtered replies at point; otherwise cycle thread, profile, notification, or Top/Latest search tabs. |
 | `S-TAB` | Cycle thread, profile, notification, or Top/Latest search tabs even when point is on a long post. In threads and profiles, point follows the selected tab. |
 | `x h` / `x g a` | Switch timelines / pin a timeline. |
 | `x g m` / `x @` | Browse a list you own or follow / open a profile by handle. |
@@ -181,7 +181,7 @@ To suggest a new built-in rule, see the [default patterns](chirp-spam-rules.el) 
 
 Graphical Emacs shows avatars, inline media, X articles, and website cards. Media thumbnails share a single row and adjust their slices when you change the buffer's text size. Each video shows its duration in the lower-left corner when X supplies it. Press `RET` on `+N` to open the first item that didn't fit. In `emacs -nw`, media entries show text and any available alt text. The same opening and download keys work there.
 
-Press `RET` on a photo to open it in `image-mode`, on a video to play it with `mpv` or in your browser, or on an X article card to read it. In the media viewer, `n` / `p` switches items (including across videos), `c` or `w` copies the photo, `v` plays a video, `D` downloads, `o` opens the browser, and `q` closes the viewer.
+Press `RET` on a photo to open it in `image-mode`, on a video to play it with `mpv` or in your browser, or on an X article card to read the full article in post details. Clicking the card also opens those details. In the media viewer, `n` / `p` switches items (including across videos), `c` or `w` copies the photo, `v` plays a video, `D` downloads, `o` opens the browser, and `q` closes the viewer.
 
 Expanded X Articles preserve headings, emphasis, links, lists, Markdown code blocks, and tables. Tables reflow when you resize the window or zoom text, switching to labeled rows if columns no longer fit side by side.
 

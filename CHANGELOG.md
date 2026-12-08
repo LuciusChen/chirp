@@ -4,6 +4,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Open X articles in post details with a click or `RET`. Timelines show the article preview.
+
 - Press `t` on a profile card to show the translated bio below the original.
 
 ## 0.2.0 — 2026-12-07
