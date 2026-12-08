@@ -4,6 +4,7 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Press `C-c /` in a post, reply, or quote draft to split it into a thread.
 - Open X articles in post details with a click or `RET`. Timelines show the article preview.
 
 - Press `t` on a profile card to show the translated bio below the original.
