@@ -384,6 +384,16 @@ requests a specific pagination page.  MANUAL allows reuse of a prefetched head."
          (token (if (or loading-more refreshing)
                     (chirp-begin-request buffer)
                   (chirp-begin-background-request buffer title))))
+    (when (and manual refreshing)
+      (when-let* ((window (get-buffer-window buffer)))
+        (with-current-buffer buffer
+          (let ((pos (window-start window)) (end (window-end window t)))
+            (while (< pos end)
+              (pcase (get-text-property pos 'chirp-render--fit)
+                (`(,_ ,_ ,_ (,tweet . ,_) ,keys)
+                 (when (seq-some (lambda (key) (and (stringp key) (file-name-absolute-p key))) keys)
+                   (chirp-media-prefetch-tweet tweet buffer))))
+              (setq pos (next-single-property-change pos 'chirp-render--fit nil end)))))))
     (cond
      (loading-more
       (chirp-set-status buffer "Loading older posts...")

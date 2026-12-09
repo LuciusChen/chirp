@@ -979,6 +979,21 @@ pagination.  TAG selects a topic on Home."
       (delq nil (mapcar (lambda (result) (chirp-backend--post-notification result viewer-id))
                         (chirp-backend--timeline-entry-tweets entry))))))
 
+(defun chirp-backend-notification-count (callback errback)
+  "Call CALLBACK with X's notification badge count, or ERRBACK on failure."
+  (chirp-x-api-request
+   'web "2/badge_count/badge_count.json"
+   (lambda (payload)
+     (let ((count (chirp-get payload "ntab_unread_count")))
+       (if (natnump count) (funcall callback count)
+         (funcall errback "X did not return a notification count"))))
+   :query '(("supports_ntab_urt" . "1")) :errback errback))
+
+(defun chirp-backend-read-notifications (cursor callback)
+  "Mark All notifications through CURSOR as read and call CALLBACK."
+  (chirp-x-api-request 'web "2/notifications/all/last_seen_cursor.json" callback
+                       :method 'post :form `(("cursor" . ,cursor)) :allow-empty t))
+
 (defun chirp-backend-notifications (callback &optional errback max-results cursor tab)
   "Fetch account activity notifications and call CALLBACK.
 ERRBACK handles failures, MAX-RESULTS limits the page, and CURSOR continues it.
@@ -994,27 +1009,39 @@ TAB selects All (the default), Mentions, or Verified."
           ("count" . ,limit)
           ,@(when cursor `(("cursor" . ,cursor))))
         (lambda (payload)
-          (if-let* ((viewer (chirp-get-in payload '("data" "viewer_v2" "user_results" "result")))
-                    (timeline (chirp-get-in viewer '("notification_timeline" "timeline")))
-                    (instructions (assoc-string "instructions" timeline)))
-              (let* ((viewer-id (chirp-get viewer "rest_id"))
-                     (entries (chirp-backend--timeline-entries (cdr instructions)))
-                     (boundary (cl-loop for step in (cdr instructions)
-                                        when (equal (chirp-get step "type")
-                                                    "TimelineMarkEntriesUnreadGreaterThanSortIndex")
-                                        return (chirp-get step "sort_index")))
-                     (notifications
-                      (cl-loop for entry in entries
-                               for rows = (chirp-backend--entry-notifications entry viewer-id)
-                               for index = (chirp-get entry "sortIndex")
-                               if (and boundary index (> (string-to-number (format "%s" index))
-                                                         (string-to-number (format "%s" boundary))))
-                               append (mapcar (lambda (row) (cons '("unread" . t) row)) rows)
-                               else append rows))
-                     (next-cursor (chirp-backend--timeline-next-cursor entries)))
-                (chirp-backend--deliver-page
-                 notifications (chirp-next-page-cursor cursor next-cursor) limit callback))
-            (funcall error-fn "X did not return a notification timeline")))
+          (condition-case err
+              (if-let* ((viewer (chirp-get-in payload '("data" "viewer_v2" "user_results" "result")))
+                        (timeline (chirp-get-in viewer '("notification_timeline" "timeline")))
+                        (instructions (assoc-string "instructions" timeline)))
+                  (let* ((viewer-id (chirp-get viewer "rest_id"))
+                         (entries (chirp-backend--timeline-entries (cdr instructions)))
+                         (read-through (cl-loop for step in (cdr instructions)
+                                                thereis (and (equal (chirp-get step "type")
+                                                                    "TimelineMarkEntriesUnreadGreaterThanSortIndex")
+                                                             (when-let* ((index (chirp-get step "sort_index")))
+                                                               (string-to-number (format "%s" index))))))
+                         (unread 0)
+                         (notifications
+                          (cl-loop for entry in entries
+                                   for rows = (chirp-backend--entry-notifications entry viewer-id)
+                                   for index = (chirp-get entry "sortIndex")
+                                   when (and read-through rows index (> (string-to-number (format "%s" index)) read-through))
+                                   do (cl-incf unread (length rows))
+                                      (setq rows (mapcar (lambda (row) (cons '("unread" . t) row)) rows))
+                                   append rows))
+                         (next-cursor (chirp-backend--timeline-next-cursor entries))
+                         (top (unless cursor
+                                (cl-loop for entry in entries for content = (chirp-get entry "content")
+                                         when (equal (chirp-get content "cursorType") "Top")
+                                         return (chirp-get content "value")))))
+                    (chirp-backend--deliver-page
+                     notifications (chirp-next-page-cursor cursor next-cursor) limit
+                     (lambda (items envelope)
+                       (when read-through (push (cons "unreadCount" unread) envelope))
+                       (when top (push (cons "topCursor" top) envelope))
+                       (funcall callback items envelope))))
+                (error "X did not return a notification timeline"))
+            (error (funcall error-fn (error-message-string err)))))
         :errback error-fn)))))
 
 (defun chirp-backend--saved-page (state-key callback tweets envelope)

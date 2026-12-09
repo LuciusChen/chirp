@@ -2398,6 +2398,7 @@ schedules an incremental redraw for TWEET-ID."
                 'related)
               :reply-to-id (chirp-first-nonblank (chirp-get legacy "in_reply_to_status_id_str"))
               :reply-to-handle (and reply-to-handle (string-remove-prefix "@" reply-to-handle))
+              :retweeter retweeter
               :retweeted-by (and retweeted-by (string-remove-prefix "@" retweeted-by))
               :author-name (plist-get author-user :name)
               :author-handle author-handle

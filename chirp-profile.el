@@ -24,6 +24,127 @@
 (defvar-local chirp-profile--available-modes chirp-profile--base-modes
   "Buffer-local list of available profile subview modes.")
 
+(defvar chirp-profile--preview-timer nil
+  "Timer for the pending preview or mouse tracking.")
+
+(defvar chirp-profile--preview-frame nil
+  "Child frame displaying the current profile preview.")
+
+(defun chirp-profile--dismiss-preview ()
+  "Cancel the pending or visible author preview."
+  (when chirp-profile--preview-timer (cancel-timer chirp-profile--preview-timer))
+  (when (frame-live-p chirp-profile--preview-frame) (delete-frame chirp-profile--preview-frame))
+  (setq chirp-profile--preview-timer nil chirp-profile--preview-frame nil)
+  (remove-hook 'pre-command-hook #'chirp-profile--dismiss-preview))
+
+(defun chirp-profile--preview-handle (&optional position)
+  "Return the profile handle at POSITION or point."
+  (get-text-property (or position (point)) 'chirp-preview-handle))
+
+(defun chirp-profile--mouse-handle (window)
+  "Return the handle beneath the mouse in WINDOW."
+  (pcase (mouse-pixel-position)
+    (`(,frame ,(and (pred integerp) x) . ,(and (pred integerp) y))
+     (when (and (window-live-p window) (eq frame (window-frame window)))
+       (when-let* ((pos (posn-at-x-y x y frame))
+                   ((eq window (posn-window pos)))
+                   (point (posn-point pos)) ((integerp point)))
+         (with-current-buffer (window-buffer window)
+           (chirp-profile--preview-handle point)))))))
+
+(defun chirp-profile--hover (window object position)
+  "Schedule the profile beneath the mouse at POSITION in OBJECT and WINDOW."
+  (when (bufferp object)
+    (with-current-buffer object
+      (let ((handle (chirp-profile--preview-handle position)))
+        (if (and handle (derived-mode-p 'chirp-view-mode)
+                 (display-graphic-p (window-frame window))
+                 (equal handle (chirp-profile--mouse-handle window)))
+            (progn
+              (chirp-profile--dismiss-preview)
+              (setq chirp-profile--preview-timer
+                    (run-at-time 0.7 nil #'chirp-profile--show-preview window object position handle t))
+              (add-hook 'pre-command-hook #'chirp-profile--dismiss-preview)
+              nil)
+          (if (get-text-property position 'chirp-reply-parent-id) "Go to parent post"
+            "RET: open profile  x +: add to list  o: open in browser"))))))
+
+(defun chirp-profile--show-preview (window buffer position handle &optional mouse)
+  "Preview HANDLE at POSITION in BUFFER and WINDOW, optionally tracking MOUSE."
+  (let ((timer chirp-profile--preview-timer))
+    (cl-labels ((current ()
+                  (and (eq timer chirp-profile--preview-timer) (window-live-p window)
+                       (eq buffer (window-buffer window)) (not (active-minibuffer-window))
+                       (with-current-buffer buffer (equal handle (chirp-profile--preview-handle position)))
+                       (if mouse (equal handle (chirp-profile--mouse-handle window))
+                         (and (eq window (selected-window)) (= position (window-point window))))))
+                (show (user &optional _envelope)
+                  (when (current)
+                    (chirp-profile--display-preview window position user)
+                    (when mouse
+                      (setq chirp-profile--preview-timer
+                            (run-at-time 0.15 0.15
+                                         (lambda ()
+                                           (unless (equal handle (chirp-profile--mouse-handle window))
+                                             (chirp-profile--dismiss-preview)))))))))
+      (when (current)
+        (with-current-buffer buffer
+          (save-excursion
+            (goto-char position)
+            (let* ((entry (chirp-entry-at-point))
+                   (user (or (get-text-property position 'chirp-preview-user)
+                             (and (equal handle (plist-get entry :handle)) entry))))
+              (cond
+               (user (show user))
+               ((equal handle (plist-get entry :author-handle))
+                (show (list :handle handle :name (plist-get entry :author-name)
+                            :avatar-url (plist-get entry :author-avatar-url)
+                            :blue-verified-p (plist-get entry :author-blue-verified-p)
+                            :viewer-following-p (plist-get entry :author-following-p)
+                            :bio (plist-get entry :author-bio))))
+               (t (chirp-backend-user handle #'show #'ignore))))))))))
+
+(defun chirp-profile--display-preview (window position user)
+  "Display USER beside POSITION in WINDOW."
+  (when-let* ((pos (posn-at-point position window))
+              (xy (posn-x-y pos)))
+    (let ((card (get-buffer-create " *Chirp author preview*")) (parent (window-frame window)))
+      (with-current-buffer card
+        (erase-buffer)
+        (setq-local mode-line-format nil cursor-type nil)
+        (chirp-render-insert-user-summary user 'compact)
+        (goto-char (point-min)))
+      (let* ((frame (make-frame `((parent-frame . ,parent) (visibility . nil)
+                                  (minibuffer . nil) (no-accept-focus . t)
+                                  (undecorated . t) (no-other-frame . t)
+                                  (child-frame-border-width . 10) (internal-border-width . 10) (width . 48) (height . 2)
+                                  (menu-bar-lines . 0) (tool-bar-lines . 0)
+                                  (vertical-scroll-bars . nil))))
+             (edges (window-inside-pixel-edges window))
+             (y (+ (nth 1 edges) (cdr xy))))
+        (setq chirp-profile--preview-frame frame)
+        (set-window-buffer (frame-root-window frame) card)
+        (fit-frame-to-buffer frame 10 1 48 18)
+        (set-frame-position frame
+                            (max 8 (min (+ (car edges) (car xy))
+                                        (- (frame-pixel-width parent) (frame-pixel-width frame) 8)))
+                            (if (< (+ y (frame-char-height parent) (frame-pixel-height frame) 16)
+                                   (frame-pixel-height parent))
+                                (+ y (frame-char-height parent) 8)
+                              (max 8 (- y (frame-pixel-height frame) 8))))
+        (make-frame-visible frame)))))
+
+(defun chirp-profile-preview-at-point ()
+  "Show a profile preview for the handle at point."
+  (interactive)
+  (when-let* (((display-graphic-p))
+              (handle (chirp-profile--preview-handle)))
+    (chirp-profile--dismiss-preview)
+    (setq chirp-profile--preview-timer
+          (run-at-time 0 nil #'chirp-profile--show-preview
+                       (selected-window) (current-buffer) (point) handle))
+    (add-hook 'pre-command-hook #'chirp-profile--dismiss-preview)))
+
 (defun chirp-profile--reset-view-state ()
   "Clear profile buffer-local cache slots when replacing the current view."
   (setq-local chirp-profile--user nil

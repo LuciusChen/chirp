@@ -19,6 +19,9 @@
 (require 'chirp-media)
 (require 'nerd-icons nil t)
 
+(declare-function chirp-profile-preview-at-point "chirp-profile" ())
+(declare-function chirp-profile--hover "chirp-profile" (window object position))
+
 (defface chirp-author-face
   '((t :inherit (bold font-lock-keyword-face)))
   "Face used for author names."
@@ -322,15 +325,26 @@ their accent bar visible on hover."
                       help-echo "RET, Mouse-1 or o: open in browser; C-u y: copy link"
                       ,@(unless no-mouse-face '(mouse-face highlight))))))
 
+(defvar chirp-render--profile-preview-map
+  (define-keymap "SPC" #'chirp-profile-preview-at-point)
+  "Keymap active on handles with graphical profile previews.")
+
+(defun chirp-render--mark-profile-preview (start end handle)
+  "Enable keyboard and mouse profile previews for HANDLE from START to END."
+  (add-text-properties start end (list 'chirp-preview-handle (string-remove-prefix "@" handle)
+                                       'help-echo #'chirp-profile--hover))
+  (when (display-graphic-p)
+    (put-text-property start end 'keymap chirp-render--profile-preview-map)))
+
 (defun chirp-render--mark-author-region (start end handle)
   "Mark the region from START to END as the avatar region for HANDLE."
   (when (and handle (< start end))
+    (chirp-render--mark-profile-preview start end handle)
     (add-text-properties
      start end
      `(chirp-author-handle ,handle
                            chirp-author-profile-url ,(format "https://x.com/%s" handle)
-                           pointer hand
-                           help-echo "RET: open author profile  x +: add to list  o: open in browser"))))
+                           pointer hand))))
 
 (defun chirp-render-insert-profile-view-strip (current-mode modes)
   "Insert a lightweight profile subview strip for MODES.
@@ -474,7 +488,9 @@ When ACTIVE is non-nil, emphasize the metric."
                    (match-beginning 1) (match-end 1)
                    (list (if mention 'chirp-mention 'chirp-hashtag) tag
                          'face 'chirp-handle-face 'pointer 'hand 'mouse-face 'highlight
-                         'help-echo (if mention "RET: open profile  x +: add to list" "Search hashtag")))))))
+                         'help-echo "Search hashtag"))
+                  (when mention
+                    (chirp-render--mark-profile-preview (match-beginning 1) (match-end 1) tag))))))
           (chirp-render--mark-text-links start end)))
       (insert "\n"))))
 
@@ -936,11 +952,13 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
       (insert (chirp-render-account-label name 'chirp-quoted-tweet-face verified)))
      (t
       (insert (propertize "Quoted tweet" 'face 'chirp-quoted-tweet-face))))
-    (when created-at
-      (insert (propertize " · " 'face 'chirp-meta-face)
-              (chirp-render-timestamp created-at)))
-    (add-text-properties header-start (point)
-                         '(pointer hand help-echo "Open quoted post"))
+    (when handle (chirp-render--mark-profile-preview header-start (point) handle))
+    (let ((stamp-start (point)))
+      (when created-at
+        (insert (propertize " · " 'face 'chirp-meta-face)
+                (chirp-render-timestamp created-at)))
+      (put-text-property (if handle stamp-start header-start) (point) 'help-echo "Open quoted post"))
+    (put-text-property header-start (point) 'pointer 'hand)
     (insert (if mini-avatar
                 (propertize "\n" 'line-spacing chirp-render-media-line-spacing)
               "\n"))))
@@ -965,6 +983,8 @@ notification prose and keeps mention-only links."
          start (point)
          (list 'chirp-reply-parent-id parent-id 'pointer 'hand
                'mouse-face 'highlight 'help-echo "Go to parent post"))
+        (when handle
+          (chirp-render--mark-profile-preview (- (point) (1+ (length handle))) (point) handle))
         (insert "\n")))
      (handle
       (insert (propertize "replying to " 'face 'chirp-thread-reply-context-face))
@@ -1534,13 +1554,13 @@ Indent each row with PREFIX, optionally styled with PREFIX-FACE."
 
 (defun chirp-render--insert-mention-handle (handle)
   "Insert clickable @HANDLE with profile navigation properties."
-  (let ((tag (format "@%s" (string-remove-prefix "@" handle))))
+  (let ((tag (format "@%s" (string-remove-prefix "@" handle))) (start (point)))
     (insert (propertize tag
                         'face 'chirp-handle-face
                         'chirp-mention tag
                         'mouse-face 'highlight
-                        'pointer 'hand
-                        'help-echo "RET: open profile  x +: add to list"))))
+                        'pointer 'hand))
+    (chirp-render--mark-profile-preview start (point) handle)))
 
 (defun chirp-render-insert-entry-separator (prefix)
   "Insert the entry divider at PREFIX, or a blank line on text displays."
@@ -1607,7 +1627,10 @@ such as before a fused section divider."
       (insert (chirp-render--icon 'nerd-icons-faicon "nf-fa-retweet"
                                   'chirp-social-context-face "⇄")
               (propertize " retweeted by " 'face 'chirp-social-context-face))
-      (chirp-render--insert-mention-handle retweeted-by)
+      (let ((start (point)))
+        (chirp-render--insert-mention-handle retweeted-by)
+        (put-text-property start (point) 'chirp-preview-user
+                           (plist-get tweet :retweeter)))
       (insert "\n"))
     (setq header-start (point))
     (chirp-render-insert-author author handle (plist-get tweet :author-avatar-url)

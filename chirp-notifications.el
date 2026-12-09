@@ -20,6 +20,7 @@
 (defvar chirp-notifications-mode)
 (defvar chirp-notifications-interval)
 
+(declare-function chirp-notifications "chirp" ())
 (declare-function notifications-notify "notifications" (&rest params))
 
 (defvar chirp-notifications--timer nil
@@ -34,7 +35,7 @@
           (let ((interval (max 1 chirp-notifications-interval)))
             (run-at-time interval interval #'chirp-notifications-check)))))
 
-(defcustom chirp-notifications-interval 300
+(defcustom chirp-notifications-interval 60
   "Seconds between account activity checks."
   :type 'number
   :initialize #'custom-initialize-default
@@ -61,7 +62,22 @@
   "Account owning the notification baseline and pending poll.")
 
 (defvar chirp-notifications--seen-ids nil
-  "Recently announced (ID . TIMESTAMP) pairs, newest first.")
+  "Recently seen (ID . TIMESTAMP) pairs, newest first.")
+
+(defvar chirp-notifications--unread 0
+  "Latest notification badge count from X for the current account.")
+
+(defconst chirp-notifications--mode-line-map
+  (make-mode-line-mouse-map 'mouse-1 #'chirp-notifications))
+
+(defconst chirp-notifications--mode-line
+  '(:eval (when (> chirp-notifications--unread 0)
+            (let ((bird (copy-sequence (chirp-render--icon 'nerd-icons-faicon "nf-fa-twitter" nil "Chirp")))
+                  (count (propertize (number-to-string chirp-notifications--unread) 'face 'chirp-liked-metric-face)))
+              (add-face-text-property 0 (length bird) '(:foreground "#1DA1F2") nil bird)
+              (propertize (concat " " bird " " count)
+                          'help-echo "mouse-1: Open Chirp notifications" 'mouse-face 'mode-line-highlight
+                          'local-map chirp-notifications--mode-line-map)))))
 
 (defun chirp-notifications--kind-style (notification)
   "Return the label and face for NOTIFICATION as a cons cell."
@@ -78,6 +94,10 @@
   "Display TITLE and BODY through AppleScript without source interpolation."
   (make-process
    :name "chirp-notification" :buffer nil :noquery t
+   :sentinel (lambda (process _event)
+               (when (and (memq (process-status process) '(exit signal))
+                          (/= (process-exit-status process) 0))
+                 (message "%s: %s" title body)))
    :command (list "/usr/bin/osascript"
                   "-e" "on run argv"
                   "-e" "display notification (item 2 of argv) with title (item 1 of argv)"
@@ -102,7 +122,9 @@
   "Discard the pending poll and start a fresh baseline for SESSION."
   (setq chirp-notifications--session session
         chirp-notifications--checking nil
-        chirp-notifications--seen-ids nil))
+        chirp-notifications--seen-ids nil
+        chirp-notifications--unread 0)
+  (force-mode-line-update t))
 
 (defun chirp-notifications--insert-row (item)
   "Insert notification ITEM as a tweet or a group activity."
@@ -168,12 +190,31 @@
   (let* ((tab (or tab "All"))
          (kind (list 'notifications tab))
          (title (if (equal tab "All") "Notifications" (concat "Notifications · " tab))))
+    (when (and (null buffer) (equal tab "All") (> chirp-notifications--unread 0))
+      (setq buffer (chirp-buffer kind))
+      (chirp-display-buffer buffer))
     (if buffer
         (chirp-open-paged-list
          buffer title (lambda () (chirp-notifications-open buffer tab))
          (lambda (ok fail cursor)
-           (chirp-backend-notifications
-            ok fail (max 1 chirp-notifications-max-results) cursor tab))
+           (let ((token (buffer-local-value 'chirp--request-token buffer))
+                 (session (chirp-x-session-key)))
+             (chirp-backend-notifications
+              (lambda (items envelope)
+                (funcall ok items envelope)
+                (when-let* ((top (chirp-get envelope "topCursor"))
+                            ((and (equal tab "All") (not cursor)
+                                  (> (or (chirp-get envelope "unreadCount") chirp-notifications--unread) 0)
+                                  (chirp-request-current-p buffer token)
+                                  (get-buffer-window buffer 'visible)
+                                  (equal session (chirp-x-session-key)))))
+                  (chirp-backend-read-notifications
+                   top (lambda (_)
+                         (when (and chirp-notifications-mode
+                                    (equal session (chirp-x-session-key)))
+                           (setq chirp-notifications--checking nil)
+                           (chirp-notifications-check))))))
+              fail (max 1 chirp-notifications-max-results) cursor tab)))
          (lambda (item) (chirp-get item "id"))
          #'chirp-notifications--insert-row "No recent notifications."
          (lambda (item buf)
@@ -191,6 +232,22 @@
          nil (lambda (item) (gethash (chirp-get item "tweetId") chirp-deleted-posts)))
       (chirp-visit-view kind (lambda (view) (chirp-notifications-open view tab))))))
 
+(defun chirp-notifications--announce (items)
+  "Record unread ITEMS and announce activity added since the previous check."
+  (let (new ids)
+    (dolist (item items)
+      (when-let* (((chirp-get item "unread"))
+                  (id (chirp-get item "id"))
+                  (key (cons id (chirp-get item "timestampMs")))
+                  ((not (member key ids))))
+        (push key ids)
+        (unless (member key chirp-notifications--seen-ids)
+          (push item new))))
+    (setq chirp-notifications--seen-ids
+          (seq-take (delete-dups (append (nreverse ids) chirp-notifications--seen-ids))
+                    chirp-notifications--seen-limit))
+    (mapc #'chirp-notifications--notify new)))
+
 (defun chirp-notifications-check ()
   "Check once for new account activity."
   (interactive)
@@ -203,27 +260,27 @@
         (chirp-notifications-reset session))
       (when (and session (not chirp-notifications--checking))
         (let ((poll (setq chirp-notifications--checking (gensym))))
-          (cl-flet ((finish ()
-                      (when (eq poll chirp-notifications--checking)
+          (cl-labels ((active () (and (eq poll chirp-notifications--checking)
+                                      (equal session (chirp-x-session-key))))
+                      (fail (reason)
+                        (when (active)
+                          (setq chirp-notifications--checking nil)
+                          (message "Chirp notification check failed: %s" reason))))
+            (chirp-backend-notification-count
+             (lambda (count)
+               (when (active)
+                 (unless (= count chirp-notifications--unread)
+                   (setq chirp-notifications--unread count)
+                   (force-mode-line-update t))
+                 (if (zerop count)
+                     (setq chirp-notifications--checking nil)
+                   (chirp-backend-notifications
+                    (lambda (items _)
+                      (when (active)
                         (setq chirp-notifications--checking nil)
-                        (equal session (chirp-x-session-key)))))
-            (chirp-backend-notifications
-             (lambda (items _)
-               (when (finish)
-                 (let (new ids)
-                   (dolist (item items)
-                     (when-let* (((chirp-get item "unread")) (id (chirp-get item "id"))
-                                 (key (cons id (chirp-get item "timestampMs"))) ((not (member key ids))))
-                       (push key ids)
-                       (unless (member key chirp-notifications--seen-ids)
-                         (push item new))))
-                   (setq chirp-notifications--seen-ids
-                         (seq-take (delete-dups (append (nreverse ids) chirp-notifications--seen-ids))
-                                   chirp-notifications--seen-limit))
-                   (mapc #'chirp-notifications--notify new))))
-             (lambda (reason)
-               (when (finish) (message "Chirp notification check failed: %s" reason)))
-             (max 1 chirp-notifications-max-results))))))))
+                        (chirp-notifications--announce items)))
+                    #'fail (max 1 chirp-notifications-max-results)))))
+             #'fail)))))))
 
 ;;;###autoload
 (define-minor-mode chirp-notifications-mode
@@ -231,8 +288,11 @@
   :global t
   :group 'chirp
   (chirp-notifications-reset)
-  (when chirp-notifications-mode
-    (chirp-notifications-check))
+  (if chirp-notifications-mode
+      (progn
+        (add-to-list 'global-mode-string chirp-notifications--mode-line t)
+        (chirp-notifications-check))
+    (setq global-mode-string (delete chirp-notifications--mode-line global-mode-string)))
   (chirp-notifications--reschedule-timer))
 
 (provide 'chirp-notifications)

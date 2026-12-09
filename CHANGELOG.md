@@ -4,6 +4,10 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Preview profiles with `SPC` or mouse hover in graphical Emacs.
+- Open photos asynchronously and retry missing visible thumbnails on timeline refresh.
+- Show X’s unread notification count in the mode line.
+
 - Press `C-c /` in a post, reply, or quote draft to split it into a thread.
 - Open X articles in post details with a click or `RET`. Timelines show the article preview.
 

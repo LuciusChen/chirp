@@ -81,7 +81,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | --- | --- |
 | `n` / `p` | Move to the next or previous entry. At the end, `n` loads the next page. |
 | `N` / `g` | Load an older page or retry it / refresh the current view. |
-| `RET` | Open the item at point. On a “↳ replying to …” line, jump to the parent post or open the thread if the parent is missing from the timeline. |
+| `RET` | Open the item at point. On a reply target, jump to the parent post or open its thread if the post is outside the timeline. |
 | `TAB` | Expand or collapse **Show more** or filtered replies at point; otherwise cycle thread, profile, notification, or Top/Latest search tabs. |
 | `S-TAB` | Cycle thread, profile, notification, or Top/Latest search tabs even when point is on a long post. In threads and profiles, point follows the selected tab. |
 | `x h` / `x g a` | Switch timelines / pin a timeline. |
@@ -112,6 +112,8 @@ Profiles show **Posts**, **Replies**, **Highlights**, and **Media** tabs (plus *
 Opening a post shows its full text and translation. Long posts in feeds and replies start as previews. Press `TAB` anywhere on the post (or click **Show more** / press `RET` on it) to expand or collapse the full text and its translation inline. Quoted posts expand independently. Thread tabs show Replies (`x g r`) with related posts, Quote Tweets (`x g q`), or Retweets (`x g t`).
 
 Reposts show the repost icon before `retweeted by @handle`. Clicking ordinary post text places point, while handles, hashtags, quote headings, links, thumbnails, profile tabs, and action counts are clickable. To change the color of links in post text, customize `chirp-link-face`.
+
+In graphical Emacs, press `SPC` on an author or @handle to preview that account. Moving the mouse over the same name also opens the preview.
 
 After two idle seconds in a focused For You, Following, topic, list, or community timeline, Chirp can fetch the first page for your next `g`. Posts appear when you refresh. Set `chirp-timeline-prefetch-interval` to the minimum interval in seconds (default 180), or to `nil` to disable prefetching.
 
@@ -146,7 +148,7 @@ Press `i` to read activity and `TAB` to switch between All, Verified, and Mentio
 (chirp-notifications-mode 1)
 ```
 
-Starting with the first poll, Chirp announces events marked unread by X via D-Bus on Linux, AppleScript on macOS, or echo-area messages on Windows. `chirp-notifications-interval` defaults to 300 seconds and `chirp-notifications-max-results` to 20 events per poll.
+The mode line shows the Twitter bird followed by X’s unread notification count (`Chirp` when nerd-icons is unavailable). It hides the indicator at zero. Click the count or press `i` in Chirp to open **All** and mark the displayed activity as read. Chirp checks the count every 60 seconds by default (`chirp-notifications-interval`). Starting with the first check, Chirp announces activity marked unread by X via D-Bus on Linux, AppleScript on macOS, or the echo area on Windows. `chirp-notifications-max-results` limits the desktop alerts to the newest 20 entries per check by default.
 
 ## Translation
 

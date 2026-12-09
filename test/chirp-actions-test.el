@@ -862,7 +862,8 @@ Return `(COMPOSE SOURCE FOREIGN)'."
                      (funcall ok mine))))
           (dolist (spot spots)
             (goto-char (car spot))
-            (should (string-match-p "x \\+: add to list" (get-text-property (point) 'help-echo)))
+            (should (string-match-p "x \\+: add to list" (funcall (get-text-property (point) 'help-echo)
+                                                 (selected-window) (current-buffer) (point))))
             (call-interactively #'chirp-add-to-list-at-point)
             (should (equal (car requests)
                            `("1.1/lists/members/create.json"
@@ -1347,7 +1348,7 @@ Return `(COMPOSE SOURCE FOREIGN)'."
     (with-temp-buffer
       (let* ((view (current-buffer))
              (photo "https://example.org/quoted.jpg")
-             (original (chirp-test-make-tweet :id "1" :author-self-p t :text "old quote"
+             (original (chirp-test-make-tweet :id "1" :author-self-p t :text "old quote\non two lines"
                                               :media (list (list :type "photo" :url photo))
                                               :chirp-enriched-p t))
              (quote (chirp-test-make-tweet :id "2" :author-handle "other" :text "My comment"
@@ -1359,7 +1360,7 @@ Return `(COMPOSE SOURCE FOREIGN)'."
              (page (list original quote))
              (chirp-rerender-idle-delay 0)
              (chirp-media-prefetch-command "curl")
-             accept fail downloads)
+             confirm-delete accept fail downloads)
         (cl-letf (((symbol-function 'chirp-x-credentials) (lambda () '(:auth-token "mine" :ct0 "c")))
                   ((symbol-function 'chirp-backend-viewer-handle) (lambda () "me"))
                   ((symbol-function 'chirp-backend-feed) (lambda (ok &rest _) (funcall ok page nil)))
@@ -1370,7 +1371,10 @@ Return `(COMPOSE SOURCE FOREIGN)'."
                   ((symbol-function 'display-images-p) #'always)
                   ((symbol-function 'chirp-media-prefetch-file)
                    (lambda (url &rest _) (push url downloads)))
-                  ((symbol-function 'y-or-n-p) #'always)
+                  ((symbol-function 'y-or-n-p)
+                   (lambda (prompt)
+                     (should (equal prompt "Delete post “old quote on two lines”? "))
+                     confirm-delete))
                   ((symbol-function 'chirp-x-graphql-request)
                    (lambda (op vars ok &rest options)
                      (should (equal (plist-get op :name) "DeleteTweet"))
@@ -1390,6 +1394,9 @@ Return `(COMPOSE SOURCE FOREIGN)'."
           (should (chirp-goto-entry-id "2"))
           (should-error (chirp-delete-at-point) :type 'user-error)
           (should (chirp-goto-entry-id "1"))
+          (execute-kbd-macro (kbd "x d"))
+          (should-not accept)
+          (setq confirm-delete t)
           (execute-kbd-macro (kbd "x d"))
           (funcall fail "offline")
           (should (chirp-entry-position-by-id "1"))

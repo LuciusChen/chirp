@@ -681,12 +681,13 @@ fall back to unsigned requests if transaction preparation fails."
                     (chirp-redact-http-error (error-message-string err))))))
 
 (cl-defun chirp-x-api-request
-    (service path callback &key (method 'get) query form errback)
+    (service path callback &key (method 'get) query form errback allow-empty)
   "Request an authenticated X API PATH from SERVICE asynchronously.
 
 SERVICE selects an X REST root.  METHOD may be `get' or `post'.  QUERY and
 FORM are string-keyed alists; FORM is valid only for POST requests.  CALLBACK
-receives decoded JSON, and ERRBACK receives one readable error string.  Every
+receives decoded JSON, and ERRBACK receives one readable error string.
+ALLOW-EMPTY accepts a successful response without a body.  Every
 request attaches a fresh `X-Client-Transaction-Id' header (strictly required
 for POST writes, best-effort for GET reads)."
   (unless (functionp callback)
@@ -704,7 +705,7 @@ for POST writes, best-effort for GET reads)."
            (chirp-x--rest-url service path query) method callback
            :data (and form (chirp-x--urlencode form))
            :content-type (and form "application/x-www-form-urlencoded")
-           :errback error-fn :required (eq method 'post)))
+           :errback error-fn :allow-empty allow-empty :required (eq method 'post)))
       (error
        (funcall error-fn (chirp-redact-http-error (error-message-string err)))
        nil))))

@@ -866,10 +866,18 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   (let* ((session (chirp-actions--write-session))
          (tweet (chirp-actions--tweet-at-point))
          (id (or (plist-get tweet :id) (user-error "Current tweet has no id")))
+         (target (if-let* ((text (chirp-first-nonblank (plist-get tweet :article-title)
+                                                       (plist-get tweet :text))))
+                     (format "post “%s”" (truncate-string-to-width
+                                         (string-clean-whitespace (substring-no-properties text))
+                                         60 nil nil "…"))
+                   (if-let* ((media (chirp-compose--target-media-summary tweet)))
+                       (format "this post (%s)" media)
+                     "this post")))
          (buffer (current-buffer))
          (window (selected-window)))
     (cl-labels ((confirm ()
-                  (when (and (y-or-n-p (format "Delete post %s? " id))
+                  (when (and (y-or-n-p (format "Delete %s? " target))
                              (equal session (chirp-x-session-key)))
                     (chirp-actions--perform
                      (list "delete" id)
@@ -894,7 +902,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                     ((not (equal session (chirp-x-session-key)))
                      (chirp-actions--show-error "X account changed"))
                     ((buffer-live-p buffer)
-                     (message "Confirm deleting post %s from the Chirp view." id)))))))
+                     (message "Return to the Chirp view to delete %s." target)))))))
             #'chirp-actions--show-error))))))
 
 (defun chirp-compose-open-target ()
