@@ -485,7 +485,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
         (make-process
          :name "chirp-prefetch" :connection-type 'pipe :noquery t
          :command
-         (append (list command "-Lfsg" "--max-time" "30" "-A" chirp-media--user-agent
+         (append (list command "-Lfsg" "--retry" "1" "--max-time" "30" "-A" chirp-media--user-agent
                        "--proto" "=http,https" "--proto-redir" "=http,https")
                  (when batch
                    ;; stderr streams each status even when stdout is buffered.
