@@ -999,9 +999,18 @@ TAB selects All (the default), Mentions, or Verified."
                     (instructions (assoc-string "instructions" timeline)))
               (let* ((viewer-id (chirp-get viewer "rest_id"))
                      (entries (chirp-backend--timeline-entries (cdr instructions)))
-                     (notifications (cl-mapcan (lambda (entry)
-                                                 (chirp-backend--entry-notifications entry viewer-id))
-                                               entries))
+                     (boundary (cl-loop for step in (cdr instructions)
+                                        when (equal (chirp-get step "type")
+                                                    "TimelineMarkEntriesUnreadGreaterThanSortIndex")
+                                        return (chirp-get step "sort_index")))
+                     (notifications
+                      (cl-loop for entry in entries
+                               for rows = (chirp-backend--entry-notifications entry viewer-id)
+                               for index = (chirp-get entry "sortIndex")
+                               if (and boundary index (> (string-to-number (format "%s" index))
+                                                         (string-to-number (format "%s" boundary))))
+                               append (mapcar (lambda (row) (cons '("unread" . t) row)) rows)
+                               else append rows))
                      (next-cursor (chirp-backend--timeline-next-cursor entries)))
                 (chirp-backend--deliver-page
                  notifications (chirp-next-page-cursor cursor next-cursor) limit callback))

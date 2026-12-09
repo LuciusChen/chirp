@@ -142,7 +142,6 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
            (chirp-notifications--timer nil)
            (chirp-notifications--checking nil)
            (chirp-notifications--session nil)
-           (chirp-notifications--initialized nil)
            (chirp-notifications--seen-ids nil))
       (unwind-protect
           (funcall orig-fn test)

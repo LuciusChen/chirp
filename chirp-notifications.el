@@ -60,11 +60,8 @@
 (defvar chirp-notifications--session nil
   "Account owning the notification baseline and pending poll.")
 
-(defvar chirp-notifications--initialized nil
-  "Non-nil after the first notification response establishes a baseline.")
-
 (defvar chirp-notifications--seen-ids nil
-  "Recently seen notification ids, newest first.")
+  "Recently announced (ID . TIMESTAMP) pairs, newest first.")
 
 (defun chirp-notifications--kind-style (notification)
   "Return the label and face for NOTIFICATION as a cons cell."
@@ -105,7 +102,6 @@
   "Discard the pending poll and start a fresh baseline for SESSION."
   (setq chirp-notifications--session session
         chirp-notifications--checking nil
-        chirp-notifications--initialized nil
         chirp-notifications--seen-ids nil))
 
 (defun chirp-notifications--insert-row (item)
@@ -216,15 +212,14 @@
                (when (finish)
                  (let (new ids)
                    (dolist (item items)
-                     (when-let* ((id (chirp-get item "id")) ((not (member id ids))))
-                       (push id ids)
-                       (when (and chirp-notifications--initialized
-                                  (not (member id chirp-notifications--seen-ids)))
+                     (when-let* (((chirp-get item "unread")) (id (chirp-get item "id"))
+                                 (key (cons id (chirp-get item "timestampMs"))) ((not (member key ids))))
+                       (push key ids)
+                       (unless (member key chirp-notifications--seen-ids)
                          (push item new))))
                    (setq chirp-notifications--seen-ids
                          (seq-take (delete-dups (append (nreverse ids) chirp-notifications--seen-ids))
-                                   chirp-notifications--seen-limit)
-                         chirp-notifications--initialized t)
+                                   chirp-notifications--seen-limit))
                    (mapc #'chirp-notifications--notify new))))
              (lambda (reason)
                (when (finish) (message "Chirp notification check failed: %s" reason)))

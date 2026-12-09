@@ -146,7 +146,7 @@ Press `i` to read activity and `TAB` to switch between All, Verified, and Mentio
 (chirp-notifications-mode 1)
 ```
 
-The first poll after enabling the mode or switching accounts records existing activity silently. Later polls announce new events via D-Bus on Linux, AppleScript on macOS, or echo-area messages on Windows. `chirp-notifications-interval` defaults to 300 seconds and `chirp-notifications-max-results` to 20 events per poll.
+Starting with the first poll, Chirp announces events marked unread by X via D-Bus on Linux, AppleScript on macOS, or echo-area messages on Windows. `chirp-notifications-interval` defaults to 300 seconds and `chirp-notifications-max-results` to 20 events per poll.
 
 ## Translation
 
