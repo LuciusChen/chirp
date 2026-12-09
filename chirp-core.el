@@ -610,6 +610,7 @@ When the view is no longer active or a minibuffer is open, call ON-INACTIVE."
 
 (define-derived-mode chirp-view-mode special-mode "Chirp"
   "Major mode for Chirp buffers."
+  (setq-local parse-sexp-lookup-properties t)
   (setq-local truncate-lines nil)
   (setq-local word-wrap t)
   ;; Positive line spacing opens visible seams between thumbnail slices.

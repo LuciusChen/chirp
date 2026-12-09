@@ -1456,6 +1456,8 @@ it fits.  Opening any item lets the user cycle through MEDIA-LIST."
                        visible))
                (gap-spacer (propertize
                             " "
+                            ;; Word motion stops on either side of the gap.
+                            'syntax-table (string-to-syntax "w")
                             'display `(space :width (,chirp-render--media-grid-gap))
                             'line-height t)))
     (dotimes (row row-count)
@@ -1469,7 +1471,8 @@ it fits.  Opening any item lets the user cycle through MEDIA-LIST."
                              (plist-get cell :padding)))
                  (chirp-render--mark-media-region
                   start (point)
-                  (plist-get cell :media) media-list (plist-get cell :index))))
+                  (plist-get cell :media) media-list (plist-get cell :index))
+                 (when (cdr band) (put-text-property start (point) 'syntax-table (string-to-syntax ".")))))
       (when (< (1+ row) row-count)
         (insert (propertize "\n" 'line-height t))))))
 
