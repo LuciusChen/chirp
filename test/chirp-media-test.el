@@ -25,11 +25,14 @@
              (path (and (string-match "\\`GET /\\([^ ?\r\n]*\\) HTTP/" header)
                         (match-string 1 header)))
              (body (and path (cdr (assoc path files))))
+             (result (if (functionp body) (funcall body) body))
              (response
-              (if body
-                  (format "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s"
-                          (string-bytes body) body)
-                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")))
+              (cond ((integerp result)
+                     (format "HTTP/1.1 %d Error\r\nContent-Length: 0\r\n\r\n" result))
+                    (result
+                     (format "HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n%s"
+                             (string-bytes result) result))
+                    (t "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n"))))
         (setq buf rest)
         (when (process-live-p proc)
           (ignore-errors (process-send-string proc response)))))
@@ -116,6 +119,92 @@
            (should (= (cl-count 'missing results) 2))
            (should-not (directory-files-recursively chirp-cache-directory "\\.part-"))))))))
 
+(ert-deftest chirp-media-visible-thumbnails-recover-without-refresh ()
+  "Exercise curl, the shared retry budget, cache publication and entry redraw."
+  (skip-unless (executable-find "curl"))
+  (let ((requests (make-hash-table :test #'equal))
+        (names '("recover" "missing" "ready" "exhaust" "hidden"))
+        (chirp-rerender-idle-delay 0)
+        (buffer (generate-new-buffer "*chirp-recovery*")))
+    (save-window-excursion
+      (switch-to-buffer buffer)
+      (chirp-test--with-http-server
+       (mapcar (lambda (name)
+                 (cons name (lambda ()
+                              (let ((n (cl-incf (gethash name requests 0))))
+                                (cond ((equal name "missing") 404)
+                                      ((or (equal name "ready")
+                                           (and (equal name "recover") (= n 2))) chirp-test-gif)
+                                      (t 503))))))
+               names)
+       (lambda (base)
+         (cl-letf (((symbol-function 'display-images-p) #'always))
+           (cl-labels ((url (name) (concat base "/" name))
+                       (draw (name)
+                         (insert name (if (chirp-media-cached-file (url name) "media" "gif")
+                                          " ready\n" " missing\n")))
+                       (paint ()
+                         (erase-buffer)
+                         (dolist (name (cons "hidden" (cons "recover" (butlast names))))
+                           (chirp-render-fit-entry #'draw name))
+                         (goto-char (point-min)))
+                       (wait-for (predicate)
+                         (let ((until (+ (float-time) 6)))
+                           (while (and (not (funcall predicate)) (< (float-time) until))
+                             (accept-process-output nil 0.02))
+                           (should (funcall predicate)))))
+             (paint)
+             (dolist (name (cons "recover" names))
+               (chirp-media-prefetch-file (url name) "media" "gif"
+                                          (chirp-media--prefetch-callback buffer)))
+             (wait-for (lambda () (string-match-p "ready ready" (buffer-string))))
+             (should (= (gethash "recover" requests) 1))
+             (dotimes (_ 3) (paint))
+             ;; Scroll the first entry out of the window during backoff.
+             (forward-line 1)
+             (set-window-start (selected-window) (point))
+             (wait-for (lambda () (and (= (gethash "exhaust" requests 0) 3)
+                                       (zerop (hash-table-count chirp-media--prefetch-pending)))))
+             (should (= (how-many "^recover ready$" (point-min) (point-max)) 2))
+             (should (equal (mapcar (lambda (name) (gethash name requests)) names)
+                            '(2 1 1 3 1)))
+             (let ((log (with-current-buffer "*Messages*" (buffer-string))))
+               (dolist (case '(("missing" 404 1) ("exhaust" 503 3)))
+                 (pcase-let* ((`(,name ,status ,attempt) case)
+                              (path (chirp-media--cache-file (url name) "media" "gif")))
+                   (should (string-match-p
+                            (regexp-quote (format "127.0.0.1 %s: curl=22 http=%d attempt=%d"
+                                                  (substring (file-name-nondirectory path) 0 8)
+                                                  status attempt))
+                            log)))))
+             (let ((file (chirp-media-cached-file (url "recover") "media" "gif")))
+               (should (equal (with-temp-buffer
+                                (set-buffer-multibyte nil)
+                                (insert-file-contents-literally file)
+                                (buffer-string))
+                              chirp-test-gif))))))))))
+
+(ert-deftest chirp-media-open-retries-once-without-visible-entry ()
+  "Opening a queued photo shares its transfer and retries one transient failure."
+  (skip-unless (executable-find "curl"))
+  (let ((recover 0) (fail 0) results)
+    (chirp-test--with-http-server
+     (list (cons "ok.gif" (lambda () (if (= (cl-incf recover) 1) 503 chirp-test-gif)))
+           (cons "fail.gif" (lambda () (cl-incf fail) 503)))
+     (lambda (base)
+       (cl-letf (((symbol-function 'display-images-p) #'always))
+         (chirp-media-prefetch-file (concat base "/ok.gif") "media" "jpg")
+         (dolist (name '("ok.gif" "fail.gif"))
+           (chirp-media--load-photo
+            (concat base "/" name) (lambda (ok path) (push (and ok (file-exists-p path)) results))))
+         (let ((deadline (+ (float-time) 6)))
+           (while (and (< (length results) 2) (< (float-time) deadline))
+             (accept-process-output nil 0.02)))
+         (should (equal (list recover fail) '(2 2)))
+         (should (= (length results) 2))
+         (should (memq t results))
+         (should (memq nil results)))))))
+
 (ert-deftest chirp-media-prefetch-retries-a-batch-that-cannot-start ()
   "Recover individual downloads and keep batching available for the next page."
   (skip-unless (executable-find "curl"))
@@ -168,7 +257,7 @@
           (sit-for 0.01)
           (should (= (length filters) 1))
           (funcall filter nil "0 2")
-          (funcall filter nil "2\r\n")
+          (funcall filter nil "2 404\r\n")
           (should (= (length filters) 2)))))))
 
 (ert-deftest chirp-following-fetches-the-visible-post-and-quote-images ()
@@ -491,7 +580,7 @@
       (cl-letf (((symbol-function 'display-images-p) #'always))
         (should-not (chirp-media-prefetch-file "https://example.org/a.jpg" "media"))
         (should-not chirp-media--prefetch-queue)))
-    (let ((chirp-media-prefetch-command "/usr/bin/old-curl")
+    (let ((chirp-media-prefetch-command (executable-find "curl"))
           (chirp-media-prefetch-concurrency 2) commands)
       (cl-letf (((symbol-function 'display-images-p) #'always)
                 ((symbol-function 'make-process)
@@ -507,7 +596,7 @@
         (cl-letf (((symbol-function 'process-status) (lambda (_) 'exit))
                   ((symbol-function 'process-exit-status) (lambda (_) 2)))
           (funcall captured-sentinel 'fake-proc "exited"))
-        (should (equal chirp-media--single-transfer-command "/usr/bin/old-curl"))
+        (should-not (chirp-media--batch-capable-p chirp-media-prefetch-command))
         (should-not (member "--parallel" (car commands)))))))
 
 (ert-deftest chirp-media-avatar-image-caches-per-size ()

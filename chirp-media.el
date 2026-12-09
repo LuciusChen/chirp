@@ -138,11 +138,11 @@ variant to keep playback responsive."
 (defvar chirp-media--prefetch-active 0
   "Number of download slots reserved by running curl processes.")
 
-(defvar chirp-media--single-transfer-command nil
-  "Prefetch command that lacks curl's per-transfer status reporting.")
+(defvar chirp-media--curl-capability nil
+  "Last checked curl command and whether it supports per-transfer results.")
 
 (defvar chirp-media--prefetch-pending (make-hash-table :test #'equal)
-  "Map cache file paths to pending prefetch callbacks.")
+  "Map cache paths to lists of (EXPLICIT-OPEN . CALLBACK) subscribers.")
 
 (defvar chirp-media--image-size-cache (make-hash-table :test #'equal)
   "Map `(FILE MTIME SIZE)' to cached pixel dimensions `(WIDTH . HEIGHT)'.")
@@ -420,7 +420,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
   "Finish a background prefetch for PATH with SUCCESS."
   (let ((callbacks (prog1 (gethash path chirp-media--prefetch-pending)
                      (remhash path chirp-media--prefetch-pending))))
-    (dolist (callback callbacks)
+    (pcase-dolist (`(,_ . ,callback) callbacks)
       (when callback
         (condition-case err
             (funcall callback success path)
@@ -431,9 +431,35 @@ Use FALLBACK-EXT when URL has no recognizable extension."
                     path (error-message-string err))
             :warning)))))))
 
-(defun chirp-media--publish-prefetch (job success &optional callback)
-  "Publish JOB on SUCCESS and notify CALLBACK or the queued subscribers."
-  (pcase-let ((`(,_ ,path ,partial) job))
+(defun chirp-media-map-visible-entries (window function)
+  "Call FUNCTION with the draw arguments and cache keys of each entry in WINDOW."
+  (with-current-buffer (window-buffer window)
+    (let ((pos (window-start window)) (end (window-end window t)))
+      (while (< pos end)
+        (pcase (get-text-property pos 'chirp-render--fit)
+          (`(,_ ,_ ,_ ,args ,keys) (funcall function args keys)))
+        (setq pos (next-single-property-change pos 'chirp-render--fit nil end))))))
+
+(defun chirp-media--retry-needed-p (path attempt)
+  "Return whether an open or visible entry needs another ATTEMPT for PATH."
+  (or (and (= attempt 2) (seq-some #'car (gethash path chirp-media--prefetch-pending)))
+      (catch 'visible
+        (walk-windows
+         (lambda (window)
+           (chirp-media-map-visible-entries
+            window (lambda (_args keys) (when (member path keys) (throw 'visible t)))))
+         'nomini 'visible)
+        nil)))
+
+(defun chirp-media--retry-prefetch (job)
+  "Requeue JOB after backoff if its thumbnail is still missing and visible."
+  (setq chirp-media--prefetch-queue (nconc chirp-media--prefetch-queue (list job)))
+  (chirp-media--start-next-prefetch))
+
+(defun chirp-media--publish-prefetch (job success &optional callback exit http)
+  "Publish JOB on SUCCESS, or use curl EXIT and HTTP status for retry.
+Notify CALLBACK or the queued subscribers when finished."
+  (pcase-let ((`(,url ,path ,partial . ,rest) job))
     (setq success (and success (chirp-media--valid-downloaded-file-p partial path)
                        (condition-case err
                            (progn (rename-file partial path t) t)
@@ -441,8 +467,44 @@ Use FALLBACK-EXT when URL has no recognizable extension."
                           (display-warning 'chirp-media (error-message-string err))
                           nil))))
     (when (and partial (not success)) (ignore-error file-error (delete-file partial)))
-    (if callback (funcall callback success path)
-      (chirp-media--prefetch-finish path success))))
+    (let ((attempt (or (car rest) 1)))
+      (when (and exit (not success))
+        (let ((inhibit-message t))
+          (message "Chirp media %s %s: curl=%s http=%s attempt=%d"
+                   (url-host (url-generic-parse-url url))
+                   (substring (file-name-nondirectory path) 0 8)
+                   exit (or http 0) attempt)))
+      (cond
+       (callback (funcall callback success path))
+       ((and (not success) (< attempt 3)
+             (or (and (eq exit 22) (memq http '(408 429 500 502 503 504)))
+                 (memq exit '(5 6 7 16 18 28 52 55 56 92)))
+             (chirp-media--retry-needed-p path (1+ attempt)))
+        ;; Keep pending subscribers throughout backoff and the queued transfer.
+        (run-at-time (expt 2 (1- attempt)) nil #'chirp-media--retry-prefetch
+                     (list url path nil (1+ attempt))))
+       (t (chirp-media--prefetch-finish path success))))))
+
+(defun chirp-media--prepare-prefetch (job)
+  "Prepare a temporary file for JOB if it should still run."
+  (pcase-let ((`(,_ ,path ,partial . ,retry) job))
+    (if (and retry (not (and (chirp-media--prefetch-enabled-p)
+                             (chirp-media--retry-needed-p path (car retry)))))
+        (chirp-media--prefetch-finish path nil)
+      (condition-case err
+          (or partial (setf (nth 2 job) (make-temp-file (concat path ".part-"))))
+        (file-error
+         (display-warning 'chirp-media (error-message-string err))
+         (chirp-media--prefetch-finish path nil))))))
+
+(defun chirp-media--batch-capable-p (command)
+  "Return whether COMMAND supports reporting each parallel transfer's exit code."
+  (unless (equal command (car chirp-media--curl-capability))
+    (let ((line (car (ignore-errors (process-lines command "--version")))))
+      (setq chirp-media--curl-capability
+            (cons command (and line (string-match "^curl \\([0-9.]+\\)" line)
+                               (version<= "7.75.0" (match-string 1 line)))))))
+  (cdr chirp-media--curl-capability))
 
 (defun chirp-media--start-next-prefetch ()
   "Download queued previews, sharing curl's connection pool within a batch."
@@ -455,21 +517,12 @@ Use FALLBACK-EXT when URL has no recognizable extension."
              (free (- chirp-media-prefetch-concurrency chirp-media--prefetch-active))
              ;; A requeued job already owns a temporary file.  Retry it alone.
              (limit (if (or (nth 2 (car chirp-media--prefetch-queue))
-                            (equal command chirp-media--single-transfer-command))
+                            (not (chirp-media--batch-capable-p command)))
                         1 (min 16 (* 4 free))))
              (jobs (vconcat
                     (cl-loop repeat limit while chirp-media--prefetch-queue
                              for job = (pop chirp-media--prefetch-queue)
-                             when (pcase-let ((`(,_ ,path ,partial) job))
-                                    (condition-case err
-                                        (progn
-                                          (unless partial
-                                            (setf (nth 2 job) (make-temp-file (concat path ".part-"))))
-                                          t)
-                                      (file-error
-                                       (display-warning 'chirp-media (error-message-string err))
-                                       (chirp-media--prefetch-finish path nil)
-                                       nil)))
+                             when (chirp-media--prepare-prefetch job)
                              collect job)))
              (slots (min free (length jobs))))
         (when (> slots 0)
@@ -480,18 +533,19 @@ Use FALLBACK-EXT when URL has no recognizable extension."
   "Run curl COMMAND for JOBS using SLOTS simultaneous transfers."
   (let ((batch (> (length jobs) 1))
         (tail "")
-        unsupported)
+        single-http)
     (condition-case err
         (make-process
          :name "chirp-prefetch" :connection-type 'pipe :noquery t
          :command
-         (append (list command "-Lfsg" "--retry" "1" "--max-time" "30" "-A" chirp-media--user-agent
+         (append (list command "-Lfsg" "--retry" "0" "--max-time" "30" "-A" chirp-media--user-agent
                        "--proto" "=http,https" "--proto-redir" "=http,https")
-                 (when batch
+                 (if batch
                    ;; stderr streams each status even when stdout is buffered.
                    (list "--parallel" "--no-fail-early" "--parallel-max"
                          (number-to-string slots)
-                         "--write-out" "%{stderr}%{urlnum} %{exitcode}\\n"))
+                         "--write-out" "%{stderr}%{urlnum} %{exitcode} %{http_code}\\n")
+                   (list "--write-out" "%{http_code}\\n"))
                  (cl-loop for (url _path partial) across jobs
                           append (list "-o" partial "--url" url)))
          :filter
@@ -501,19 +555,16 @@ Use FALLBACK-EXT when URL has no recognizable extension."
              (let ((line (substring tail 0 (match-beginning 0))))
                (setq tail (substring tail (match-end 0)))
                (cond
-                ((string-match-p
-                  (concat "unknown .*variable.*\\(?:exitcode\\|urlnum\\|stderr\\)"
-                          "\\|--\\(?:parallel\\|no-fail-early\\).*unknown"
-                          "\\|option --\\(?:parallel\\|no-fail-early\\): is unknown")
-                  line)
-                 (setq unsupported t))
-                ((string-match "\\`\\([0-9]+\\) \\([0-9]+\\)\r?\\'" line)
+                ((and (not batch) (string-match-p "\\`[0-9]\\{3\\}\r?\\'" line))
+                 (setq single-http (string-to-number line)))
+                ((string-match "\\`\\([0-9]+\\) \\([0-9]+\\) \\([0-9]+\\)\r?\\'" line)
                  (let* ((index (string-to-number (match-string 1 line)))
-                        (ok (equal (match-string 2 line) "0"))
+                        (exit (string-to-number (match-string 2 line)))
+                        (http (string-to-number (match-string 3 line)))
                         (job (and (< index (length jobs)) (aref jobs index))))
                    (when job
                      (aset jobs index nil)
-                     (chirp-media--publish-prefetch job ok)))))))
+                     (chirp-media--publish-prefetch job (zerop exit) nil exit http)))))))
            ;; Once curl has fewer transfers left than slots, another batch can
            ;; use the spare capacity while a slow transfer is still running.
            (let ((needed (min slots (seq-count #'identity jobs))))
@@ -526,16 +577,18 @@ Use FALLBACK-EXT when URL has no recognizable extension."
            (when (memq (process-status process) '(exit signal))
              (let ((remaining (delq nil (append jobs nil))))
                (cond
-                ((and batch remaining (eq (process-status process) 'exit))
-                 (when (or unsupported
-                           (and (= (process-exit-status process) 2)
-                                (= (length remaining) (length jobs))))
-                   (setq chirp-media--single-transfer-command command))
-                 (setq chirp-media--prefetch-queue
+                ((and batch remaining (eq (process-status process) 'exit)
+                      (= (process-exit-status process) 2)
+                      (= (length remaining) (length jobs)))
+                 ;; Unsupported command-line option: no transfers started.
+                 (setq chirp-media--curl-capability (cons command nil)
+                       chirp-media--prefetch-queue
                        (nconc remaining chirp-media--prefetch-queue)))
                 (t (dolist (job remaining)
-                     (chirp-media--publish-prefetch
-                      job (and (not batch) (zerop (process-exit-status process))))))))
+                     (let ((exit (process-exit-status process)))
+                       (chirp-media--publish-prefetch
+                        job (and (not batch) (zerop exit)) nil
+                        (if batch 'unreported exit) single-http))))))
              (cl-decf chirp-media--prefetch-active slots)
              (chirp-media--start-next-prefetch))))
       (file-error
@@ -547,9 +600,9 @@ Use FALLBACK-EXT when URL has no recognizable extension."
          (chirp-media--publish-prefetch (aref jobs 0) nil))
        (cl-decf chirp-media--prefetch-active slots)))))
 
-(defun chirp-media-prefetch-file (url kind &optional fallback-ext callback notify-cached)
+(defun chirp-media-prefetch-file (url kind &optional fallback-ext callback explicit-open)
   "Prefetch URL of KIND and run CALLBACK when newly available.
-If NOTIFY-CACHED is non-nil, also run CALLBACK on a cache hit.
+An EXPLICIT-OPEN also notifies on cache hits and retries once off screen.
 
 Use FALLBACK-EXT when URL has no recognizable extension."
   (when (and (chirp-media--prefetch-enabled-p)
@@ -563,13 +616,13 @@ Use FALLBACK-EXT when URL has no recognizable extension."
           (run-with-idle-timer 15 nil #'chirp-media-prune-cache))))
     (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
       (if (chirp-media--nonempty-file-p path)
-          (when (and notify-cached callback) (funcall callback t path))
+          (when (and explicit-open callback) (funcall callback t path))
         (unless (gethash path chirp-media--prefetch-pending)
           (unless chirp-media--prefetch-queue
             (run-at-time 0 nil #'chirp-media--start-next-prefetch))
           (setq chirp-media--prefetch-queue
                 (nconc chirp-media--prefetch-queue (list (list url path nil)))))
-        (push callback (gethash path chirp-media--prefetch-pending)))
+        (push (cons explicit-open callback) (gethash path chirp-media--prefetch-pending)))
       path)))
 
 (defun chirp-media--prefetch-callback (buffer)

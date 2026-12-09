@@ -127,7 +127,7 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
            (chirp-media-cache-max-bytes (* 256 1024 1024))
            (chirp-media--prefetch-queue nil)
            (chirp-media--prefetch-active 0)
-           (chirp-media--single-transfer-command nil)
+           (chirp-media--curl-capability nil)
            (chirp-media--prefetch-pending (make-hash-table :test #'equal))
            (chirp-media--image-size-cache (make-hash-table :test #'equal))
            (chirp-media--avatar-cache (make-hash-table :test #'equal))
