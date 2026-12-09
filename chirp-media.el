@@ -128,7 +128,7 @@ variant to keep playback responsive."
 (defvar-local chirp--media-source-window-state nil
   "Saved source window state used when closing the current media buffer.")
 
-;; The same viewer switches between the loading screen and image-mode.
+;; Preserve the return location when the viewer changes major modes.
 (put 'chirp--media-source-buffer 'permanent-local t)
 (put 'chirp--media-source-window-state 'permanent-local t)
 
@@ -966,15 +966,6 @@ canvas for a square of side WIDTH, leaving extra rows transparent."
              file (or (car size)
                       (max 1 (round (* chirp-media-thumbnail-size chirp-media--thumbnail-max-aspect))))
              (or (cdr size) chirp-media-thumbnail-size)))))))
-
-(defun chirp-media-view-image (media)
-  "Return a large image descriptor for MEDIA."
-  (when-let* ((file (chirp-media-local-file (plist-get media :url)
-                                            "media"
-                                            "jpg")))
-    (chirp-media--scaled-image file
-                               chirp-media-view-max-width
-                               chirp-media-view-max-height)))
 
 (defun chirp-media-browse ()
   "Browse the current media URL."

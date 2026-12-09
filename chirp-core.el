@@ -938,6 +938,17 @@ DELETED-P identifies rows whose post has been deleted."
              (funcall fetch #'receive #'fail cursor))))
       (load-page))))
 
+(defun chirp-redraw-preserving-position (redraw &optional update-overlay)
+  "Call REDRAW, preserving window positions or the hidden buffer's point.
+With UPDATE-OVERLAY, refresh the entry highlight after restoring windows."
+  (let* ((states (mapcar #'chirp-capture-window-state
+                         (get-buffer-window-list (current-buffer) nil t)))
+         (anchor (unless states (chirp-capture-point-anchor))))
+    (funcall redraw)
+    (if anchor (chirp-restore-point-anchor anchor)
+      (mapc #'chirp-restore-window-state states)
+      (when update-overlay (chirp--update-current-entry-overlay)))))
+
 (defun chirp--run-pending-redraw (buffer &optional idle-wait)
   "Apply queued redraw work to BUFFER once idle.
 When IDLE-WAIT is non-nil and the user is no longer idle, defer to an
@@ -956,13 +967,7 @@ idle timer of IDLE-WAIT seconds instead of redrawing during active input."
             (unless (and (listp pending)
                          (chirp-render-refresh-entries pending))
               (when chirp--rerender-function
-                (let* ((states (mapcar #'chirp-capture-window-state
-                                       (get-buffer-window-list buffer nil t)))
-                       (anchor (unless states (chirp-capture-point-anchor))))
-                  (funcall chirp--rerender-function)
-                  (if anchor
-                      (chirp-restore-point-anchor anchor)
-                    (mapc #'chirp-restore-window-state states)))))))))))
+                (chirp-redraw-preserving-position chirp--rerender-function)))))))))
 
 (defun chirp-request-rerender (&optional buffer delay change)
   "Schedule a cached redraw of BUFFER after DELAY seconds.

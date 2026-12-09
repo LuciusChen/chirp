@@ -1251,21 +1251,18 @@ An omitted HIGH permits any larger window.  Include the entry's left inset."
         (when (funcall predicate (prop-match-value match))
           (push match changed))))
     (when changed
-      (let* ((states (mapcar #'chirp-capture-window-state
-                             (get-buffer-window-list (current-buffer) nil t)))
-             (anchor (unless states (chirp-capture-point-anchor)))
-             (inhibit-read-only t))
-        (save-excursion
-          (atomic-change-group
-            ;; Work backwards so each remaining range keeps its positions.
-            (dolist (region changed)
-              (pcase-let ((`(,_ ,_ ,draw ,args . ,_) (prop-match-value region)))
-                (goto-char (prop-match-beginning region))
-                (delete-region (point) (prop-match-end region))
-                (apply #'chirp-render-fit-entry draw args)))))
-        (if anchor (chirp-restore-point-anchor anchor)
-          (mapc #'chirp-restore-window-state states)
-          (chirp--update-current-entry-overlay))))))
+      (chirp-redraw-preserving-position
+       (lambda ()
+         (let ((inhibit-read-only t))
+           (save-excursion
+             (atomic-change-group
+               ;; Work backwards so each remaining range keeps its positions.
+               (dolist (region changed)
+                 (pcase-let ((`(,_ ,_ ,draw ,args . ,_) (prop-match-value region)))
+                   (goto-char (prop-match-beginning region))
+                   (delete-region (point) (prop-match-end region))
+                   (apply #'chirp-render-fit-entry draw args)))))))
+       t))))
 
 (defun chirp-render-refresh-entries (keys)
   "Redraw entries matching KEYS, post IDs, user keys or media paths.
