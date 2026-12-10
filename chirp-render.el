@@ -952,7 +952,9 @@ When QUOTED is non-nil, blend into the enclosing quoted-tweet card surface."
       (insert (chirp-render-account-label name 'chirp-quoted-tweet-face verified)))
      (t
       (insert (propertize "Quoted tweet" 'face 'chirp-quoted-tweet-face))))
-    (when handle (chirp-render--mark-profile-preview header-start (point) handle))
+    (when handle
+      (chirp-render--mark-profile-preview header-start (point) handle)
+      (put-text-property header-start (point) 'chirp-mention (concat "@" handle)))
     (let ((stamp-start (point)))
       (when created-at
         (insert (propertize " · " 'face 'chirp-meta-face)

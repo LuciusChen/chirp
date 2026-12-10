@@ -617,6 +617,12 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
     (should (chirp-test--face-member-p
              'chirp-quoted-tweet-block-face (get-text-property (match-beginning 0) 'face)))
     (should (eq (get-text-property (1- (point)) 'pointer) 'hand))
+    (let ((start (match-beginning 0)) (chirp--profile-handle "bob") opened)
+      (cl-letf (((symbol-function 'chirp-profile-open) (lambda (handle) (push handle opened))))
+        (dolist (offset '(0 4))
+          (goto-char (+ start offset))
+          (chirp-open-at-point))
+        (should (equal opened '("@bob" "@bob")))))
     (search-forward "Quoted body text")
     (let ((beg (match-beginning 0)))
       (should (chirp-test--face-member-p
