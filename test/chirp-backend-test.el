@@ -1165,8 +1165,9 @@
     (should (equal signed-path '("GET" . "/i/api/graphql/customQueryId123/HomeTimeline")))
     (should (equal tx-id "tx-home"))))
 
-(defun chirp-backend-test--transaction-html ()
-  "Return a minimal valid X home HTML document for transaction tests."
+(defun chirp-backend-test--transaction-html (&optional script)
+  "Return a minimal valid X home HTML document for transaction tests.
+Optional SCRIPT overrides the inline runtime script."
   (let* ((key (base64-encode-string (apply #'unibyte-string (number-sequence 0 47)) t))
          (row " 10,20 30,40 50,60 h 70 s 80,90 100,110")
          (path (concat "M 10,30 C" (string-join (make-list 16 row) "C")))
@@ -1176,7 +1177,8 @@
                           idx path))
                 '(0 1 2 3)
                 ""))
-         (script "x.p=\"https://abs.twimg.com/responsive-web/client-web/\";x.u=e=>(({12:\"ondemand.s\"})[e]||e)+\".\"+({12:\"0123456789abcdef\"})[e]+\"a.js\""))
+         (script (or script
+                     "x.p=\"https://abs.twimg.com/responsive-web/client-web/\";x.u=e=>(({12:\"ondemand.s\"})[e]||e)+\".\"+({12:\"0123456789abcdef\"})[e]+\"a.js\"")))
     (format "<html><head><meta name=\"twitter-site-verification\" content=\"%s\"/></head><body>%s<script>%s</script></body></html>"
             key svgs script)))
 
@@ -1222,6 +1224,38 @@
       (funcall respond)
       (funcall respond)
       (should (= (length requests) 4)))))
+
+(ert-deftest chirp-x-transaction-prepare-follows-xweb-esm-modules ()
+  "Bootstrap should resolve x-web ESM entry, helper, and transaction chunks without cookies."
+  (let* ((url-automatic-caching t)
+         (chirp-x-transaction--cache nil)
+         (chirp-x-transaction--pending nil)
+         (entry-url "https://abs.twimg.com/x-web/x-web/entry-client-abc.js")
+         (helper-url "https://abs.twimg.com/x-web/x-web/assets/helper-1.js")
+         (tx-url "https://abs.twimg.com/x-web/x-web/assets/tx-2.js")
+         (html (chirp-backend-test--transaction-html (format "var entryHref=\"%s\";" entry-url)))
+         (bodies `((,entry-url . "import{nf as Fr}from\"./assets/helper-1.js\";({getClientTransactionId:(e,t)=>Fr(e,t,da)});")
+                   (,helper-url . "function Z(){return import(`./tx-2.js`).then(e=>e.default())}i.set(`x-client-transaction-id`,r);")
+                   (,tx-url . "parseInt(k[1], 16); parseInt(k[2], 16); parseInt(k[3], 16); parseInt(k[4], 16);")))
+         requests material)
+    (cl-letf (((symbol-function 'url-retrieve)
+               (lambda (url cb &optional _args _silent inhibit-cookies)
+                 (should inhibit-cookies)
+                 (push (cons url url-request-extra-headers) requests)
+                 (let ((buffer (chirp-test-make-http-buffer
+                                200 (if (equal url "https://x.com/home") html
+                                      (cdr (assoc url bodies))))))
+                   (with-current-buffer buffer (funcall cb nil))
+                   buffer))))
+      (chirp-x-transaction-prepare '(:auth-token "tok" :ct0 "csrf") "UA"
+                                   (lambda (m) (setq material m)) #'ert-fail)
+      (should material)
+      (let ((ordered (nreverse requests)))
+        (should (equal (mapcar #'car ordered)
+                       (list "https://x.com/home" entry-url helper-url tx-url)))
+        (should (assoc "Cookie" (cdr (car ordered))))
+        (dolist (req (cdr ordered))
+          (should-not (assoc "Cookie" (cdr req))))))))
 
 (ert-deftest chirp-x-transaction-prepare-reuses-revalidated-script ()
   "A revalidated CDN script should use its cached body, not the 304 headers."
