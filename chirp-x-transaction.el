@@ -26,7 +26,7 @@
 (defconst chirp-x-transaction--timeout 30
   "Maximum seconds for each transaction metadata GET.")
 
-(defconst chirp-x-transaction--body-limit (* 4 1024 1024)
+(defconst chirp-x-transaction--body-limit (* 2 1024 1024)
   "Maximum bytes accepted for each transaction metadata GET.")
 
 (defconst chirp-x-transaction--cache-lifetime 3600
@@ -117,37 +117,38 @@
 (defun chirp-x-transaction--next-module-url (url script)
   "Return the next trusted x-web module URL referenced by SCRIPT at URL, or nil."
   (when (chirp-x-transaction--xweb-url url)
-    (let ((case-fold-search nil) (pos 0) chunks)
-      (while (string-match
-              "import([\"'`]\\(\\./[A-Za-z0-9._/-]+\\.js\\)[\"'`])\\.then((?\\([[:alnum:]_$]+\\))?=>\\2\\.default())"
-              script pos)
-        (push (cons (match-beginning 0) (match-string 1 script)) chunks)
-        (setq pos (match-end 0)))
-      (when (cdr chunks)
-        (when-let* ((tx-pos (string-search "x-client-transaction-id" script)))
-          (setq chunks (cl-remove-if-not
-                        (lambda (item) (<= (abs (- (car item) tx-pos)) 2000))
-                        chunks))))
-      (cond
-       ((= (length chunks) 1)
-        (chirp-x-transaction--xweb-url url (cdar chunks)))
-       ((null chunks)
-        (when (string-match
-               "getClientTransactionId:[ \t\n]*\\(?:([^)]*)[ \t\n]*=>[ \t\n]*\\)?\\([[:alnum:]_$]+\\)"
-               script)
-          (let ((fn (regexp-quote (match-string 1 script))) (ipos 0) matches)
-            (while (string-match
-                    "import[ \t\n]*{\\([^}]+\\)}[ \t\n]*from[ \t\n]*[\"'`]\\(\\./[A-Za-z0-9._/-]+\\.js\\)[\"'`]"
-                    script ipos)
-              (when (string-match-p
-                     (concat "\\(?:\\`\\|,\\)[ \t\n]*\\(?:[[:alnum:]_$]+[ \t\n]+as[ \t\n]+\\)?"
-                             fn "[ \t\n]*\\(?:,\\|\\'\\)")
-                     (match-string 1 script))
-                (push (match-string 2 script) matches))
-              (setq ipos (match-end 0)))
-            (setq matches (delete-dups matches))
-            (when (= (length matches) 1)
-              (chirp-x-transaction--xweb-url url (car matches))))))))))
+    (let ((case-fold-search nil))
+      (or
+       (when (string-search "x-client-transaction-id" script)
+         (let ((pos 0) chunks)
+           (while (string-match
+                   "import([\"'`]\\(\\./[A-Za-z0-9._/-]+\\.js\\)[\"'`])\\.then((?\\([[:alnum:]_$]+\\))?=>\\2\\.default())"
+                   script pos)
+             (let* ((start (match-beginning 0))
+                    (tx-pos (string-search "x-client-transaction-id" script
+                                           (max 0 (- start 2000)))))
+               (when (and tx-pos (<= tx-pos (+ start 2000)))
+                 (push (match-string 1 script) chunks)))
+             (setq pos (match-end 0)))
+           (setq chunks (delete-dups chunks))
+           (when (= (length chunks) 1)
+             (chirp-x-transaction--xweb-url url (car chunks)))))
+       (when (string-match
+              "getClientTransactionId:[ \t\n]*\\(?:([^)]*)[ \t\n]*=>[ \t\n]*\\)?\\([[:alnum:]_$]+\\)"
+              script)
+         (let ((fn (regexp-quote (match-string 1 script))) (pos 0) matches)
+           (while (string-match
+                   "import[ \t\n]*{\\([^}]+\\)}[ \t\n]*from[ \t\n]*[\"'`]\\(\\./[A-Za-z0-9._/-]+\\.js\\)[\"'`]"
+                   script pos)
+             (when (string-match-p
+                    (concat "\\(?:\\`\\|,\\)[ \t\n]*\\(?:[[:alnum:]_$]+[ \t\n]+as[ \t\n]+\\)?"
+                            fn "[ \t\n]*\\(?:,\\|\\'\\)")
+                    (match-string 1 script))
+               (push (match-string 2 script) matches))
+             (setq pos (match-end 0)))
+           (setq matches (delete-dups matches))
+           (when (= (length matches) 1)
+             (chirp-x-transaction--xweb-url url (car matches)))))))))
 
 (defun chirp-x-transaction--rows (path)
   "Parse and validate sixteen animation rows in SVG PATH."

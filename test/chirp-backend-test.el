@@ -1234,8 +1234,10 @@ Optional SCRIPT overrides the inline runtime script."
          (helper-url "https://abs.twimg.com/x-web/x-web/assets/helper-1.js")
          (tx-url "https://abs.twimg.com/x-web/x-web/assets/tx-2.js")
          (html (chirp-backend-test--transaction-html (format "var entryHref=\"%s\";" entry-url)))
-         (bodies `((,entry-url . "import{nf as Fr}from\"./assets/helper-1.js\";({getClientTransactionId:(e,t)=>Fr(e,t,da)});")
-                   (,helper-url . "function Z(){return import(`./tx-2.js`).then(e=>e.default())}i.set(`x-client-transaction-id`,r);")
+         (bodies `((,entry-url . "import{nf as Fr}from\"./assets/helper-1.js\";import(\"./other.js\").then(e=>e.default());({getClientTransactionId:(e,t)=>Fr(e,t,da)});")
+                   (,helper-url . ,(concat "import(`./distant.js`).then(e=>e.default());"
+                                           (make-string 2100 ?\s)
+                                           "function Z(){return import(`./tx-2.js`).then(e=>e.default())}i.set(`x-client-transaction-id`,r);"))
                    (,tx-url . "parseInt(k[1], 16); parseInt(k[2], 16); parseInt(k[3], 16); parseInt(k[4], 16);")))
          requests material)
     (cl-letf (((symbol-function 'url-retrieve)
