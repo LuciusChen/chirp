@@ -27,7 +27,7 @@
   "Maximum seconds for each transaction metadata GET.")
 
 (defconst chirp-x-transaction--body-limit (* 2 1024 1024)
-  "Maximum bytes accepted for either transaction metadata GET.")
+  "Maximum bytes accepted for each transaction metadata GET.")
 
 (defconst chirp-x-transaction--cache-lifetime 3600
   "Seconds for which cached transaction material remains fresh.")
@@ -56,6 +56,20 @@
                 (t "")))
              (dom-children node)
              ""))
+
+(defun chirp-x-transaction--xweb-url (url &optional spec)
+  "Validate trusted x-web URL, or resolve relative SPEC against URL."
+  (let ((target (if spec
+                    (when (and (stringp url) (stringp spec) (string-prefix-p "./" spec))
+                      (concat (replace-regexp-in-string "[^/]+\\'" "" url)
+                              (substring spec 2)))
+                  url)))
+    (when (and (stringp target)
+               (not (string-search ".." target))
+               (string-match-p
+                "\\`https://abs\\.twimg\\.com/x-web/[A-Za-z0-9._/-]+\\.js\\'"
+                target))
+      target)))
 
 (defun chirp-x-transaction--script-url (scripts)
   "Derive the trusted transaction chunk URL from runtime SCRIPTS."
@@ -86,9 +100,55 @@
               (push (concat "https://abs.twimg.com/responsive-web/client-web/ondemand.s."
                             (match-string 1 hashes) suffix ".js")
                     urls))))))
+    (unless urls
+      (dolist (script scripts)
+        (let ((pos 0))
+          (while (string-match
+                  "entryHref=[\"'`]\\(https://abs\\.twimg\\.com/x-web/[A-Za-z0-9._/-]+\\.js\\)[\"'`]"
+                  script pos)
+            (when-let* ((url (chirp-x-transaction--xweb-url (match-string 1 script))))
+              (push url urls))
+            (setq pos (match-end 0)))))
+      (setq urls (delete-dups (nreverse urls))))
     (unless (= (length urls) 1)
       (chirp-x-transaction--fail "missing or ambiguous transaction runtime"))
     (car urls)))
+
+(defun chirp-x-transaction--next-module-url (url script)
+  "Return the next trusted x-web module URL referenced by SCRIPT at URL, or nil."
+  (when (chirp-x-transaction--xweb-url url)
+    (let ((case-fold-search nil))
+      (or
+       (when (string-search "x-client-transaction-id" script)
+         (let ((pos 0) chunks)
+           (while (string-match
+                   "import([\"'`]\\(\\./[A-Za-z0-9._/-]+\\.js\\)[\"'`])\\.then((?\\([[:alnum:]_$]+\\))?=>\\2\\.default())"
+                   script pos)
+             (let* ((start (match-beginning 0))
+                    (tx-pos (string-search "x-client-transaction-id" script
+                                           (max 0 (- start 2000)))))
+               (when (and tx-pos (<= tx-pos (+ start 2000)))
+                 (push (match-string 1 script) chunks)))
+             (setq pos (match-end 0)))
+           (setq chunks (delete-dups chunks))
+           (when (= (length chunks) 1)
+             (chirp-x-transaction--xweb-url url (car chunks)))))
+       (when (string-match
+              "getClientTransactionId:[ \t\n]*\\(?:([^)]*)[ \t\n]*=>[ \t\n]*\\)?\\([[:alnum:]_$]+\\)"
+              script)
+         (let ((fn (regexp-quote (match-string 1 script))) (pos 0) matches)
+           (while (string-match
+                   "import[ \t\n]*{\\([^}]+\\)}[ \t\n]*from[ \t\n]*[\"'`]\\(\\./[A-Za-z0-9._/-]+\\.js\\)[\"'`]"
+                   script pos)
+             (when (string-match-p
+                    (concat "\\(?:\\`\\|,\\)[ \t\n]*\\(?:[[:alnum:]_$]+[ \t\n]+as[ \t\n]+\\)?"
+                            fn "[ \t\n]*\\(?:,\\|\\'\\)")
+                    (match-string 1 script))
+               (push (match-string 2 script) matches))
+             (setq pos (match-end 0)))
+           (setq matches (delete-dups matches))
+           (when (= (length matches) 1)
+             (chirp-x-transaction--xweb-url url (car matches)))))))))
 
 (defun chirp-x-transaction--rows (path)
   "Parse and validate sixteen animation rows in SVG PATH."
@@ -392,28 +452,29 @@ error string.  Fresh cookie-scoped cache hits invoke CALLBACK synchronously."
                        :warning))))))
              (fail (message)
                (settle nil (chirp-redact-http-error message "X transaction request")))
-             (handle-script (bootstrap script-body)
+             (fetch-script (bootstrap url depth)
+               ;; Static CDN script requests must never carry session cookies.
+               (chirp-x-transaction--fetch
+                "script" url nil user-agent "*/*"
+                (apply-partially #'handle-script bootstrap url depth)
+                #'fail))
+             (handle-script (bootstrap url depth script-body)
                (condition-case err
-                   (let ((material (chirp-x-transaction-material bootstrap script-body)))
-                     (when (eq chirp-x-transaction--pending entry)
-                       (setq chirp-x-transaction--cache
-                             (list cookie-hash
-                                   (+ (float-time) chirp-x-transaction--cache-lifetime)
-                                   material)))
-                     (settle t material))
+                   (if-let* ((next (and (< depth 2)
+                                        (chirp-x-transaction--next-module-url url script-body))))
+                       (fetch-script bootstrap next (1+ depth))
+                     (let ((material (chirp-x-transaction-material bootstrap script-body)))
+                       (when (eq chirp-x-transaction--pending entry)
+                         (setq chirp-x-transaction--cache
+                               (list cookie-hash
+                                     (+ (float-time) chirp-x-transaction--cache-lifetime)
+                                     material)))
+                       (settle t material)))
                  (error (fail (error-message-string err)))))
              (handle-home (html)
                (condition-case err
                    (let ((bootstrap (chirp-x-transaction-bootstrap html)))
-                     ;; Static CDN script request must never carry session cookies.
-                     (chirp-x-transaction--fetch
-                      "script"
-                      (plist-get bootstrap :script-url)
-                      nil
-                      user-agent
-                      "*/*"
-                      (apply-partially #'handle-script bootstrap)
-                      #'fail))
+                     (fetch-script bootstrap (plist-get bootstrap :script-url) 0))
                  (error (fail (error-message-string err))))))
           (condition-case err
               (chirp-x-transaction--fetch
