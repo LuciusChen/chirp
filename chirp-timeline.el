@@ -222,9 +222,9 @@ keeps the selected window."
           (chirp-clear-status buffer))))
      (refreshing
       (pcase-let* ((home (eq kind 'home))
-                   (`(,page . ,next)
-                    (if home (chirp-backend-refreshed-page tweets next-cursor previous-next-cursor)
-                      (cons tweets (if loaded previous-next-cursor next-cursor))))
+                   (`(,page . ,continuation)
+                    (chirp-backend-refreshed-page tweets next-cursor (and home previous-next-cursor)))
+                   (next (if (and loaded (not home)) previous-next-cursor continuation))
                    (`(,all ,visible ,fresh) (chirp-timeline--merge-refreshed-tweets kind loaded page)))
         (if (not (equal previous-tweets visible))
             (let ((states (and home (null fresh)

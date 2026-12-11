@@ -1150,11 +1150,13 @@
                            (chirp-test-make-tweet
                             :id "2" :text "Original text"
                             :media '((:type "photo" :url "https://pbs.twimg.com/media/new.jpg")))))
+            (chirp-timeline-refresh-max-results 1)
             prepared)
         (cl-letf (((symbol-function 'chirp-render-prepare-tweets)
                    (lambda (tweets _buffer) (setq prepared tweets)))
                   ((symbol-function 'chirp-backend-feed)
-                   (lambda (ok &rest _) (funcall ok initial nil))))
+                   (lambda (ok _following _err count _cursor)
+                     (chirp-backend--deliver-page initial "older" count ok))))
           (chirp-timeline--open kind :buffer view)
           (setq prepared nil initial updated)
           (call-interactively (key-binding (kbd "g")))
