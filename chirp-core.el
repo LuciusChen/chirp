@@ -25,6 +25,7 @@
 (declare-function chirp-backend-whoami "chirp-backend" (callback &optional errback))
 (declare-function chirp-backend-envelope-next-cursor "chirp-backend" (envelope))
 (declare-function chirp-backend-tweet "chirp-backend" (tweet-id callback &optional errback))
+(declare-function chirp-timeline-list-action "chirp-timeline" (action &optional item))
 (declare-function chirp-profile-open "chirp-profile" (handle &optional buffer mode))
 (declare-function chirp-profile-followers "chirp" (handle))
 (declare-function chirp-profile-following-users "chirp" (handle))
@@ -811,6 +812,9 @@ revisited later."
   "Return the current buffer's active text scale, or zero at normal size."
   (if text-scale-mode text-scale-mode-amount 0))
 
+(defvar-local chirp--remove-row-function nil
+  "Remove a row by key from the loaded pages of this view.")
+
 (defun chirp--reset-view-state ()
   "Clear the outgoing view's navigation, callbacks and data."
   (when (timerp chirp--scroll-timer)
@@ -824,6 +828,7 @@ revisited later."
               chirp--timeline-limit nil
               chirp--timeline-next-cursor nil
               chirp--timeline-load-more-function nil
+              chirp--remove-row-function nil
               chirp--timeline-exhausted-p nil
               chirp--rerender-function nil
               chirp--entry-wrap-navigation t
@@ -892,7 +897,7 @@ DELETED-P identifies rows whose post has been deleted."
                     (new (remaining
                           (cl-loop for item in items for id = (funcall key item)
                                    unless (gethash id seen)
-                                   collect item and do (puthash id t seen))))
+                                   collect item and do (puthash id item seen))))
                     (page cursor)
                     (next (chirp-backend-envelope-next-cursor envelope)))
                (setq rows (nconc rows new) loading nil)
@@ -910,6 +915,14 @@ DELETED-P identifies rows whose post has been deleted."
                   (t (redraw) (goto-char (point-min))))
                  (setq cursor (chirp-next-page-cursor cursor next)
                        chirp--timeline-kind kind
+                       chirp--remove-row-function
+                       (lambda (id)
+                         (when-let* ((row (gethash id seen))
+                                     (pos (text-property-any (point-min) (point-max) 'chirp-entry-item row)))
+                           (setq rows (delq row rows))
+                           (let ((inhibit-read-only t))
+                             (delete-region pos (next-single-property-change pos 'chirp-entry-item nil (point-max)))
+                             (unless rows (insert empty "\n")))))
                        chirp--entry-wrap-navigation nil
                        chirp--timeline-next-cursor cursor
                        chirp--timeline-exhausted-p (null cursor)
@@ -1383,6 +1396,7 @@ view, cycle that view's subview tab instead."
   (let ((entry (chirp-entry-at-point))
         (prop #'chirp--text-property-at-point))
     (cond
+     ((funcall prop 'chirp-list-action) (chirp-timeline-list-action (funcall prop 'chirp-list-action)))
      ((funcall prop 'chirp-mention)
       (chirp-profile-open (funcall prop 'chirp-mention)))
      ((funcall prop 'chirp-hashtag)

@@ -159,6 +159,10 @@
     (list
      :query-id "RlZzktZY_9wJynoepm8ZsA" :name "ListLatestTweetsTimeline"
      :features ,chirp-backend--tweet-features)
+    (members :query-id "cIhOc86jmcKGkN83jKTSaA" :name "ListMembers"
+             :features ,chirp-backend--tweet-features)
+    (subscribers :query-id "1ATe6A0LIqQymyuqCRZ9yg" :name "ListSubscribers"
+                 :features ,chirp-backend--tweet-features)
     (pinned :query-id "8J1r9u3VjUveEdTY4WUTwQ" :name "PinnedTimelines"
             :features ,chirp-backend--pin-features)
     (timeline-menu :query-id "9GXlcvTyuEyONW2ua63Zfw" :name "PinnedTimelinesManagementSheetQuery")
@@ -691,15 +695,16 @@ ERRBACK receives a single human-readable string."
       ((or "follow" "unfollow")
        (chirp-backend--relationship-request
         (car args) (cadr args) callback error-fn))
-      ((or "list-add-member" "list-remove-member" "list-update")
-       (pcase-let ((`(,_ ,id ,fields) args))
+      ((or "list-add-member" "list-remove-member" "list-update" "list-delete")
+       (pcase-let ((`(,_ ,id . ,fields) args))
          (chirp-x-api-request
           'web (pcase (car args)
                  ("list-add-member" "1.1/lists/members/create.json")
                  ("list-remove-member" "1.1/lists/members/destroy.json")
+                 ("list-delete" "1.1/lists/destroy.json")
                  (_ "1.1/lists/update.json"))
           (lambda (payload) (funcall callback payload nil))
-          :method 'post :form (cons (cons "list_id" id) fields)
+          :method 'post :form (cons (cons "list_id" id) (car fields))
           :errback error-fn)))
       ((or "block" "unblock" "mute" "unmute")
        (chirp-x-api-request
@@ -1216,8 +1221,8 @@ MAX-RESULTS sets the page size and CURSOR selects the next page."
         ("slug" . ,(or (chirp-get item "slug") ""))
         ("description" . ,(or (chirp-get item "description") ""))
         ("mode" . ,(or (chirp-get item "mode") ""))
-        ("memberCount" . ,(or (chirp-get item "member_count") 0))
-        ("subscriberCount" . ,(or (chirp-get item "subscriber_count") 0))
+        ("memberCount" . ,(chirp-get item "member_count"))
+        ("subscriberCount" . ,(chirp-get item "subscriber_count"))
         ("uri" . ,(or (chirp-get item "uri") ""))
         ("fullName" . ,(or (chirp-get item "full_name") ""))
         ("owner" . (("name" . ,(or (chirp-get owner "name") ""))
@@ -1376,6 +1381,27 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
              (chirp-backend--dispatch-read waiters 'error reason)
              (funcall errback reason)))))
      :errback errback)))
+
+(defun chirp-backend-list-info (id callback errback)
+  "Fetch metadata for list ID and call CALLBACK or ERRBACK."
+  (chirp-backend-lists
+   (lambda (lists _)
+     (if-let* ((item (seq-find (lambda (i) (equal id (chirp-get i "id"))) lists)))
+         (funcall callback item)
+       (chirp-x-api-request
+        'web "1.1/lists/show.json"
+        (lambda (data) (if-let* ((info (chirp-backend--normalize-list-info data "public")))
+                           (funcall callback info) (funcall errback "Missing list metadata")))
+        :query `(("list_id" . ,id)) :errback errback)))
+   errback))
+
+(defun chirp-backend-list-users (kind id callback errback cursor)
+  "Fetch list ID's users of KIND at CURSOR, calling CALLBACK or ERRBACK."
+  (chirp-backend--request-timeline
+   kind `(("listId" . ,id) ("count" . ,chirp-default-max-results)
+          ("includePromotedContent" . :json-false) ,@(when cursor (list (cons "cursor" cursor))))
+   `(("data" "list" ,(format "%s_timeline" kind) "timeline"))
+   chirp-default-max-results callback :errback errback :users t))
 
 (defun chirp-backend-list (list-target callback &optional errback max-results cursor)
   "Fetch LIST-TARGET timeline data and call CALLBACK, or ERRBACK on failure.

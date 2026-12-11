@@ -500,7 +500,8 @@
 (ert-deftest chirp-backend-list-normalizes-list-urls ()
   "List requests should pass a URL's numeric id to direct X GraphQL."
   (let (operation variables)
-    (cl-letf (((symbol-function 'chirp-x-graphql-request)
+    (cl-letf (((symbol-function 'chirp-backend-list-info) #'ignore)
+              ((symbol-function 'chirp-x-graphql-request)
                (lambda (op vars cb &rest _)
                  (setq operation op variables vars)
                  (funcall cb (chirp-backend-test--timeline-payload '("data" "list" "tweets_timeline" "timeline") nil)))))

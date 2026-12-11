@@ -1900,7 +1900,7 @@ INSERT-POSTS defaults to `chirp-render-insert-tweet-list'."
          (avatar-size (chirp-render--author-avatar-size))
          (handle (plist-get user :handle))
          (url (plist-get user :profile-url))
-         (follow (chirp-render--follow-control user layout)))
+         (follow (unless (eq layout 'member) (chirp-render--follow-control user layout))))
     (chirp-render-insert-author (plist-get user :name) handle
                                 (plist-get user :avatar-url) (plist-get user :blue-verified-p)
                                 (and profile-header avatar-size (round (* 1.5 avatar-size))))
@@ -1915,7 +1915,7 @@ INSERT-POSTS defaults to `chirp-render-insert-tweet-list'."
       (when-let* ((translation (and profile-header (plist-get user :bio-translation)))
                   ((not (equal bio (cdr translation)))))
         (chirp-render--insert-translation (cdr translation) (car translation))))
-    (unless (eq layout 'compact)
+    (unless (memq layout '(compact member))
       (when (and follow (not layout)) (insert follow "\n"))
       (pcase-dolist (`(,kind ,label ,key ,hint)
                      '((following "Following" :following "RET: open following")

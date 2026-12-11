@@ -4,6 +4,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
+- Use `x g e` to manage an X list, browse its members and followers, or remove a member with `x d` in the member view.
+
 - Preview profiles with `SPC` or mouse hover in graphical Emacs.
 - Open photos asynchronously and retry missing visible thumbnails on timeline refresh.
 - Show X’s unread notification count in the mode line.

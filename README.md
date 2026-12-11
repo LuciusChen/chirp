@@ -53,7 +53,7 @@ Run these with `M-x`. Press `x` or `?` in a Chirp view for the actions menu.
 | `chirp` / `chirp-following` | Open For You or Following. |
 | `chirp-switch-timeline` | Choose For You, Following, or a pinned timeline in the minibuffer. |
 | `chirp-add-timeline` | Pin a topic, list, or community to your X account. |
-| `chirp-list` | Browse a list you own or follow without pinning it. |
+| `chirp-list` | Browse a list you own or follow. Open Members or Followers from the heading or the `x` menu. In Members, use `RET` for the profile, `x d` to remove someone from your own list, and `q` to return. |
 | `chirp-search` / `chirp-thread` | Search X, or open a thread by post ID or URL. |
 | `chirp-open-url` | Open a supported X URL (post, profile, list, search, home, bookmarks, or notifications). |
 | `chirp-bookmarks` / `chirp-likes` | Open your bookmarks or likes. |
@@ -86,6 +86,7 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `S-TAB` | Cycle thread, profile, notification, or Top/Latest search tabs even when point is on a long post. In threads and profiles, point follows the selected tab. |
 | `x h` / `x g a` | Switch timelines / pin a timeline. |
 | `x g m` / `x @` | Browse a list you own or follow / open a profile by handle. |
+| `x g e` | Choose one of your lists and open its management menu. |
 | `/` / `i` | Search X with minibuffer history / open notifications. |
 | `q` | Leave the view. Timeline menu buffers keep their position and loaded pages for the current account. |
 | `c` / `r` / `Q` | Compose a post, reply, or quote (split into a thread with `C-c /`). |
@@ -95,7 +96,6 @@ Chirp opens the link in a separate window. If Emacs cannot split a window, Chirp
 | `m` / `D` | Open the first media item / download the item at point or choose one from the post. |
 | `y` / `C-u y` / `o` | Copy the post URL / copy the link under point (including website cards) / open in browser. |
 | `x +` / `x C-u +` | Add or remove the author or @mention at point from one of your lists. |
-| `x g e` | Edit the name, description, or visibility of a list you own. |
 | `x k` / `x d` | Block or unblock the author / delete your own post (both ask for confirmation). |
 | `x z` | Mute or unmute the author on X. |
 | `x s m` / `x s f` | Add a personal mute rule / edit reply filters and mutes. |

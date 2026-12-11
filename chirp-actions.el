@@ -1418,6 +1418,37 @@ When TWEET is non-nil, use it as the reply or quote target."
                           chirp--profile-handle)))
     (string-remove-prefix "@" handle)))
 
+(defun chirp-actions--list-view-p ()
+  "Return non-nil in a list timeline or one of its account lists."
+  (memq (car-safe chirp--timeline-kind) '(list members subscribers)))
+
+(defun chirp-actions--owned-members-p ()
+  "Return non-nil in a member list owned by the current account."
+  (and (eq (car-safe chirp--timeline-kind) 'members)
+       (member "owned" (chirp-get (cadr chirp--timeline-kind) "sources"))))
+
+(defun chirp-actions--remove-member ()
+  "Remove the member at point from the current owned list."
+  (interactive)
+  (when-let* (((chirp-actions--owned-members-p))
+              (handle (plist-get (chirp-entry-at-point) :handle))
+              (item (cadr chirp--timeline-kind))
+              (session (chirp-actions--write-session t))
+              ((yes-or-no-p (format "Remove @%s from %s? " handle (chirp-get item "name")))))
+    (chirp-actions--set-list-member item handle t session)))
+
+(defun chirp-actions--set-list-member (item handle remove session)
+  "Add or REMOVE HANDLE in ITEM for SESSION."
+  (when (equal session (chirp-actions--write-session t))
+    (let ((id (chirp-get item "id")))
+      (chirp-actions--perform
+       (list (if remove "list-remove-member" "list-add-member") id `(("screen_name" . ,handle)))
+       (lambda (data _)
+         (chirp-timeline-update-list id data (if remove handle t))
+         (message (if remove "Removed @%s from %s." "Added @%s to %s.")
+                  handle (chirp-get item "name")))
+       nil session))))
+
 ;;;###autoload
 (defun chirp-add-to-list-at-point (&optional remove)
   "Add the mention or author at point to an owned X list.
@@ -1427,43 +1458,102 @@ With a prefix argument, REMOVE that user from the selected list."
                     (user-error "No author at point")))
         (session (chirp-actions--write-session t)))
     (chirp-timeline-select-list
-     (lambda (item)
-       (when (equal session (chirp-x-session-key))
-         (chirp-actions--perform
-          (list (if remove "list-remove-member" "list-add-member")
-                (chirp-get item "id") `(("screen_name" . ,handle)))
-          (lambda (_data _envelope)
-            (message (if remove "Removed @%s from %s." "Added @%s to %s.")
-                     handle (chirp-get item "name")))
-          nil session)))
+     (lambda (item) (chirp-actions--set-list-member item handle remove session))
      t)))
 
+(defun chirp-actions--edit-list-field (key)
+  "Edit KEY in the list selected for the current transient."
+  (pcase-let* ((`(,session . ,item) (oref transient-current-prefix scope))
+               (old (chirp-get item key))
+               (name (chirp-get item "name"))
+               (value (pcase key
+                        ("name" (string-trim (read-string "List name: " old)))
+                        ("description" (read-string "Description: " old))
+                        ("mode" (if (equal old "private") "public" "private")))))
+    (when (and (equal key "name") (string-empty-p value)) (user-error "List name must not be empty"))
+    (when (and (not (equal old value))
+               (or (not (and (equal key "mode") (equal value "public")))
+                   (yes-or-no-p (format "Make %s public? " name)))
+               (equal session (chirp-actions--write-session t)))
+      (let ((id (chirp-get item "id")))
+        (chirp-actions--perform
+         (list "list-update" id (list (cons key value)))
+         (lambda (data _) (chirp-timeline-update-list id data) (message "Updated list %s." (if (equal key "name") value name)))
+         nil session)))))
+
+(defun chirp-actions--list-rename ()
+  "Edit the selected list's name."
+  (interactive)
+  (chirp-actions--edit-list-field "name"))
+
+(defun chirp-actions--list-description ()
+  "Edit the selected list's description."
+  (interactive)
+  (chirp-actions--edit-list-field "description"))
+
+(defun chirp-actions--list-visibility ()
+  "Edit the selected list's mode."
+  (interactive)
+  (chirp-actions--edit-list-field "mode"))
+
+(defun chirp-actions--list-members ()
+  "Open members for the selected or current list."
+  (interactive)
+  (chirp-timeline-list-action 'members (and (eq transient-current-command 'chirp-actions--list-menu)
+                                           (cdr (oref transient-current-prefix scope)))))
+
+(defun chirp-actions--list-followers ()
+  "Open followers for the current list."
+  (interactive)
+  (chirp-timeline-list-action 'subscribers))
+
+(defun chirp-actions--delete-list ()
+  "Delete the selected list after confirmation."
+  (interactive)
+  (pcase-let* ((`(,session . ,item) (oref transient-current-prefix scope))
+               (id (chirp-get item "id")) (name (chirp-get item "name")))
+    (when (and (yes-or-no-p (format "Permanently delete the entire list %s? " name))
+               (equal session (chirp-actions--write-session t)))
+      (chirp-actions--perform
+       (list "list-delete" id)
+       (lambda (_ _)
+         (chirp-map-session-views
+          session (lambda (buffer)
+                    (when (and (chirp-actions--list-view-p)
+                               (equal (chirp-get (cadr chirp--timeline-kind) "id") id))
+                      (kill-buffer buffer))))
+         (message "Deleted list %s." name))
+       nil session))))
+
+(transient-define-prefix chirp-actions--list-menu ()
+  "Manage the settings and members of an X list you own."
+  [:description (lambda ()
+                  (let ((item (cdr (oref transient--prefix scope))))
+                    (concat (chirp-get item "name")
+                            (when-let* ((mode (chirp-first-nonblank (chirp-get item "mode"))))
+                              (concat " · " (capitalize mode))))))
+   ("n" "Rename" chirp-actions--list-rename)
+   ("d" (lambda ()
+          (let ((text (chirp-first-nonblank (chirp-get (cdr (oref transient--prefix scope)) "description"))))
+            (concat "Description: " (if text (truncate-string-to-width (string-clean-whitespace text) 40 nil nil "…") "empty"))))
+    chirp-actions--list-description)
+   ("v" (lambda () (if (equal (chirp-get (cdr (oref transient--prefix scope)) "mode") "private")
+                       "Make public" "Make private"))
+    chirp-actions--list-visibility)
+   ("m" (lambda () (if-let* ((n (chirp-get (cdr (oref transient--prefix scope)) "memberCount")))
+                       (format "Members (%s)" n) "Members"))
+    chirp-actions--list-members)
+   ""
+   ("D" "Delete list" chirp-actions--delete-list)])
+
 ;;;###autoload
-(defun chirp-edit-list ()
-  "Edit the name, description and visibility of an X list you own.
-Edit the current list directly when called from its timeline."
+(defun chirp-edit-list (&optional id)
+  "Choose an owned list to manage, or open its menu directly for ID."
   (interactive)
   (let ((session (chirp-actions--write-session t)))
     (chirp-timeline-select-list
-     (lambda (item)
-       (let* ((id (chirp-get item "id"))
-              (name (string-trim (read-string "List name: " (chirp-get item "name"))))
-              (description (read-string "Description: " (chirp-get item "description")))
-              (mode (completing-read "Visibility: " '("public" "private") nil t
-                                     nil nil (chirp-get item "mode")))
-              (changes (cl-remove-if
-                        (lambda (field) (equal (cdr field) (chirp-get item (car field))))
-                        `(("name" . ,name) ("description" . ,description) ("mode" . ,mode)))))
-         (when (string-empty-p name) (user-error "List name must not be empty"))
-         (when (and changes (equal session (chirp-x-session-key)))
-           (chirp-actions--perform
-            (list "list-update" id changes)
-            (lambda (_data _envelope)
-              (chirp-timeline-update-list-name id name)
-              (message "Updated list %s." name))
-            nil session))))
-     t (and (eq (car-safe chirp--timeline-kind) 'list)
-            (chirp-backend-list-id (cadr chirp--timeline-kind))))))
+     (lambda (item) (transient-setup 'chirp-actions--list-menu nil nil :scope (cons session item)))
+     t id)))
 
 (defvar-local chirp-actions--auto-translation-attempts nil
   "Time of recent pending or failed automatic translations in this view.")
@@ -1633,7 +1723,7 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                                  "Remove bookmark" "Bookmark")))
     ("t" "Translate" chirp-translate-at-point
      :inapt-if (lambda () (not (or (chirp-actions--tweet-entry-p) (chirp-profile-bio-at-point)))))
-    ("d" "Delete post" chirp-delete-at-point
+    ("d" "Delete post" chirp-delete-at-point :if-not chirp-actions--owned-members-p
      :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
                             (or (not (eq (plist-get entry :kind) 'tweet))
                                 (eq (chirp-actions--post-owner entry) 'other)))))]
@@ -1661,7 +1751,10 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
                       ('muted "Unmute on X") ('unmuted "Mute on X")
                       ('pending "Updating mute…") (_ "Mute / Unmute on X"))))
     ("+" "Add to list (C-u removes)" chirp-add-to-list-at-point
-     :inapt-if (lambda () (not (chirp-actions--list-target-handle))))]]
+     :inapt-if (lambda () (not (chirp-actions--list-target-handle))))
+    ("d" chirp-actions--remove-member :if chirp-actions--owned-members-p
+     :inapt-if (lambda () (not (plist-get (chirp-entry-at-point) :handle)))
+     :description (lambda () (format "Remove from %s" (chirp-get (cadr chirp--timeline-kind) "name"))))]]
   [["Thread" :pad-keys t
     :if (lambda () (eq (car-safe chirp--timeline-kind) 'thread))
     ("g r" "Replies" chirp-view-replies
@@ -1683,7 +1776,11 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
      :inapt-if (lambda () (not (chirp-browse-url-at-point))))]
    ["Lists" :pad-keys t
     ("g m" "My lists" chirp-list)
-    ("g e" "Edit list" chirp-edit-list)]
+    ("g e" "Edit list" chirp-edit-list)
+    ("g u" "Members" chirp-actions--list-members
+     :if chirp-actions--list-view-p :inapt-if (lambda () (eq (car chirp--timeline-kind) 'members)))
+    ("g f" "Followers" chirp-actions--list-followers
+     :if chirp-actions--list-view-p :inapt-if (lambda () (eq (car chirp--timeline-kind) 'subscribers)))]
    ["Settings" :pad-keys t
     ("s m" "Add mute rule" chirp-thread-add-spam-rule)
     ("s f" "Edit rules" chirp-thread-edit-spam-rules)

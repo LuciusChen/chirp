@@ -182,24 +182,27 @@
     (if (eq mode 'posts) base
       (format "%s · %s" base (capitalize (symbol-name mode))))))
 
-(defun chirp-profile--open-user-list (kind handle &optional buffer)
-  "Open KIND user list for HANDLE in BUFFER."
-  (let* ((clean-handle (string-remove-prefix "@" handle))
-         (title (format "%s: @%s"
-                        (pcase kind ('followers "Followers") ('following "Following") (_ "Users"))
-                        clean-handle))
+(defun chirp-profile-open-user-list (kind target &optional buffer item)
+  "Open users of KIND for TARGET in BUFFER.  ITEM describes an X list."
+  (let* ((id (string-remove-prefix "@" target))
+         (title (format "%s: %s"
+                        (pcase kind ('following "Following") ('members "Members") (_ "Followers"))
+                        (or (chirp-get item "name") (concat "@" id))))
          (buffer (or buffer (chirp-buffer)))
          (refresh (lambda ()
-                    (chirp-backend-invalidate-user clean-handle)
-                    (chirp-profile--open-user-list kind clean-handle buffer)))
-         (fetch-fn (pcase kind
-                     ('followers #'chirp-backend-followers)
-                     ('following #'chirp-backend-following-users)
-                     (_ (error "Unknown profile list kind: %S" kind)))))
+                    (unless item (chirp-backend-invalidate-user id))
+                    (chirp-profile-open-user-list kind id buffer item)))
+         (fetch (pcase kind
+                  ('followers (apply-partially #'chirp-backend-followers id))
+                  ('following (apply-partially #'chirp-backend-following-users id))
+                  ((or 'members 'subscribers) (apply-partially #'chirp-backend-list-users kind id)))))
     (chirp-open-paged-list
-     buffer title refresh (apply-partially fetch-fn clean-handle)
-     (lambda (user) (or (plist-get user :id) (plist-get user :handle)))
-     #'chirp-render-insert-user-summary "No users returned." #'chirp-media-prefetch-user)))
+     buffer title refresh fetch
+     (lambda (user)
+       (if-let* (((eq kind 'members)) (handle (plist-get user :handle))) (downcase handle)
+         (or (plist-get user :id) (plist-get user :handle))))
+     (lambda (user) (chirp-render-insert-user-summary user (and item 'member)))
+     "No users returned." #'chirp-media-prefetch-user (and item (list kind item)))))
 
 (cl-defun chirp-profile--render
     (buffer title refresh user tweets current-mode modes
@@ -482,12 +485,12 @@ MODE selects the active profile subview and defaults to `posts'."
 (defun chirp-profile-open-followers (handle &optional buffer)
   "Open followers for HANDLE in BUFFER."
   (interactive "sProfile handle: ")
-  (chirp-profile--open-user-list 'followers handle buffer))
+  (chirp-profile-open-user-list 'followers handle buffer))
 
 (defun chirp-profile-open-following-users (handle &optional buffer)
   "Open followed accounts for HANDLE in BUFFER."
   (interactive "sProfile handle: ")
-  (chirp-profile--open-user-list 'following handle buffer))
+  (chirp-profile-open-user-list 'following handle buffer))
 
 (provide 'chirp-profile)
 

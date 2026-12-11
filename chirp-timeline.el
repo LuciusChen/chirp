@@ -14,6 +14,7 @@
 (require 'chirp-core)
 (require 'chirp-backend)
 (require 'chirp-render)
+(require 'chirp-profile)
 (require 'chirp-spam-rules)
 (require 'chirp-x)
 
@@ -51,7 +52,8 @@
     (`(topic ,_ ,name) (format "Topic: %s" name))
     (`(community ,_ ,name) (format "Community: %s" name))
     (`(likes ,handle) (format "Liked: @%s" handle))
-    (`(list ,target ,name) (format "List: %s" (or name (chirp-backend-list-id target))))
+    (`(list ,item) (format "List: %s" (chirp-get item "name" "id")))
+    (`(list ,id ,name) (format "List: %s" (or name id)))
     (_ "Timeline")))
 
 (defun chirp-timeline--buffer-tweets (buffer)
@@ -92,6 +94,35 @@ and preserve the order of previously loaded posts."
                              when post collect post and do (remhash key posts))))
           (list all (seq-filter #'visible-p all) fresh))))))
 
+(declare-function chirp-edit-list "chirp-actions" (&optional id))
+
+(defun chirp-timeline-list-action (action &optional item)
+  "Open list ACTION for ITEM or the current list."
+  (let* ((item (or item (cadr chirp--timeline-kind)))
+         (id (chirp-get item "id")))
+    (if (eq action 'edit)
+        (chirp-edit-list id)
+      (chirp-visit-view (list action id)
+                        (lambda (buffer) (chirp-profile-open-user-list action id buffer item))))))
+
+(defun chirp-timeline--insert-list-header (kind)
+  "Insert the name and actions for list timeline KIND."
+  (let ((start (point)) (item (cadr kind)))
+    (insert (propertize (chirp-get item "name" "id") 'face 'bold))
+    (when (equal (chirp-get item "mode") "private")
+      (insert (propertize "  Private" 'face 'chirp-meta-face)))
+    (insert "\n")
+    (pcase-dolist (`(,action ,label ,field)
+                   '((members "Members" "memberCount") (subscribers "Followers" "subscriberCount")
+                     (edit "Edit list" nil)))
+      (when (or field (member "owned" (chirp-get item "sources")))
+        (unless (eq action 'members) (insert (propertize " · " 'face 'chirp-meta-face)))
+        (insert (propertize (if-let* ((count (and field (chirp-get item field))))
+                                (format "%s %s" count label) label)
+                            'chirp-list-action action 'pointer 'hand 'mouse-face 'highlight))))
+    (insert "\n\n")
+    (put-text-property start (point) 'chirp-list-header t)))
+
 (cl-defun chirp-timeline--render
     (buffer title refresh tweets
             &key kind limit anchor-id exhausted-p display-p next-cursor append-after
@@ -102,6 +133,7 @@ KIND and LIMIT describe the timeline.  ANCHOR-ID restores point.  EXHAUSTED-P,
 DISPLAY-P, and NEXT-CURSOR control pagination and presentation.  APPEND-AFTER
 is the tail of TWEETS starting with the last previously rendered tweet.
 UNFILTERED includes loaded posts hidden by local rules."
+  (when (eq (car-safe kind) 'list) (setq title (chirp-timeline--title kind)))
   (pcase-let* ((collection (chirp-collection-state-key kind))
                (`(,visible . ,valid-append)
                 (chirp-prune-append-tail tweets append-after collection buffer)))
@@ -116,6 +148,7 @@ UNFILTERED includes loaded posts hidden by local rules."
       (chirp-render-into-buffer
        buffer title refresh
        (lambda ()
+         (when (eq (car-safe kind) 'list) (chirp-timeline--insert-list-header kind))
          (if tweets
              (funcall insert-posts tweets)
            (chirp-render-insert-empty
@@ -277,8 +310,8 @@ keeps the selected window."
      (chirp-backend-search query success failure fetch-count page))
     (`(search ,query ,product)
      (chirp-backend-search query success failure fetch-count page product))
+    (`(list ,item) (chirp-backend-list (chirp-get item "id") success failure fetch-count page))
     (_ (funcall (pcase (car kind)
-                  ('list #'chirp-backend-list)
                   ('community #'chirp-backend-community)
                   ('likes #'chirp-backend-likes))
                 (cadr kind) success failure fetch-count page))))
@@ -468,13 +501,26 @@ requests a specific pagination page.  MANUAL allows reuse of a prefetched head."
 
 (defun chirp-timeline--visit (kind &optional buffer)
   "Visit timeline KIND, or explicitly reload it in BUFFER."
-  (if buffer
-      (chirp-timeline--open kind :buffer buffer)
-    (chirp-visit-view (pcase (car-safe kind)
-                        ('list (list 'list (chirp-backend-list-id (cadr kind))))
-                        ((or 'topic 'community) (butlast kind))
-                        (_ kind))
-                      (lambda (view) (chirp-timeline--open kind :buffer view)))))
+  (let* ((listp (eq (car-safe kind) 'list))
+         (resolve (and listp (stringp (cadr kind))))
+         (id (when listp (if resolve (chirp-backend-list-id (cadr kind)) (chirp-get (cadr kind) "id")))))
+    (when resolve
+      (setq kind (list 'list `(("id" . ,id) ("name" . ,(or (nth 2 kind) id))))))
+    (cl-flet ((open (view)
+                (chirp-timeline--open kind :buffer view)
+                (when resolve
+                  (let ((session (chirp-x-session-key)))
+                    (chirp-backend-list-info
+                     id (lambda (info)
+                          (when (and (buffer-live-p view) (equal session (chirp-x-session-key))
+                                     (eq kind (buffer-local-value 'chirp--timeline-kind view)))
+                            (chirp-timeline-update-list id info)))
+                     #'ignore)))))
+      (if buffer (open buffer)
+        (chirp-visit-view (cond (listp (list 'list id))
+                               ((memq (car-safe kind) '(topic community)) (butlast kind))
+                               (t kind))
+                         #'open)))))
 
 (defvar chirp-timeline--pin-request nil
   "Latest timeline picker token, or the symbol `saving' during an update.")
@@ -634,19 +680,39 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
         (chirp-timeline--visit (list 'list list-target nil) buffer))
     (chirp-timeline-select-list
      (lambda (item)
-       (chirp-timeline--visit (list 'list (chirp-get item "id") (chirp-get item "name")) buffer)))))
+       (chirp-timeline--visit (list 'list item) buffer)))))
 
-(defun chirp-timeline-update-list-name (id name)
-  "Update open views for list ID after changing its NAME."
-  (dolist (buffer (buffer-list))
-    (with-current-buffer buffer
-      (when (and (eq (car-safe chirp--timeline-kind) 'list)
-                 (equal (chirp-backend-list-id (cadr chirp--timeline-kind)) id)
-                 (equal chirp-view-session (chirp-x-session-key))
-                 (not (equal (nth 2 chirp--timeline-kind) name)))
-        (setq chirp--timeline-kind (list 'list id name))
-        (chirp-timeline--open chirp--timeline-kind :buffer buffer :limit chirp--timeline-limit
-                              :anchor-id (chirp-capture-point-anchor))))))
+(defun chirp-timeline-update-list (id data &optional membership)
+  "Update open views for list ID from DATA.
+MEMBERSHIP is the removed handle, or t when a member was added."
+  (chirp-map-session-views
+   (chirp-x-session-key)
+   (lambda (buffer)
+     (when-let* (((memq (car-safe chirp--timeline-kind) '(list members subscribers)))
+                 (item (cadr chirp--timeline-kind))
+                 ((equal (chirp-get item "id") id)))
+       (pcase-dolist (`(,field . ,raw) '(("name" . "name") ("mode" . "mode")
+                                        ("description" . "description") ("memberCount" . "member_count")
+                                        ("subscriberCount" . "subscriber_count") ("sources" . "sources")))
+         (when-let* ((value (chirp-get data raw field)))
+           (setf (alist-get field item nil nil #'equal) value)))
+       (setf (cadr chirp--timeline-kind) item)
+       (setq chirp--view-title
+             (pcase (car chirp--timeline-kind)
+               ('list (chirp-timeline--title chirp--timeline-kind))
+               (kind (format "%s: %s" (if (eq kind 'members) "Members" "Followers")
+                             (chirp-get item "name")))))
+       (chirp--apply-buffer-name buffer chirp--view-title)
+       (when (and membership (eq (car chirp--timeline-kind) 'members))
+         (if (and (stringp membership) chirp--remove-row-function)
+             (funcall chirp--remove-row-function (downcase membership))
+           (chirp-refresh)))
+       (when (get-text-property (point-min) 'chirp-list-header)
+         (let ((inhibit-read-only t))
+           (save-excursion
+             (goto-char (point-min))
+             (delete-region (point) (next-single-property-change (point) 'chirp-list-header nil (point-max)))
+             (chirp-timeline--insert-list-header chirp--timeline-kind))))))))
 
 (defun chirp-timeline-open-search (query &optional buffer product)
   "Open search results for QUERY in BUFFER using optional PRODUCT ordering."
