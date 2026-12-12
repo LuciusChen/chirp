@@ -269,7 +269,8 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
   (let (rows)
     (cl-flet ((add (post)
                 (when-let* ((handle (plist-get post :author-handle)))
-                  (push (list handle (or (plist-get post :author-name) handle)) rows))))
+                  (push (list handle (or (plist-get post :author-name) handle)
+                              (plist-get post :author-avatar-url)) rows))))
       (when-let* ((window (get-buffer-window source)))
         (with-current-buffer source
           (save-restriction
@@ -308,7 +309,8 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
                      (setf (cadr entry)
                            (append local (cl-loop for user in users for h = (plist-get user :handle)
                                                   when (and h (not (assoc-string h local t)))
-                                                  collect (list h (or (plist-get user :name) h))))
+                                                  collect (list h (or (plist-get user :name) h)
+                                                                (plist-get user :avatar-url))))
                            (nth 2 entry) nil)
                      (when (functionp waiter) (funcall waiter))))))
              (lookup ()
@@ -358,6 +360,44 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
                  :check (lambda () (and (= pos (point)) (= tick (buffer-chars-modified-tick))
                                         (not buffer-read-only)))))))))))
 
+(defun chirp-compose--avatar-ready (success path)
+  "Show the downloaded avatar at PATH in visible completion rows on SUCCESS."
+  (when (and success chirp-show-avatars)
+    (walk-windows
+     (lambda (win)
+       (with-current-buffer (window-buffer win)
+         (let ((pos (window-start win)) (end (window-end win)))
+           (while (< pos end)
+             (let ((next (next-single-property-change pos 'chirp-mention-avatar nil end)))
+               (when-let* (((equal path (get-text-property pos 'chirp-mention-avatar)))
+                           (size (get-text-property pos 'chirp-avatar-size))
+                           (image (chirp-media-avatar-file-image path size)))
+                 (with-silent-modifications
+                   (put-text-property pos next 'display image)))
+               (setq pos next))))))
+     'nomini 'visible)))
+
+(defun chirp-compose--mention-avatar (url)
+  "Return the avatar for URL beside the completion's display name."
+  (when-let* (url (limit (chirp-render--author-avatar-size)))
+    (let* ((size (min limit (frame-char-height) (* 2 (frame-char-width))))
+           (chirp-media-render-from-cache-only t)
+           (image (chirp-media-avatar-image url size)))
+      (concat (if image (propertize "  " 'display image)
+                (propertize "  " 'display `(space :width (,size)) 'chirp-avatar-size size
+                            'chirp-mention-avatar
+                            (chirp-media-prefetch-file url "avatars" "jpg" #'chirp-compose--avatar-ready)))
+              " "))))
+
+(defun chirp-compose--mention-affix (handle row)
+  "Format HANDLE with ROW's avatar and display name in the right column."
+  (let ((label (copy-sequence handle)))
+    (add-face-text-property 0 (length label) '(:weight normal) nil label)
+    (list label "@"
+          (when row
+            (concat "  " (chirp-compose--mention-avatar (nth 2 row))
+                    (propertize (cadr row) 'face '(:inherit chirp-author-face :weight normal)))))))
+
 (defun chirp-compose--mention-table (entry)
   "Complete to a handle in ENTRY by account name or handle."
   (lambda (input pred action)
@@ -366,8 +406,7 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
                             (affixation-function
                              . ,(lambda (cands)
                                   (cl-loop for handle in cands for row = (assoc-string handle (cadr entry) t)
-                                           collect (list handle "@"
-                                                         (when row (concat "  " (propertize (cadr row) 'face 'chirp-author-face)))))))))
+                                           collect (chirp-compose--mention-affix handle row))))))
       ((or 'nil 't 'lambda)
        ;; A frontend keeps its table as the user types or backspaces.
        (when-let* ((query (chirp-compose--mention-query))

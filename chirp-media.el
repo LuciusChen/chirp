@@ -622,7 +622,9 @@ Use FALLBACK-EXT when URL has no recognizable extension."
             (run-at-time 0 nil #'chirp-media--start-next-prefetch))
           (setq chirp-media--prefetch-queue
                 (nconc chirp-media--prefetch-queue (list (list url path nil)))))
-        (push (cons explicit-open callback) (gethash path chirp-media--prefetch-pending)))
+        (let ((subscribers (gethash path chirp-media--prefetch-pending)))
+          (unless (and (symbolp callback) (rassq callback subscribers) (not explicit-open))
+            (push (cons explicit-open callback) (gethash path chirp-media--prefetch-pending)))))
       path)))
 
 (defun chirp-media--prefetch-callback (buffer)
@@ -933,14 +935,18 @@ below a square crop transparent."
                (svg-image svg :scale 1.0 :ascent 'center :width w :height h))
            (error nil)))))))
 
+(defun chirp-media-avatar-file-image (file size)
+  "Return a circular avatar for FILE at pixel SIZE."
+  (or (chirp-media--circular-avatar-image file size)
+      (chirp-media--scaled-image file size size)))
+
 (defun chirp-media-avatar-image (url &optional size)
   "Return a small avatar image descriptor for URL at optional pixel SIZE."
   (let ((px (or size chirp-avatar-size)))
     (when-let* ((file (if chirp-media-render-from-cache-only
                           (chirp-media-cached-file url "avatars" "jpg")
                         (chirp-media-local-file url "avatars" "jpg"))))
-      (or (chirp-media--circular-avatar-image file px)
-          (chirp-media--scaled-image file px px)))))
+      (chirp-media-avatar-file-image file px))))
 
 (defun chirp-media-thumbnail-image (media &optional cover-size crop-size)
   "Return a thumbnail descriptor for MEDIA.
