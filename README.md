@@ -1,5 +1,7 @@
 # chirp.el
 
+[![MELPA](https://melpa.org/packages/chirp-badge.svg)](https://melpa.org/#/chirp)
+
 > It's called Chirp, in loving memory of the name Twitter.
 
 Chirp is an Emacs client for X/Twitter. Read timelines side by side, follow a thread, or write a post from an Emacs buffer. Chirp talks directly to X's web API and works in both graphical and terminal Emacs. For reading Twitter through Gnus, see [nntwitter](https://github.com/dickmao/nntwitter).
