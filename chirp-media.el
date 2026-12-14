@@ -142,7 +142,7 @@ variant to keep playback responsive."
   "Last checked curl command and whether it supports per-transfer results.")
 
 (defvar chirp-media--prefetch-pending (make-hash-table :test #'equal)
-  "Map cache paths to lists of (EXPLICIT-OPEN . CALLBACK) subscribers.")
+  "Map cache paths to lists of (EXPLICIT-OPEN . SUBSCRIBER) pairs.")
 
 (defvar chirp-media--image-size-cache (make-hash-table :test #'equal)
   "Map `(FILE MTIME SIZE)' to cached pixel dimensions `(WIDTH . HEIGHT)'.")
@@ -416,6 +416,14 @@ Use FALLBACK-EXT when URL has no recognizable extension."
        chirp-media-prefetch-command
        (> chirp-media-prefetch-concurrency 0)))
 
+(defun chirp-media--notify (subscriber success path)
+  "Redraw a subscribing buffer or call SUBSCRIBER with SUCCESS and PATH."
+  (if (bufferp subscriber)
+      (when (and success (buffer-live-p subscriber))
+        (with-current-buffer subscriber
+          (chirp-request-rerender subscriber nil (and chirp-media-render-from-cache-only path))))
+    (funcall subscriber success path)))
+
 (defun chirp-media--prefetch-finish (path success)
   "Finish a background prefetch for PATH with SUCCESS."
   (let ((callbacks (prog1 (gethash path chirp-media--prefetch-pending)
@@ -423,7 +431,7 @@ Use FALLBACK-EXT when URL has no recognizable extension."
     (pcase-dolist (`(,_ . ,callback) callbacks)
       (when callback
         (condition-case err
-            (funcall callback success path)
+            (chirp-media--notify callback success path)
           (error
            (display-warning
             'chirp-media
@@ -431,14 +439,21 @@ Use FALLBACK-EXT when URL has no recognizable extension."
                     path (error-message-string err))
             :warning)))))))
 
-(defun chirp-media-map-visible-entries (window function)
-  "Call FUNCTION with the draw arguments and cache keys of each entry in WINDOW."
+(defun chirp-media-map-visible-property (window property function)
+  "Call FUNCTION with the value, start and end of each visible PROPERTY in WINDOW."
   (with-current-buffer (window-buffer window)
     (let ((pos (window-start window)) (end (window-end window t)))
       (while (< pos end)
-        (pcase (get-text-property pos 'chirp-render--fit)
-          (`(,_ ,_ ,_ ,args ,keys) (funcall function args keys)))
-        (setq pos (next-single-property-change pos 'chirp-render--fit nil end))))))
+        (let ((next (next-single-property-change pos property nil end)))
+          (when-let* ((value (get-text-property pos property)))
+            (funcall function value pos next))
+          (setq pos next))))))
+
+(defun chirp-media-map-visible-entries (window function)
+  "Call FUNCTION with the draw arguments and cache keys of each entry in WINDOW."
+  (chirp-media-map-visible-property
+   window 'chirp-render--fit
+   (pcase-lambda (`(,_ ,_ ,_ ,args ,keys) _ _) (funcall function args keys))))
 
 (defun chirp-media--retry-needed-p (path attempt)
   "Return whether an open or visible entry needs another ATTEMPT for PATH."
@@ -447,7 +462,11 @@ Use FALLBACK-EXT when URL has no recognizable extension."
         (walk-windows
          (lambda (window)
            (chirp-media-map-visible-entries
-            window (lambda (_args keys) (when (member path keys) (throw 'visible t)))))
+            window (lambda (_args keys) (when (member path keys) (throw 'visible t))))
+           (when chirp-show-avatars
+             (chirp-media-map-visible-property
+              window 'chirp-mention-avatar
+              (lambda (file _ _) (when (equal path file) (throw 'visible t))))))
          'nomini 'visible)
         nil)))
 
@@ -602,12 +621,11 @@ Notify CALLBACK or the queued subscribers when finished."
 
 (defun chirp-media-prefetch-file (url kind &optional fallback-ext callback explicit-open)
   "Prefetch URL of KIND and run CALLBACK when newly available.
+CALLBACK can also be a view buffer to redraw once per download.
 An EXPLICIT-OPEN also notifies on cache hits and retries once off screen.
 
 Use FALLBACK-EXT when URL has no recognizable extension."
-  (when (and (chirp-media--prefetch-enabled-p)
-             (stringp url)
-             (string-match-p "\\`https?://" url))
+  (when (and (stringp url) (string-match-p "\\`https?://" url) (chirp-media--prefetch-enabled-p))
     (when (and (not noninteractive) chirp-media-cache-max-bytes (stringp chirp-cache-directory))
       (let ((now (float-time)))
         (when (or (not (equal (car-safe chirp-media--pruned-cache-dir) chirp-cache-directory))
@@ -616,51 +634,31 @@ Use FALLBACK-EXT when URL has no recognizable extension."
           (run-with-idle-timer 15 nil #'chirp-media-prune-cache))))
     (let ((path (chirp-media--cache-file url kind (or fallback-ext "bin"))))
       (if (chirp-media--nonempty-file-p path)
-          (when (and explicit-open callback) (funcall callback t path))
-        (unless (gethash path chirp-media--prefetch-pending)
-          (unless chirp-media--prefetch-queue
-            (run-at-time 0 nil #'chirp-media--start-next-prefetch))
-          (setq chirp-media--prefetch-queue
-                (nconc chirp-media--prefetch-queue (list (list url path nil)))))
+          (when (and explicit-open callback) (chirp-media--notify callback t path))
         (let ((subscribers (gethash path chirp-media--prefetch-pending)))
-          (unless (and (symbolp callback) (rassq callback subscribers) (not explicit-open))
-            (push (cons explicit-open callback) (gethash path chirp-media--prefetch-pending)))))
+          (unless subscribers
+            (unless chirp-media--prefetch-queue
+              (run-at-time 0 nil #'chirp-media--start-next-prefetch))
+            (setq chirp-media--prefetch-queue
+                  (nconc chirp-media--prefetch-queue (list (list url path nil)))))
+          (unless (and (not explicit-open) (or (bufferp callback) (symbolp callback))
+                       (rassq callback subscribers))
+            (puthash path (cons (cons explicit-open callback) subscribers) chirp-media--prefetch-pending))))
       path)))
-
-(defun chirp-media--prefetch-callback (buffer)
-  "Return a callback that requests a rerender of BUFFER after media arrives."
-  (when (buffer-live-p buffer)
-    (lambda (success path)
-      (when (and success (buffer-live-p buffer))
-        (with-current-buffer buffer
-          (chirp-request-rerender buffer nil (and chirp-media-render-from-cache-only path)))))))
 
 (defun chirp-media-prefetch-avatar (url buffer)
   "Prefetch avatar URL for BUFFER."
-  (when (and (stringp url) (not (string-empty-p url)))
-    (chirp-media-prefetch-file url "avatars" "jpg"
-                               (chirp-media--prefetch-callback buffer))))
+  (when url (chirp-media-prefetch-file url "avatars" "jpg" buffer)))
 
 (defun chirp-media-prefetch-video-thumbnail (media buffer)
   "Prefetch the preview image for video-like MEDIA in BUFFER."
-  (when-let* ((preview-url (plist-get media :preview-url))
-              ((stringp preview-url))
-              ((not (string-empty-p preview-url))))
-    (chirp-media-prefetch-file preview-url "video-thumbnails" "jpg"
-                               (chirp-media--prefetch-callback buffer))))
+  (chirp-media-prefetch-file (plist-get media :preview-url) "video-thumbnails" "jpg" buffer))
 
 (defun chirp-media-prefetch-media (media buffer)
   "Prefetch list-view MEDIA for BUFFER."
-  (cond
-   ((string= (plist-get media :type) "photo")
-    (when-let* ((url (plist-get media :url))
-                ((stringp url))
-                ((not (string-empty-p url))))
-      (chirp-media-prefetch-file (chirp-media--photo-thumbnail-url url)
-                                 "media" "jpg"
-                                 (chirp-media--prefetch-callback buffer))))
-   ((chirp-media-video-like-p media)
-    (chirp-media-prefetch-video-thumbnail media buffer))))
+  (cond ((equal (plist-get media :type) "photo")
+         (chirp-media-prefetch-file (chirp-media--photo-thumbnail-url (plist-get media :url)) "media" "jpg" buffer))
+        ((chirp-media-video-like-p media) (chirp-media-prefetch-video-thumbnail media buffer))))
 
 (defun chirp-media-tweet-link-card (tweet)
   "Return the website card to display for TWEET."
@@ -680,9 +678,9 @@ Set QUOTED to non-nil for an embedded post."
         (dolist (item (if notification (seq-take media 1) media))
           (chirp-media-prefetch-media item buffer)))
       (when-let* ((cover (plist-get tweet :article-cover-url)))
-        (chirp-media-prefetch-file cover "media" "jpg" (chirp-media--prefetch-callback buffer)))
+        (chirp-media-prefetch-file cover "media" "jpg" buffer))
       (when-let* ((image (plist-get (chirp-media-tweet-link-card tweet) :image-url)))
-        (chirp-media-prefetch-file image "media" "jpg" (chirp-media--prefetch-callback buffer)))))
+        (chirp-media-prefetch-file image "media" "jpg" buffer))))
   (when-let* ((quote (plist-get tweet :quoted-tweet))
               ((not (chirp-post-deleted-p quote))))
     (chirp-media-prefetch-tweet quote buffer t)))
@@ -701,9 +699,8 @@ Set QUOTED to non-nil for an embedded post."
 
 (defun chirp-media-prefetch-user (user buffer)
   "Prefetch list-view assets for USER in BUFFER."
-  (when (chirp-media--prefetch-enabled-p)
-    (when chirp-show-avatars
-      (chirp-media-prefetch-avatar (plist-get user :avatar-url) buffer))))
+  (when chirp-show-avatars
+    (chirp-media-prefetch-avatar (plist-get user :avatar-url) buffer)))
 
 (defun chirp-media--scaled-image (file max-width max-height)
   "Create a FILE image descriptor constrained by MAX-WIDTH and MAX-HEIGHT."

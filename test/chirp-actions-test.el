@@ -877,7 +877,7 @@ Return `(COMPOSE SOURCE FOREIGN)'."
   (save-window-excursion
     (with-temp-buffer
       (switch-to-buffer (current-buffer))
-      (let ((origin (current-buffer)) confirm writes opened)
+      (let ((origin (current-buffer)) confirm writes opened late)
         (cl-letf (((symbol-function 'chirp-x-session-key) (lambda () 'account))
                   ((symbol-function 'chirp-timeline-select-list)
                    (lambda (ok owned id)
@@ -920,7 +920,14 @@ Return `(COMPOSE SOURCE FOREIGN)'."
                   (execute-kbd-macro (kbd "x d"))
                   (should-not writes)
                   (setq confirm t)
+                  (cl-letf (((symbol-function 'chirp-backend-list-users)
+                             (lambda (_ _ ok &rest _) (setq late ok))))
+                    (chirp-refresh))
                   (execute-kbd-macro (kbd "x d"))
+                  (should-not (string-search "@alice" (buffer-string)))
+                  (funcall late '((:kind user :name "Alice" :handle "alice")
+                                  (:kind user :name "Bob" :handle "bob")) nil)
+                  (should (string-search "@bob" (buffer-string)))
                   (should-not (string-search "@alice" (buffer-string)))
                   (should (equal writes '(("list-remove-member" "41" (("screen_name" . "alice")))))))
               (kill-buffer))))))))

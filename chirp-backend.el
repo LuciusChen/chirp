@@ -1211,29 +1211,21 @@ MAX-RESULTS sets the page size and CURSOR selects the next page."
    'likes handle (apply-partially #'chirp-backend--saved-page :liked-p callback)
    errback (or max-results chirp-default-max-results) cursor))
 
+(defun chirp-backend-list-fields (data)
+  "Return the list fields present in DATA from a read or a partial update."
+  (cl-loop for keys in '(("name") ("description") ("mode") ("sources")
+                         ("memberCount" "member_count") ("subscriberCount" "subscriber_count"))
+           for value = (apply #'chirp-get data keys)
+           when value collect (cons (car keys) value)))
+
 (defun chirp-backend--normalize-list-info (item source)
   "Normalize X list ITEM tagged with SOURCE, or return nil."
-  (when-let* ((id (chirp-first-nonblank
-                   (chirp-get item "id_str" "id"))))
-    (let ((owner (chirp-get item "user")))
-      `(("id" . ,id)
-        ("name" . ,(or (chirp-get item "name") id))
-        ("slug" . ,(or (chirp-get item "slug") ""))
-        ("description" . ,(or (chirp-get item "description") ""))
-        ("mode" . ,(or (chirp-get item "mode") ""))
-        ("memberCount" . ,(chirp-get item "member_count"))
-        ("subscriberCount" . ,(chirp-get item "subscriber_count"))
-        ("uri" . ,(or (chirp-get item "uri") ""))
-        ("fullName" . ,(or (chirp-get item "full_name") ""))
-        ("owner" . (("name" . ,(or (chirp-get owner "name") ""))
-                    ("screenName" . ,(or (chirp-get owner "screen_name") ""))
-                    ("profileImageUrl" .
-                     ,(or (chirp-get owner "profile_image_url_https"
-                                     "profile_image_url")
-                          ""))))
-        ("following" . ,(chirp-boolean-value
-                         (chirp-get item "following")))
-        ("sources" . (,source))))))
+  (when-let* ((id (chirp-first-nonblank (chirp-get item "id_str" "id"))))
+    `(("id" . ,id)
+      ("sources" . (,source))
+      ("owner" . (("screenName" . ,(chirp-get-in item '("user" "screen_name")))))
+      ,@(chirp-backend-list-fields item)
+      ,@(unless (chirp-get item "name") `(("name" . ,id))))))
 
 (defun chirp-backend--request-list-collection
     (endpoint source user-id callback errback
@@ -1247,21 +1239,15 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
     (chirp-x-api-request
      'web (format "1.1/lists/%s.json" endpoint)
      (lambda (payload)
-       (let* ((items
-               (delq nil
-                     (mapcar (lambda (item)
-                               (chirp-backend--normalize-list-info item source))
-                             (chirp-get payload "lists"))))
-              (all-items (append accumulated items))
+       (let* ((items (cl-loop for item in (chirp-get payload "lists")
+                              for info = (chirp-backend--normalize-list-info item source)
+                              when info collect info))
+              (all (append accumulated items))
               (next (chirp-get payload "next_cursor_str" "next_cursor")))
-         (if (and next
-                  (not (equal (format "%s" next) "0"))
-                  (not (equal (format "%s" next) cursor))
-                  (< page 19))
-             (chirp-backend--request-list-collection
-              endpoint source user-id callback errback
-              (format "%s" next) (1+ page) all-items)
-           (funcall callback all-items))))
+         (when next (setq next (format "%s" next)))
+         (if (and next (not (member next (list "0" cursor))) (< page 19))
+             (chirp-backend--request-list-collection endpoint source user-id callback errback next (1+ page) all)
+           (funcall callback all))))
      :query `(("user_id" . ,user-id)
               ("count" . 1000)
               ("cursor" . ,cursor))
@@ -1288,12 +1274,13 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
                          (let ((by-id (make-hash-table :test #'equal)) result)
                            (dolist (item (append owned subscribed))
                              (let* ((id (chirp-get item "id"))
-                                    (existing (and id (gethash id by-id))))
+                                    (existing (gethash id by-id)))
                                (if existing
                                    (setcdr (assoc-string "sources" existing t)
                                            (delete-dups (append (chirp-get existing "sources")
                                                                 (chirp-get item "sources"))))
-                                 (when id (puthash id item by-id) (push item result)))))
+                                 (puthash id item by-id)
+                                 (push item result))))
                            (funcall success (nreverse result) nil)))))
                    (fail (reason)
                      (push reason failures)

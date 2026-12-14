@@ -172,6 +172,54 @@ INITIAL-BUFFERS and INITIAL-PROCESSES record pre-test snapshots."
   (base64-decode-string "R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")
   "A complete one-pixel GIF for media fixtures.")
 
+(defun chirp-test--http-server-filter (files proc chunk)
+  "Serve HTTP GET requests for FILES on loopback client PROC with CHUNK."
+  (let ((buf (concat (or (process-get proc 'chirp-req) "") chunk)))
+    (while (string-match "\r\n\r\n" buf)
+      (let* ((header (substring buf 0 (match-beginning 0)))
+             (rest (substring buf (match-end 0)))
+             (path (and (string-match "\\`GET /\\([^ ?\r\n]*\\) HTTP/" header)
+                        (match-string 1 header)))
+             (body (cdr (assoc path files)))
+             (result (if (functionp body) (funcall body) body))
+             (data (if (stringp result) result ""))
+             (status (if (stringp result) "200 OK" (format "%d Error" (or result 404))))
+             (response (format "HTTP/1.1 %s\r\nContent-Length: %d\r\n\r\n%s"
+                               status (string-bytes data) data)))
+        (setq buf rest)
+        (when (process-live-p proc)
+          (ignore-errors (process-send-string proc response)))))
+    (process-put proc 'chirp-req buf)))
+
+(defun chirp-test-with-media-server (files fn)
+  "Run FN with a loopback URL serving FILES to Chirp's curl downloader."
+  (let ((chirp-media-prefetch-command (executable-find "curl"))
+        (process-environment (append '("NO_PROXY=127.0.0.1" "no_proxy=127.0.0.1") process-environment))
+        server clients port)
+    (unless chirp-media-prefetch-command (ert-skip "curl unavailable"))
+    (unwind-protect
+        (progn
+          (condition-case err
+              (progn
+                (setq server (make-network-process
+                              :name "chirp-test-http" :server t :host "127.0.0.1" :service 0
+                              :family 'ipv4 :coding 'binary :noquery t
+                              :log (lambda (_ client _) (push client clients))
+                              :filter (apply-partially #'chirp-test--http-server-filter files))
+                      port (process-contact server :service))
+                (delete-process (make-network-process :name "chirp-test-probe" :host "127.0.0.1"
+                                                      :service port :family 'ipv4 :noquery t)))
+            (file-error (ert-skip (error-message-string err))))
+          (cl-letf (((symbol-function 'display-images-p) #'always))
+            (funcall fn (format "http://127.0.0.1:%d" port))))
+      (dolist (proc (cons server clients))
+        (when (and proc (process-live-p proc)) (delete-process proc))))))
+
+(defmacro chirp-test-wait-for (condition)
+  "Process asynchronous events until CONDITION holds, failing on timeout."
+  `(with-timeout (6 (ert-fail '(timeout ,condition)))
+     (while (not ,condition) (accept-process-output nil 0.02))))
+
 (defun chirp-test-make-tweet (&rest props)
   "Return a normalized tweet plist with defaults overridden by PROPS."
   (let ((tweet (list :kind 'tweet

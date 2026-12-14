@@ -182,12 +182,14 @@
     (if (eq mode 'posts) base
       (format "%s · %s" base (capitalize (symbol-name mode))))))
 
+(defun chirp-profile-user-list-title (kind name)
+  "Return the user list title for KIND and NAME."
+  (format "%s: %s" (pcase kind ('following "Following") ('members "Members") (_ "Followers")) name))
+
 (defun chirp-profile-open-user-list (kind target &optional buffer item)
   "Open users of KIND for TARGET in BUFFER.  ITEM describes an X list."
   (let* ((id (string-remove-prefix "@" target))
-         (title (format "%s: %s"
-                        (pcase kind ('following "Following") ('members "Members") (_ "Followers"))
-                        (or (chirp-get item "name") (concat "@" id))))
+         (title (chirp-profile-user-list-title kind (or (chirp-get item "name" "id") (concat "@" id))))
          (buffer (or buffer (chirp-buffer)))
          (refresh (lambda ()
                     (unless item (chirp-backend-invalidate-user id))

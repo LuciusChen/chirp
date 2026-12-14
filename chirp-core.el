@@ -949,6 +949,11 @@ DELETED-P identifies rows whose post has been deleted."
              (setq loading t)
              (when cursor (chirp-set-status buffer "Loading more…"))
              (funcall fetch #'receive #'fail cursor))))
+      ;; A removal from the still-visible page also applies to the pending refresh.
+      (with-current-buffer buffer
+        (when (and (eq (car-safe kind) 'members) (equal kind chirp--timeline-kind) chirp--remove-row-function)
+          (add-function :before (local 'chirp--remove-row-function)
+                        (lambda (id) (puthash id t seen)) '((name . chirp-pending-removal)))))
       (load-page))))
 
 (defun chirp-redraw-preserving-position (redraw &optional update-overlay)

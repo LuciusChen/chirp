@@ -365,20 +365,18 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
   (when (and success chirp-show-avatars)
     (walk-windows
      (lambda (win)
-       (with-current-buffer (window-buffer win)
-         (let ((pos (window-start win)) (end (window-end win)))
-           (while (< pos end)
-             (let ((next (next-single-property-change pos 'chirp-mention-avatar nil end)))
-               (when-let* (((equal path (get-text-property pos 'chirp-mention-avatar)))
-                           (size (get-text-property pos 'chirp-avatar-size))
-                           (image (chirp-media-avatar-file-image path size)))
-                 (with-silent-modifications
-                   (put-text-property pos next 'display image)))
-               (setq pos next))))))
+       (chirp-media-map-visible-property
+        win 'chirp-mention-avatar
+        (lambda (file start end)
+          (when-let* (((equal file path))
+                      (size (get-text-property start 'chirp-avatar-size))
+                      (image (chirp-media-avatar-file-image path size)))
+            (with-silent-modifications
+              (put-text-property start end 'display image))))))
      'nomini 'visible)))
 
-(defun chirp-compose--mention-avatar (url)
-  "Return the avatar for URL beside the completion's display name."
+(defun chirp-compose--mention-avatar (url requested)
+  "Return the avatar for URL, sharing REQUESTED paths within one completion."
   (when-let* (url (limit (chirp-render--author-avatar-size)))
     (let* ((size (min limit (frame-char-height) (* 2 (frame-char-width))))
            (chirp-media-render-from-cache-only t)
@@ -386,27 +384,28 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
       (concat (if image (propertize "  " 'display image)
                 (propertize "  " 'display `(space :width (,size)) 'chirp-avatar-size size
                             'chirp-mention-avatar
-                            (chirp-media-prefetch-file url "avatars" "jpg" #'chirp-compose--avatar-ready)))
+                            (with-memoization (gethash url requested)
+                              (chirp-media-prefetch-file url "avatars" "jpg" #'chirp-compose--avatar-ready))))
               " "))))
 
-(defun chirp-compose--mention-affix (handle row)
-  "Format HANDLE with ROW's avatar and display name in the right column."
+(defun chirp-compose--mention-affix (handle row requested)
+  "Format HANDLE with ROW's name and avatar using REQUESTED paths."
   (let ((label (copy-sequence handle)))
     (add-face-text-property 0 (length label) '(:weight normal) nil label)
     (list label "@"
           (when row
-            (concat "  " (chirp-compose--mention-avatar (nth 2 row))
+            (concat "  " (chirp-compose--mention-avatar (nth 2 row) requested)
                     (propertize (cadr row) 'face '(:inherit chirp-author-face :weight normal)))))))
 
-(defun chirp-compose--mention-table (entry)
-  "Complete to a handle in ENTRY by account name or handle."
+(defun chirp-compose--mention-table (entry requested)
+  "Complete by name or handle in ENTRY, tracking REQUESTED avatars until dismissal."
   (lambda (input pred action)
     (pcase action
       ('metadata `(metadata (category . chirp-mention) (display-sort-function . identity)
                             (affixation-function
                              . ,(lambda (cands)
                                   (cl-loop for handle in cands for row = (assoc-string handle (cadr entry) t)
-                                           collect (chirp-compose--mention-affix handle row))))))
+                                           collect (chirp-compose--mention-affix handle row requested))))))
       ((or 'nil 't 'lambda)
        ;; A frontend keeps its table as the user types or backspaces.
        (when-let* ((query (chirp-compose--mention-query))
@@ -430,7 +429,8 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
   (when-let* ((query (chirp-compose--mention-query))
               (entry (if entry (and (equal query (car entry)) entry)
                        (chirp-compose--mention-entry query))))
-    (list (- (point) (length query)) (point) (chirp-compose--mention-table entry)
+    (list (- (point) (length query)) (point)
+          (chirp-compose--mention-table entry (make-hash-table :test #'equal))
           :exclusive 'no)))
 
 (defun chirp-compose--post-text (tweet)

@@ -509,12 +509,13 @@ requests a specific pagination page.  MANUAL allows reuse of a prefetched head."
     (cl-flet ((open (view)
                 (chirp-timeline--open kind :buffer view)
                 (when resolve
-                  (let ((session (chirp-x-session-key)))
+                  (let ((session (chirp-x-session-key)) (initial (copy-tree (cadr kind))))
                     (chirp-backend-list-info
                      id (lambda (info)
                           (when (and (buffer-live-p view) (equal session (chirp-x-session-key))
                                      (eq kind (buffer-local-value 'chirp--timeline-kind view)))
-                            (chirp-timeline-update-list id info)))
+                            ;; A write may have completed while metadata was in flight.
+                            (chirp-timeline-update-list id (append (seq-difference (cadr kind) initial) info))))
                      #'ignore)))))
       (if buffer (open buffer)
         (chirp-visit-view (cond (listp (list 'list id))
@@ -658,7 +659,7 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
                (t (let ((choices
                          (mapcar
                           (lambda (i)
-                            (let* ((name (or (chirp-get i "name" "fullName" "id")))
+                            (let* ((name (chirp-get i "name" "id"))
                                    (owner (chirp-get-in i '("owner" "screenName")))
                                    (mode (chirp-get i "mode"))
                                    (sources (chirp-get i "sources"))
@@ -685,23 +686,25 @@ When ID is given, select that list directly.  Quitting cancels the interaction."
 (defun chirp-timeline-update-list (id data &optional membership)
   "Update open views for list ID from DATA.
 MEMBERSHIP is the removed handle, or t when a member was added."
+  (setq data (chirp-backend-list-fields data))
   (chirp-map-session-views
    (chirp-x-session-key)
    (lambda (buffer)
      (when-let* (((memq (car-safe chirp--timeline-kind) '(list members subscribers)))
                  (item (cadr chirp--timeline-kind))
                  ((equal (chirp-get item "id") id)))
-       (pcase-dolist (`(,field . ,raw) '(("name" . "name") ("mode" . "mode")
-                                        ("description" . "description") ("memberCount" . "member_count")
-                                        ("subscriberCount" . "subscriber_count") ("sources" . "sources")))
-         (when-let* ((value (chirp-get data raw field)))
-           (setf (alist-get field item nil nil #'equal) value)))
-       (setf (cadr chirp--timeline-kind) item)
+       (dolist (field data)
+         (if-let* ((cell (assoc (car field) item)))
+             (setcdr cell (cdr field))
+           (nconc item (list (copy-tree field)))))
        (setq chirp--view-title
-             (pcase (car chirp--timeline-kind)
-               ('list (chirp-timeline--title chirp--timeline-kind))
-               (kind (format "%s: %s" (if (eq kind 'members) "Members" "Followers")
-                             (chirp-get item "name")))))
+             (if (eq (car chirp--timeline-kind) 'list)
+                 (chirp-timeline--title chirp--timeline-kind)
+               (chirp-profile-user-list-title (car chirp--timeline-kind) (chirp-get item "name" "id"))))
+       (when (and membership chirp-timeline--preview)
+         (let ((waiting (chirp-timeline--preview-waiter chirp-timeline--preview)))
+           (setq chirp-timeline--preview nil)
+           (when waiting (chirp-refresh))))
        (chirp--apply-buffer-name buffer chirp--view-title)
        (when (and membership (eq (car chirp--timeline-kind) 'members))
          (if (and (stringp membership) chirp--remove-row-function)
