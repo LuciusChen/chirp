@@ -556,9 +556,9 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
                                (<= (car bounds) (point) (cdr bounds))))))
      #'chirp-actions--show-error)))
 
-(defun chirp-actions--tweet-at-point (&optional listed)
-  "Return the tweet at point, using the enclosing entry when LISTED is non-nil."
-  (let ((entry (if listed (chirp--text-property-at-point 'chirp-entry-item)
+(defun chirp-actions--tweet-at-point (&optional outer)
+  "Return the tweet at point, using the enclosing entry when OUTER is non-nil."
+  (let ((entry (if outer (chirp--text-property-at-point 'chirp-entry-item)
                  (chirp-entry-at-point))))
     (if (eq (plist-get entry :kind) 'tweet)
         entry
@@ -678,7 +678,7 @@ when the request succeeds."
 
 Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
   (let* ((listed (chirp-actions--listed-state-p state-key))
-         (tweet (chirp-actions--tweet-at-point listed))
+         (tweet (chirp-actions--tweet-at-point (or listed (eq state-key :liked-p))))
          (id (or (plist-get tweet :id) (user-error "Current tweet has no id")))
          (next-state (not (or listed (chirp-boolean-value (plist-get tweet state-key)))))
          (command (if next-state command-on command-off))
@@ -686,7 +686,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
     (chirp-actions--set-state id state-key command count-key next-state success-message)))
 
 (defun chirp-toggle-like-at-point ()
-  "Toggle like state for the tweet at point."
+  "Toggle a like on the enclosing post, even when point is inside a quote."
   (interactive)
   (chirp-actions--toggle-state
    :liked-p
@@ -1699,10 +1699,10 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
 (add-hook 'chirp-view-mode-hook #'chirp-actions--watch-translations)
 (add-hook 'chirp--after-render-hook #'chirp-actions--schedule-translation)
 
-(defun chirp-actions--tweet-entry-p (&optional listed)
+(defun chirp-actions--tweet-entry-p (&optional outer)
   "Return non-nil when point is on a tweet entry.
-When LISTED is non-nil, check the enclosing entry instead of a quote."
-  (let ((entry (if listed (chirp--text-property-at-point 'chirp-entry-item)
+When OUTER is non-nil, check the enclosing entry instead of a quote."
+  (let ((entry (if outer (chirp--text-property-at-point 'chirp-entry-item)
                  (chirp-entry-at-point))))
     (eq (plist-get entry :kind) 'tweet)))
 
@@ -1747,9 +1747,9 @@ When LISTED is non-nil, check the enclosing entry instead of a quote."
     ("Q" "Quote" chirp-quote-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'quote))))
     ("l" chirp-toggle-like-at-point
-     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p (chirp-actions--listed-state-p :liked-p))))
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p t)))
      :description (lambda () (if (or (chirp-actions--listed-state-p :liked-p)
-                                     (plist-get (chirp-entry-at-point) :liked-p))
+                                     (plist-get (chirp--text-property-at-point 'chirp-entry-item) :liked-p))
                                  "Unlike" "Like")))
     ("R" chirp-toggle-retweet-at-point
      :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'retweet)))
