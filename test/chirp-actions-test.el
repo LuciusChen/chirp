@@ -891,6 +891,9 @@ Return `(COMPOSE SOURCE FOREIGN)'."
                    (lambda (args ok &rest _) (push args writes) (funcall ok nil nil))))
           (setq chirp--timeline-kind '(list "41" "Art"))
           (call-interactively #'chirp-edit-list)
+          (with-current-buffer " *transient*"
+            (should (string-match-p "Art · Private" (buffer-string)))
+            (should (string-match-p "Make public" (buffer-string))))
           (execute-kbd-macro "v")
           (should-not writes)
           (setq confirm t)

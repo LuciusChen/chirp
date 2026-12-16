@@ -16,6 +16,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 - Press `t` on a profile card to show the translated bio below the original.
 
+- Chirp now requires Transient 0.7.0 or later for list menus. Emacs 30 includes a compatible version.
+
 ## 0.2.0 — 2026-12-07
 
 ### Breaking Changes
