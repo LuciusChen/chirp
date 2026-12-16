@@ -6,7 +6,7 @@
 ;; Author: Lucius Chen <chenyh572@gmail.com>
 ;; Assisted-by: OpenAI Codex:gpt-6.2
 ;; Maintainer: Lucius Chen <chenyh572@gmail.com>
-;; Version: 0.2.0
+;; Version: 0.3.0
 ;; Package-Requires: ((emacs "29.1") (transient "0.7.0"))
 ;; Keywords: convenience, comm
 ;; URL: https://github.com/LuciusChen/chirp

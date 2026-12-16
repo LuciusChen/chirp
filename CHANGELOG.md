@@ -4,19 +4,33 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
-- Reuse connections across media chunks. Show video progress in the mode line and identify the failed chunk if an upload stalls.
-- Use `x g e` to manage an X list, browse its members and followers, or remove a member with `x d` in the member view.
+## 0.3.0 — 2026-12-16
 
-- Preview profiles with `SPC` or mouse hover in graphical Emacs.
-- Open photos asynchronously and retry missing visible thumbnails on timeline refresh.
-- Show X’s unread notification count in the mode line.
+### Breaking Changes
 
-- Press `C-c /` in a post, reply, or quote draft to split it into a thread.
-- Open X articles in post details with a click or `RET`. Timelines show the article preview.
+- Chirp now requires Transient 0.7.0 or later for list menus. If you use Emacs 29, update Transient before upgrading Chirp. Emacs 30 includes a compatible version.
+- Start a thread with `c` (formerly `x n`). Use `C-c /` (formerly `C-c C-n`) at the end of a post to add the next one. For custom bindings, replace `chirp-compose-thread` with `chirp-compose-post` and `chirp-compose-add-post` with `chirp-compose-split-post`.
 
-- Press `t` on a profile card to show the translated bio below the original.
+### Added
 
-- Chirp now requires Transient 0.7.0 or later for list menus. Emacs 30 includes a compatible version.
+- Manage your lists with `x g e`. Rename a list, edit its description, change its visibility, or delete it. Open Members or Followers from a list heading. In Members, press `x d` to remove someone from a list you own.
+- In graphical Emacs, preview a profile with `SPC` or by hovering over a name or handle. Press `t` on a profile to translate the bio.
+- Open an X article from its timeline preview with a click or `RET` to read it in post details.
+- Track video uploads in the mode line. Search `*Messages*` for `Chirp video` to see how long each stage took.
+
+### Changed
+
+- Turn any post, reply, or quote draft into a thread. Press `C-c /` to split a long post at natural breaks or a shorter one at point. Mention completions now show avatars beside display names.
+- Refresh For You with `g` to put new posts at the top and keep existing posts in order. Following now uses the full page returned by X and filters out duplicates.
+- Show X’s unread count in the mode line and limit desktop alerts to unread activity. The default notification check interval is now 60 seconds, down from five minutes.
+- Reuse connections across media upload chunks and report which chunk failed if an upload stalls.
+- Load full-size photos in the background and open the viewer when ready. Use word motion to move between thumbnails.
+
+### Fixed
+
+- Restore replies and other write actions after X changed how its web client loads transaction IDs.
+- Retry visible thumbnails automatically after temporary download failures.
+- Open the quoted author’s profile with `RET` on their name or handle. Liking a post with point inside a quote now targets the enclosing post.
 
 ## 0.2.0 — 2026-12-07
 
