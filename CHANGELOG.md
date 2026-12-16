@@ -4,8 +4,6 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 
 ## Unreleased
 
-- List menus now require Transient 0.7.0 or later. Emacs 30 ships with a compatible version.
-
 - Use `x g e` to manage an X list, browse its members and followers, or remove a member with `x d` in the member view.
 
 - Preview profiles with `SPC` or mouse hover in graphical Emacs.
@@ -16,6 +14,8 @@ This file records user-visible Chirp changes from 2026-08-01 onward. Earlier his
 - Open X articles in post details with a click or `RET`. Timelines show the article preview.
 
 - Press `t` on a profile card to show the translated bio below the original.
+
+- Chirp now requires Transient 0.7.0 or later for list menus. Emacs 30 includes a compatible version.
 
 ## 0.2.0 — 2026-12-07
 
