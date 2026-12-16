@@ -1544,7 +1544,7 @@ Optional SCRIPT overrides the inline runtime script."
     (make-directory chirp-cache-directory t)
     (write-region "png" nil file nil 'silent)
     (cl-letf (((symbol-function 'chirp-backend--upload-compose-media)
-               (lambda (_ ok _) (setq uploaded t) (funcall ok '("7"))))
+               (lambda (_ ok &rest _) (setq uploaded t) (funcall ok '("7"))))
               ((symbol-function 'chirp-x-graphql-request)
                (lambda (op _ _ &rest _) (setq operation (plist-get op :name)))))
       (dolist (case '(("" t "CreateTweet") ("" nil nil) (25000 t "CreateNoteTweet") (25001 t nil)))
@@ -1615,7 +1615,7 @@ Optional SCRIPT overrides the inline runtime script."
                    `((,gif nil "image/gif") (,clip nil "video/mp4")
                      (,clip "video/mp4" "video/mp4") (,clip "video/quicktime" "video/quicktime")
                      (,clip "public.mpeg-4" "video/mp4")))
-      (let ((states '("pending" "succeeded")) chunks vars draft)
+      (let ((states '("pending" "succeeded")) chunks vars draft source)
         (cl-letf (((symbol-function 'process-file)
                    (lambda (program _in out _display &rest args)
                      (should (equal program "/usr/bin/osascript"))
@@ -1628,13 +1628,17 @@ Optional SCRIPT overrides the inline runtime script."
                   ((symbol-function 'run-at-time) (lambda (_ _ fn &rest args) (apply fn args)))
                   ((symbol-function 'chirp-x--signed-request)
                    (lambda (url method ok &rest options)
-                     (let ((data (plist-get options :data)))
+                     (let ((data (plist-get options :data))
+                           (progress (buffer-local-value 'chirp--send-progress source)))
+                       (when (equal file gif) (should-not progress))
                        (cond
                         ((string-suffix-p "/CreateTweet" url)
+                         (unless (equal file gif) (should (string-search "Publishing" progress)))
                          (should-not states)
                          (setq vars (chirp-get (json-parse-string data :object-type 'alist) "variables"))
                          (funcall ok '((data (create_tweet (tweet_results (result (rest_id . "42"))))))))
                         ((eq method 'get)
+                         (unless (equal file gif) (should (string-search "Processing video" progress)))
                          (should (string-search "command=STATUS" url))
                          (funcall ok `((processing_info (state . ,(pop states))))))
                         ((string-prefix-p "command=INIT" data)
@@ -1650,6 +1654,8 @@ Optional SCRIPT overrides the inline runtime script."
                                           (buffer-string))))
                          (funcall ok '((processing_info (state . "in_progress")))))
                         (t
+                         (unless (equal file gif)
+                           (should (string-search (if chunks "Uploading video" "(0%)") progress)))
                          (let* ((header "Content-Type: application/octet-stream\r\n\r\n")
                                 (start (+ (string-search header data) (length header)))
                                 (boundary (substring data 0 (string-search "\r\n" data))))
@@ -1659,6 +1665,7 @@ Optional SCRIPT overrides the inline runtime script."
           (save-window-excursion
             (switch-to-buffer (get-buffer-create " *chirp-test-feed*"))
             (chirp-view-mode)
+            (setq source (current-buffer))
             (execute-kbd-macro "c")
             (setq draft (current-buffer))
             (let ((system-type 'darwin))
@@ -1668,6 +1675,7 @@ Optional SCRIPT overrides the inline runtime script."
           (should (equal (chirp-get vars "tweet_text") "Attached"))
           (should (equal (chirp-get (aref (chirp-get-in vars '("media" "media_entities")) 0)
                                     "media_id") "99"))
+          (should-not (buffer-local-value 'chirp--send-progress source))
           (should-not (buffer-live-p draft))
           (should (file-exists-p file)))))))
 
@@ -1705,19 +1713,27 @@ Optional SCRIPT overrides the inline runtime script."
     (should (string-search "exceeds 32 bytes"
                            (cadr (chirp-backend-test--request-result
                                   'get 200 (json-encode (make-string 48 ?a)))))))
-  ;; GET vs POST timeouts report different outcome certainty.
-  (let ((creds '(:auth-token "a" :ct0 "c" :bearer-token "b"))
-        get-err post-err)
-    (cl-letf (((symbol-function 'url-retrieve)
-               (lambda (_url _cb &rest _) (generate-new-buffer " *chirp-hang*")))
-              ((symbol-function 'run-at-time)
-               (lambda (_secs _rep fn &rest args) (apply fn args) nil)))
-      (chirp-x--request "https://x.com/i/api/graphql/qid/Op" 'get #'ignore
-                        :credentials creds :errback (lambda (m) (setq get-err m)))
-      (chirp-x--request "https://x.com/i/api/graphql/qid/Op" 'post #'ignore
-                        :credentials creds :errback (lambda (m) (setq post-err m))))
-    (should (equal get-err "X request timed out"))
-    (should (string-match-p "unknown" post-err))))
+  ;; Only a timed-out mutation can leave the post's outcome uncertain.
+  (pcase-dolist (`(,method ,url ,keepalive ,uncertain)
+                 '((get "https://x.com/i/api/graphql/qid/Op" t nil)
+                   (post "https://x.com/i/api/graphql/qid/Op" nil t)
+                   (post "https://upload.x.com/i/media/upload.json" t nil)))
+    (let ((url-http-attempt-keepalives t) response failure)
+      (cl-letf (((symbol-function 'url-retrieve)
+                 (lambda (&rest _)
+                   (should (eq url-http-attempt-keepalives keepalive))
+                   (setq response (generate-new-buffer " *chirp-hang*"))))
+                ((symbol-function 'run-at-time)
+                 (lambda (_secs _rep fn &rest args)
+                   (when (eq method 'post)
+                     (should (buffer-local-value 'url-http-no-retry response)))
+                   (apply fn args) nil)))
+        (chirp-x--request url method #'ert-fail
+                          :credentials '(:auth-token "a" :ct0 "c" :bearer-token "b")
+                          :errback (lambda (reason) (setq failure reason))))
+      (should-not (buffer-live-p response))
+      (should (string-search "timed out" failure))
+      (should (eq uncertain (and (string-search "outcome is unknown" failure) t))))))
 
 (ert-deftest chirp-end-to-end-timeline-render-and-incremental-like ()
   "Raw GraphQL JSON should flow through backend, timeline, render, and incremental like."

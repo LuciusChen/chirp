@@ -136,7 +136,7 @@ Any draft (`c`, `r`, or `Q`) can become a thread. Press `C-c /` to split a post 
 | `C-c C-v` | Use `chirp-compose-paste-media` to paste a clipboard image, video data on macOS, or a media file copied in Finder, Explorer, or a Linux file manager. On Wayland this uses `wl-paste`, and on X11 it uses `xclip`. |
 | `M-TAB` (also `TAB` with `tab-always-indent` set to `complete`) | After `@` and two characters, match visible authors first and search X by name or handle, including accounts you don’t follow. Each row shows the account’s display name. Select a row to insert its `@handle`. X results are cached for five minutes across drafts. |
 | `C-c C-l` | On an `@handle`, choose a post by that account, newest first. The list shows short excerpts. Toggle the highlighted post’s full text with `C-c C-p`. Selecting a post replaces the mention with its URL. |
-| `C-c C-c` | Send in the background. From a Chirp view, `x v` opens the confirmed post. |
+| `C-c C-c` | Send in the background. For videos, the mode line shows progress. Search `*Messages*` for `Chirp video` to see stage timings. From a Chirp view, `x v` opens the confirmed post. |
 | `C-c C-o` | Open your profile to check whether a post appeared before retrying. |
 | `C-c C-k` | Cancel the draft. Chirp asks before discarding text or attachments. |
 

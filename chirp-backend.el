@@ -542,9 +542,10 @@ TARGET-HANDLE formats quote attachment URLs with the author's handle."
       (push '("disallowed_reply_options" . nil) variables))
     variables))
 
-(defun chirp-backend--upload-compose-media (files callback errback)
+(defun chirp-backend--upload-compose-media (files callback errback progress)
   "Upload FILES sequentially and call CALLBACK with their media IDs.
 
+Forward PROGRESS to each upload.
 ERRBACK receives the first failure, including a session change during upload."
   (let ((session (and files (chirp-x-session-key))))
     (cl-labels ((upload (remaining ids)
@@ -556,18 +557,19 @@ ERRBACK receives the first failure, including a session change during upload."
                        (if (equal session (chirp-x-session-key))
                            (upload (cdr remaining) (cons id ids))
                          (funcall errback "X session changed during media upload")))
-                     :errback errback))))
+                     :errback errback :progress progress))))
       (upload files nil))))
 
 (cl-defun chirp-backend-compose
-    (&key kind text target-id target-handle attachments callback errback)
+    (&key kind text target-id target-handle attachments callback errback progress)
   "Publish a KIND draft containing TEXT and ATTACHMENTS through X.
 
 KIND is `post', `reply', or `quote'.  TARGET-ID is required for replies and
 quotes; optional TARGET-HANDLE sets the author path on quote URLs.  CALLBACK
 receives a plist containing the created tweet ID and the raw GraphQL envelope.
 ERRBACK receives upload or create failures.  Create and upload mutations are
-never retried automatically."
+never retried automatically.  PROGRESS receives `chirp-x-upload-media'
+updates and the `publish' stage before post creation."
   (unless (functionp callback)
     (error "Compose callback is not callable"))
   (let ((error-fn (or errback (lambda (message) (message "%s" message)))))
@@ -597,6 +599,7 @@ never retried automatically."
                       (variables (chirp-backend--compose-variables
                                   kind text (and target-id (format "%s" target-id))
                                   media-ids note-tweet-p target-handle)))
+                 (when progress (funcall progress 'publish))
                  (chirp-x-graphql-request
                   (chirp-backend--operation (if note-tweet-p 'create-note-tweet 'create-tweet))
                   variables
@@ -606,7 +609,7 @@ never retried automatically."
                       (funcall error-fn (chirp-x-unknown-write-outcome
                                          "X did not return a created tweet ID"))))
                   :errback error-fn)))
-             error-fn)))
+             error-fn progress)))
       (error
        (funcall error-fn (error-message-string err))
        nil))))

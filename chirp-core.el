@@ -216,6 +216,9 @@ commands still work, and displays alt text when X provides it."
 (defvar-local chirp--status-text nil
   "Persistent status text shown for the current Chirp buffer.")
 
+(defvar-local chirp--send-progress nil
+  "Outgoing video progress, independent of timeline loading and paging.")
+
 (defvar-local chirp--status-kind nil
   "Kind of status currently shown for the current Chirp buffer.")
 
@@ -494,6 +497,8 @@ ON-TIMEOUT is called if the request exceeds TIMEOUT seconds."
     (when (and (not finished) (buffer-live-p buffer))
       (with-current-buffer buffer
         (setq-local url-max-redirections 0)
+        ;; A lost response on a reused socket must not replay a write.
+        (when (equal method "POST") (setq-local url-http-no-retry t))
         (unless allow-cache
           (setq-local url-automatic-caching nil)))
       (setq timer
@@ -617,7 +622,7 @@ When the view is no longer active or a minibuffer is open, call ON-INACTIVE."
   ;; Positive line spacing opens visible seams between thumbnail slices.
   (setq-local line-spacing 0)
   (setq-local mode-line-process
-              '((:eval (chirp--mode-line-status-string))))
+              '((:eval (chirp--mode-line-status-string)) chirp--send-progress))
   (add-hook 'post-command-hook #'chirp--update-current-entry-overlay nil t)
   (add-hook 'window-scroll-functions #'chirp--observe-scroll nil t)
   (visual-line-mode 1))

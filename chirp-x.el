@@ -477,15 +477,16 @@ Optional CONTENT-TYPE and TRANSACTION-ID add their corresponding headers."
                      (string-match-p "\\`[1-9][0-9]*\\'" (format "%s" id)))
            return (format "%s" id)))
 
-(defun chirp-x--decode-response (request-status &optional allow-empty method)
+(defun chirp-x--decode-response (request-status &optional allow-empty write-kind)
   "Decode the current X response buffer for REQUEST-STATUS.
 
 When ALLOW-EMPTY is non-nil, accept an empty successful response as an empty
-object.  METHOD identifies writes whose transport outcome can be uncertain.
+object.  WRITE-KIND is `upload' for media, `post' for other writes, and
+nil for reads.  An uncertain upload cannot have published the post.
 Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
   (let* ((http-status (chirp-http-response-status request-status))
          (start (chirp-http-response-body-start
-                 (if (eq method 'post)
+                 (if write-kind
                      chirp-x--write-response-limit
                    chirp-x--read-response-limit)
                  "X response body"))
@@ -511,7 +512,7 @@ Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
                     (chirp-x--graphql-errors payload))
       (chirp-x-transaction-clear-cache))
     (cond
-     ((and (eq method 'post) http-status (<= 200 http-status 299)
+     ((and (eq write-kind 'post) http-status (<= 200 http-status 299)
            (chirp-x-created-tweet-id payload))
       (list :success payload))
      ((or (eq http-status 401)
@@ -530,7 +531,7 @@ Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
              (chirp-x--failure-message
               http-status payload request-status)))
         (list :error
-              (if (and (eq method 'post)
+              (if (and (eq write-kind 'post)
                        (or (null http-status) (= http-status 408) (>= http-status 500)))
                   (chirp-x-unknown-write-outcome message)
                 message))))
@@ -538,11 +539,11 @@ Return either `(:success PAYLOAD)' or `(:error MESSAGE)'."
       (list :success (make-hash-table :test #'equal)))
      ((not payload)
       (list :error
-            (if (eq method 'post)
+            (if (eq write-kind 'post)
                 (chirp-x-unknown-write-outcome "X returned invalid JSON")
               "X returned invalid JSON")))
      ((and (chirp-x--graphql-errors payload)
-           (or (eq method 'post) (not (seq-some #'cdr-safe (chirp-get payload "data")))))
+           (or write-kind (not (seq-some #'cdr-safe (chirp-get payload "data")))))
       (list :error (chirp-x--failure-message nil payload request-status)))
      (t (list :success payload)))))
 
@@ -556,6 +557,9 @@ ALLOW-EMPTY accepts a successful response without a body.  QUERY-P identifies
 read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
   (unless (chirp-x--trusted-url-p url) (error "Invalid X request URL"))
   (let* ((creds (or credentials (chirp-x-credentials)))
+         (write-kind (when (and (eq method 'post) (not query-p))
+                       (if (string-prefix-p (alist-get 'upload chirp-x--rest-base-urls) url)
+                           'upload 'post)))
          ;; Keep method and header bindings strictly unibyte so `url-http-create-request'
          ;; never promotes raw UTF-8 or binary request bytes into multibyte text.
          (verb (pcase method
@@ -573,13 +577,12 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
      :data bytes
      :user-agent chirp-x-user-agent
      :timeout 65
-     :keepalive (eq method 'get)
+     :keepalive (or (eq method 'get) (eq write-kind 'upload))
      :on-response
      (lambda (status)
        (let ((result
               (condition-case err
-                  (chirp-x--decode-response
-                   status allow-empty (unless query-p method))
+                  (chirp-x--decode-response status allow-empty write-kind)
                 (error (list :error (chirp-redact-http-error
                                      (error-message-string err)))))))
          (lambda ()
@@ -591,7 +594,7 @@ read-only POST operations.  CREDENTIALS overrides `chirp-x-credentials'."
      :on-timeout
      (lambda ()
        (funcall (or errback #'chirp--message-error)
-                (if (and (eq method 'post) (not query-p))
+                (if (eq write-kind 'post)
                     (chirp-x-unknown-write-outcome "X request timed out")
                   "X request timed out"))))))
 
@@ -761,12 +764,14 @@ MEDIA-ID identifies the upload and SEGMENT-INDEX is its zero-based part."
            (encode-coding-string (format "\r\n--%s--\r\n" boundary) 'us-ascii))
           (format "multipart/form-data; boundary=%s" boundary))))
 
-(cl-defun chirp-x-upload-media (file callback &key errback)
+(cl-defun chirp-x-upload-media (file callback &key errback progress)
   "Upload media FILE to X and call CALLBACK with its media ID.
 
 JPEG, PNG, and WebP files may be at most 5 MiB; GIF files may be at most 15
 MiB.  ERRBACK receives setup, upload, cancellation, or asynchronous processing
-failures.  No upload mutation is retried automatically."
+failures.  No upload mutation is retried automatically.
+PROGRESS receives `init', `upload' with confirmed and total bytes, or
+`processing' when the last chunk has been acknowledged."
   (unless (functionp callback)
     (error "X media upload callback is not callable"))
   (let ((error-fn (or errback #'chirp--message-error)))
@@ -811,11 +816,14 @@ failures.  No upload mutation is retried automatically."
                    (succeed media-id)))
                (append-segment (media-id offset segment-index)
                  (if (= offset file-size)
-                     (chirp-x--signed-request
-                      upload-url 'post (lambda (payload) (handle-processing media-id payload 0))
-                      :data (chirp-x--urlencode `(("command" . "FINALIZE") ("media_id" . ,media-id)))
-                      :content-type "application/x-www-form-urlencoded"
-                      :credentials credentials :errback #'fail :required t)
+                     (progn
+                       (when progress (funcall progress 'processing))
+                       (chirp-x--signed-request
+                        upload-url 'post (lambda (payload) (handle-processing media-id payload 0))
+                        :data (chirp-x--urlencode `(("command" . "FINALIZE") ("media_id" . ,media-id)))
+                        :content-type "application/x-www-form-urlencoded"
+                        :credentials credentials :errback #'fail :required t))
+                   (when progress (funcall progress 'upload offset file-size))
                    (condition-case err
                        (pcase-let* ((end (min file-size (+ offset chirp-x--upload-chunk-size)))
                                     (chunk (chirp-x--file-bytes file offset end))
@@ -825,8 +833,13 @@ failures.  No upload mutation is retried automatically."
                           upload-url 'post
                           (lambda (_) (append-segment media-id end (1+ segment-index)))
                           :data body :content-type type :allow-empty t
-                          :credentials credentials :errback #'fail :required t))
+                          :credentials credentials :required t
+                          :errback (lambda (reason)
+                                     (fail (format "Media chunk %d/%d · %s" (1+ segment-index)
+                                                   (ceiling file-size chirp-x--upload-chunk-size)
+                                                   reason)))))
                      (file-error (fail (error-message-string err)))))))
+            (when progress (funcall progress 'init))
             (chirp-x--signed-request
              upload-url 'post
              (lambda (payload)

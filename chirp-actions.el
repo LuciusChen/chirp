@@ -967,6 +967,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 (defun chirp-compose--header-line ()
   "Return the header-line string for the current compose buffer."
   (cond
+   (chirp--send-progress (string-replace "%" "%%" chirp--send-progress))
    (chirp-compose-sending (propertize " Sending draft…" 'face 'mode-line-emphasis))
    (chirp-compose--notice (concat " " (propertize chirp-compose--notice 'face 'warning)))
    (t chirp-compose--header-shortcuts)))
@@ -1238,6 +1239,34 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))))
            when (or files (not (string-empty-p text)))
            collect (list text files (copy-marker start))))
 
+(defun chirp-compose--video-progress (draft source)
+  "Return a progress callback for DRAFT and its SOURCE view.
+Call with a nil stage to clear the display and log the timings."
+  (let (stage started timings label)
+    (lambda (next &optional sent total)
+      (unless (eq stage next)
+        (let ((now (float-time)))
+          (when stage
+            (push (format "%s %.1fs" stage (- now started)) timings))
+          (setq stage next started now)))
+      (let ((previous label)
+            (text (pcase stage
+                    ('init "Preparing video")
+                    ('upload (format "Uploading video %.1f/%.1f MiB (%d%%)"
+                                     (/ sent 1048576.0) (/ total 1048576.0)
+                                     (/ (* 100 sent) total)))
+                    ('processing "Processing video")
+                    ('publish "Publishing"))))
+        (setq label (and text (propertize (concat " · " text) 'face 'mode-line-emphasis)))
+        (dolist (buffer (list draft source))
+          (when (buffer-live-p buffer)
+            (with-current-buffer buffer
+              (when (or (null chirp--send-progress) (eq previous chirp--send-progress))
+                (setq chirp--send-progress label)
+                (force-mode-line-update))))))
+      (when (and (null stage) timings)
+        (message "Chirp video · %s" (string-join (nreverse timings) " · "))))))
+
 (defun chirp-compose-send ()
   "Send this draft and release its attachments after confirmed success."
   (interactive)
@@ -1253,7 +1282,8 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))))
          (thread-p (or chirp-compose--continuation (consp (cdr sections))))
          (posts (chirp-compose--draft-posts sections))
          (step 0)
-         (total (length posts)))
+         (total (length posts))
+         progress)
     (unless posts (user-error "Add text or attach media"))
     (cl-flet ((fail-section (marker fmt &rest args)
                 (let ((pos (marker-position marker)))
@@ -1272,6 +1302,7 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))))
           chirp-compose--notice nil
           buffer-read-only t)
     (cl-labels ((restore (reason)
+                  (when progress (funcall progress nil))
                   (when (buffer-live-p draft)
                     (with-current-buffer draft
                       (setq chirp-compose-sending nil
@@ -1298,19 +1329,26 @@ $png.WriteTo([Console]::OpenStandardOutput())"))))))
                    (if (buffer-live-p draft) (format "%s (%s)" reason (buffer-name draft)) reason)))
                 (send-next ()
                   (with-current-buffer draft
-                    (let ((cont chirp-compose--continuation))
+                    (let ((cont chirp-compose--continuation)
+                          (files (cadar posts)))
+                      (setq progress
+                            (when (seq-some (lambda (file)
+                                              (string-prefix-p "video/" (chirp-x-media-type file)))
+                                            files)
+                              (chirp-compose--video-progress draft source)))
                       (message "%s" (if (> total 1)
                                         (format "Sending thread %d/%d…" (cl-incf step) total)
                                       "Sending draft…"))
                       (condition-case err
                           (chirp-backend-compose
                            :kind (if cont 'reply chirp-compose-kind)
-                           :text (caar posts) :attachments (cadar posts)
+                           :text (caar posts) :attachments files :progress progress
                            :target-id (if cont (cdr cont) chirp-compose-target-id)
                            :target-handle (unless cont chirp-compose-target-handle)
                            :callback #'sent :errback #'restore)
                         (error (restore (error-message-string err)))))))
                 (sent (data _envelope)
+                  (when progress (funcall progress nil))
                   (chirp-backend-clear-cache)
                   (let* ((id (plist-get data :id))
                          (same-session (equal session (chirp-x-session-key)))
