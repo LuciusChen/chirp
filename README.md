@@ -10,7 +10,7 @@ Chirp is an Emacs client for X/Twitter. Read timelines side by side, follow a th
 
 ## Quick start
 
-Requires GNU Emacs 29.1+ with libxml and Transient 0.4.3+. With Emacs 30 or later, you can install Chirp from GitHub:
+Requires GNU Emacs 29.1+ with libxml and Transient 0.7.0+. With Emacs 30 or later, you can install Chirp from GitHub:
 
 ```elisp
 (use-package chirp

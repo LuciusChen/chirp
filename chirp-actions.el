@@ -1502,7 +1502,7 @@ With a prefix argument, REMOVE that user from the selected list."
 
 (defun chirp-actions--edit-list-field (key)
   "Edit KEY in the list selected for the current transient."
-  (pcase-let* ((`(,session . ,item) (oref transient-current-prefix scope))
+  (pcase-let* ((`(,session . ,item) (transient-scope))
                (old (chirp-get item key))
                (name (chirp-get item "name"))
                (value (pcase key
@@ -1539,7 +1539,7 @@ With a prefix argument, REMOVE that user from the selected list."
   "Open members for the selected or current list."
   (interactive)
   (chirp-timeline-list-action 'members (and (eq transient-current-command 'chirp-actions--list-menu)
-                                           (cdr (oref transient-current-prefix scope)))))
+                                           (cdr (transient-scope)))))
 
 (defun chirp-actions--list-followers ()
   "Open followers for the current list."
@@ -1549,7 +1549,7 @@ With a prefix argument, REMOVE that user from the selected list."
 (defun chirp-actions--delete-list ()
   "Delete the selected list after confirmation."
   (interactive)
-  (pcase-let* ((`(,session . ,item) (oref transient-current-prefix scope))
+  (pcase-let* ((`(,session . ,item) (transient-scope))
                (id (chirp-get item "id")) (name (chirp-get item "name")))
     (when (and (yes-or-no-p (format "Permanently delete the entire list %s? " name))
                (equal session (chirp-actions--write-session t)))
@@ -1567,19 +1567,19 @@ With a prefix argument, REMOVE that user from the selected list."
 (transient-define-prefix chirp-actions--list-menu ()
   "Manage the settings and members of an X list you own."
   [:description (lambda ()
-                  (let ((item (cdr (oref transient--prefix scope))))
+                  (let ((item (cdr (transient-scope))))
                     (concat (chirp-get item "name")
                             (when-let* ((mode (chirp-first-nonblank (chirp-get item "mode"))))
                               (concat " · " (capitalize mode))))))
    ("n" "Rename" chirp-actions--list-rename)
    ("d" (lambda ()
-          (let ((text (chirp-first-nonblank (chirp-get (cdr (oref transient--prefix scope)) "description"))))
+          (let ((text (chirp-first-nonblank (chirp-get (cdr (transient-scope)) "description"))))
             (concat "Description: " (if text (truncate-string-to-width (string-clean-whitespace text) 40 nil nil "…") "empty"))))
     chirp-actions--list-description)
-   ("v" (lambda () (if (equal (chirp-get (cdr (oref transient--prefix scope)) "mode") "private")
+   ("v" (lambda () (if (equal (chirp-get (cdr (transient-scope)) "mode") "private")
                        "Make public" "Make private"))
     chirp-actions--list-visibility)
-   ("m" (lambda () (if-let* ((n (chirp-get (cdr (oref transient--prefix scope)) "memberCount")))
+   ("m" (lambda () (if-let* ((n (chirp-get (cdr (transient-scope)) "memberCount")))
                        (format "Members (%s)" n) "Members"))
     chirp-actions--list-members)
    ""
