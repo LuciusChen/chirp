@@ -1121,7 +1121,7 @@ Return `(COMPOSE SOURCE FOREIGN)'."
          (should-not (inapt-p "d"))))
       (with-temp-buffer
         (chirp-view-mode)
-        (dolist (k '("l" "t" "a" "f" "+" "k" "m" "y" "o")) (should (inapt-p k)))))))
+        (dolist (k '("r" "Q" "l" "R" "B" "t" "a" "f" "+" "k" "m" "y" "o")) (should (inapt-p k)))))))
 
 (ert-deftest chirp-copies-the-current-post-from-the-buffer-or-actions-menu ()
   (save-window-excursion
@@ -1132,13 +1132,11 @@ Return `(COMPOSE SOURCE FOREIGN)'."
             (post "https://x.com/alice/status/123")
             (page "https://example.org/story")
             kill-ring kill-ring-yank-pointer)
-        (chirp-render-insert-tweet-list
-         (list (chirp-test-make-tweet :id "123" :author-handle "alice" :url post
-                                      :text "No link here"
-                                      :link-card (list :title "Card title" :url page))))
-        (goto-char (point-min))
-        (search-forward "Card title")
-        (backward-char)
+        (chirp-render-insert-tweet
+         (chirp-test-make-tweet :id "123" :url post :text "No link here"
+                                :quoted-tweet (chirp-test-make-tweet
+                                               :id "456" :link-card (list :title "Card title" :url page))))
+        (search-backward "Card title")
         (dolist (keys '("y" "x y" "? y"))
           (execute-kbd-macro (kbd keys))
           (should (equal (car kill-ring) post)))
@@ -1321,6 +1319,20 @@ Return `(COMPOSE SOURCE FOREIGN)'."
         (should (equal (get-char-property (point) 'before-string) " and @alice"))
         (should (equal (car (chirp-compose--content)) "Agreed"))))))
 
+(ert-deftest chirp-reply-and-quote-target-the-enclosing-post ()
+  (save-window-excursion
+    (switch-to-buffer (get-buffer-create " *chirp-test-feed*"))
+    (chirp-view-mode)
+    (let ((inhibit-read-only t))
+      (chirp-render-insert-tweet
+       (chirp-test-make-tweet :id "17" :quoted-tweet
+                              '(:kind tweet :id "18" :text "Quoted post" :reply-limited-p t :author-protected-p t))))
+    (search-backward "Quoted")
+    (dolist (keys '("r" "x r" "Q" "x Q"))
+      (execute-kbd-macro (kbd keys))
+      (should (equal chirp-compose-target-id "17"))
+      (chirp-compose-cancel))))
+
 (ert-deftest chirp-compose-edits-inline-attachments-in-post-reply-and-quote ()
   (save-window-excursion
     (let ((file (expand-file-name "screenshots/compose.png")))
@@ -1472,6 +1484,7 @@ Return `(COMPOSE SOURCE FOREIGN)'."
           (should (equal downloads '("https://example.org/main.jpg")))
           (execute-kbd-macro "q")
           (should (chirp-goto-entry-id "2"))
+          (search-forward "old quote")
           (should-error (chirp-delete-at-point) :type 'user-error)
           (should (chirp-goto-entry-id "1"))
           (execute-kbd-macro (kbd "x d"))
@@ -1493,17 +1506,20 @@ Return `(COMPOSE SOURCE FOREIGN)'."
           (should-not (string-search "old quote" (buffer-string)))
           (should (equal downloads '("https://example.org/main.jpg"))))))))
 
-(ert-deftest chirp-bookmark-row-removes-enclosing-post-without-viewer-flag ()
-  (let (write)
-    (chirp-test--with-entry
-     '(:kind tweet :id "17")
-     (lambda (_)
-       (setq-local chirp--timeline-kind 'bookmarks)
-       (let ((inhibit-read-only t))
-         (put-text-property (point) (1+ (point)) 'chirp-subentry-item '(:kind tweet :id "18")))
-       (cl-letf (((symbol-function 'chirp-backend-request) (lambda (args &rest _) (setq write args))))
-         (call-interactively (key-binding (kbd "B")))
-         (should (equal write '("unbookmark" "17"))))))))
+(ert-deftest chirp-repost-and-bookmark-use-the-enclosing-post ()
+  (pcase-dolist (`(,view ,key ,command) '((home "R" "retweet") (home "B" "bookmark") (bookmarks "B" "unbookmark")))
+    (with-temp-buffer
+      (chirp-view-mode)
+      (setq-local chirp--timeline-kind view)
+      (let ((inhibit-read-only t) write)
+        (chirp-render-insert-tweet
+         (chirp-test-make-tweet :id "17" :quoted-tweet
+                                '(:kind tweet :id "18" :text "Quoted post" :retweeted-p t :bookmarked-p t)))
+        (search-backward "Quoted")
+        (cl-letf (((symbol-function 'chirp-backend-request)
+                   (lambda (args ok _) (setq write args) (funcall ok nil nil))))
+          (call-interactively (key-binding key))
+          (should (equal write (list command "17"))))))))
 
 (ert-deftest chirp-list-prefix-removes-the-selected-author ()
   (let (write)

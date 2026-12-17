@@ -467,10 +467,10 @@
 (ert-deftest chirp-bookmarks-loads-the-next-page ()
   "Continue bookmarks from the last row and append only new entries."
   (with-temp-buffer
-    (let ((buffer (current-buffer))
-          (one '(:id "1" :text "First" :kind tweet))
-          (two '(:id "2" :text "Second" :kind tweet))
-          calls)
+    (let* ((buffer (current-buffer))
+           (two '(:id "2" :text "Second" :kind tweet))
+           (one (chirp-test-make-tweet :id "1" :text "First" :quoted-tweet two))
+           calls)
       (cl-letf (((symbol-function 'chirp-backend-bookmarks)
                  (lambda (success _error _limit cursor)
                    (push cursor calls)
@@ -481,7 +481,9 @@
                 ((symbol-function 'chirp-render-prepare-tweets) #'ignore)
                 ((symbol-function 'chirp-display-buffer) #'ignore))
         (chirp-timeline-open-bookmarks buffer)
+        (search-forward "Second")
         (chirp-next-entry)
+        (should (= (point) (chirp-entry-position-by-id "1")))
         (should (equal calls '("page2" nil)))
         (should (equal (mapcar #'chirp-tweet-key
                                (chirp-timeline--buffer-tweets buffer))

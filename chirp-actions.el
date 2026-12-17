@@ -559,13 +559,17 @@ PENDING is t during lookup, or the completion callback waiting for its result.")
                                (<= (car bounds) (point) (cdr bounds))))))
      #'chirp-actions--show-error)))
 
-(defun chirp-actions--tweet-at-point (&optional outer)
-  "Return the tweet at point, using the enclosing entry when OUTER is non-nil."
-  (let ((entry (if outer (chirp--text-property-at-point 'chirp-entry-item)
-                 (chirp-entry-at-point))))
-    (if (eq (plist-get entry :kind) 'tweet)
-        entry
-      (user-error "Current entry is not a tweet"))))
+(defun chirp-actions--tweet-at-point (&optional noerror)
+  "Return the enclosing post, or signal a user error unless NOERROR is set.
+For the content under point, including quotes, use `chirp-entry-at-point'."
+  (let ((post (chirp--text-property-at-point 'chirp-entry-item)))
+    (if (eq (plist-get post :kind) 'tweet) post
+      (unless noerror (user-error "Current entry is not a tweet")))))
+
+(defun chirp-actions--tweet-entry-p (&optional action)
+  "Return non-nil on a post that supports ACTION, if specified."
+  (when-let* ((post (chirp-actions--tweet-at-point t)))
+    (chirp-post-action-available-p post action)))
 
 (defun chirp-actions--handle-at-point (&optional noerror)
   "Return the current author's handle, or nil if absent and NOERROR is set."
@@ -671,57 +675,41 @@ when the request succeeds."
             (chirp-actions--perform args (lambda (_data _envelope) (finish nil)) #'finish session)
           (error (finish (error-message-string err))))))))
 
-(defun chirp-actions--listed-state-p (key)
-  "Return non-nil when the current collection establishes state KEY."
-  (eq key (chirp-collection-state-key chirp--timeline-kind chirp--profile-view-mode)))
+(defun chirp-actions--post-state-p (post key)
+  "Return state KEY from POST or its collection."
+  (or (eq key (chirp-collection-state-key chirp--timeline-kind chirp--profile-view-mode))
+      (chirp-boolean-value (plist-get post key))))
 
-(defun chirp-actions--toggle-state (state-key command-on command-off count-key
-                                              success-on success-off)
-  "Toggle the current tweet STATE-KEY using COMMAND-ON and COMMAND-OFF.
+(defun chirp-actions--toggle-state (post state-key count-key command-on command-off
+                                        success-on success-off)
+  "Toggle STATE-KEY on POST using COMMAND-ON and COMMAND-OFF.
 
 Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
-  (let* ((listed (chirp-actions--listed-state-p state-key))
-         (tweet (chirp-actions--tweet-at-point (or listed (eq state-key :liked-p))))
-         (id (or (plist-get tweet :id) (user-error "Current tweet has no id")))
-         (next-state (not (or listed (chirp-boolean-value (plist-get tweet state-key)))))
-         (command (if next-state command-on command-off))
-         (success-message (if next-state success-on success-off)))
-    (chirp-actions--set-state id state-key command count-key next-state success-message)))
+  (let ((id (or (plist-get post :id) (user-error "Current tweet has no id")))
+        (enable (not (chirp-actions--post-state-p post state-key))))
+    (chirp-actions--set-state id state-key (if enable command-on command-off)
+                              count-key enable (if enable success-on success-off))))
 
 (defun chirp-toggle-like-at-point ()
   "Toggle a like on the enclosing post, even when point is inside a quote."
   (interactive)
-  (chirp-actions--toggle-state
-   :liked-p
-   "like"
-   "unlike"
-   :like-count
-   "Liked."
-   "Like removed."))
+  (chirp-actions--toggle-state (chirp-actions--tweet-at-point) :liked-p :like-count
+                               "like" "unlike" "Liked." "Like removed."))
 
 (defun chirp-toggle-bookmark-at-point ()
-  "Toggle bookmark state for the tweet at point."
+  "Toggle the bookmark on the enclosing post."
   (interactive)
-  (chirp-actions--toggle-state
-   :bookmarked-p
-   "bookmark"
-   "unbookmark"
-   :bookmark-count
-   "Bookmarked."
-   "Bookmark removed."))
+  (chirp-actions--toggle-state (chirp-actions--tweet-at-point) :bookmarked-p :bookmark-count
+                               "bookmark" "unbookmark" "Bookmarked." "Bookmark removed."))
 
 (defun chirp-toggle-retweet-at-point ()
-  "Toggle retweet state for the tweet at point."
+  "Toggle retweet state for the enclosing post."
   (interactive)
-  (unless (chirp-post-action-available-p (chirp-actions--tweet-at-point) 'retweet)
-    (user-error "This protected post cannot be reposted"))
-  (chirp-actions--toggle-state
-   :retweeted-p
-   "retweet"
-   "unretweet"
-   :retweet-count
-   "Retweeted."
-   "Retweet removed."))
+  (let ((post (chirp-actions--tweet-at-point)))
+    (unless (chirp-post-action-available-p post 'retweet)
+      (user-error "This protected post cannot be reposted"))
+    (chirp-actions--toggle-state post :retweeted-p :retweet-count
+                                 "retweet" "unretweet" "Retweeted." "Retweet removed.")))
 
 (defun chirp-actions--follow-state (entry)
   "Return the relationship to the account represented by ENTRY."
@@ -903,7 +891,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
       (if (string-equal-ignore-case handle author) 'self 'other))))
 
 (defun chirp-delete-at-point ()
-  "Delete your post at point after confirmation."
+  "Delete the enclosing post after verifying ownership and confirming."
   (interactive)
   (let* ((session (chirp-actions--write-session))
          (tweet (chirp-actions--tweet-at-point))
@@ -937,7 +925,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                 (chirp-defer-in-view
                  #'confirm
                  :window window :buffer buffer :session session
-                 :check (lambda () (equal id (chirp-entry-id-at-point)))
+                 :check (lambda () (equal id (plist-get (chirp-actions--tweet-at-point t) :id)))
                  :on-inactive
                  (lambda ()
                    (cond
@@ -1461,7 +1449,7 @@ When TWEET is non-nil, use it as the reply or quote target."
   (chirp-compose-open 'post))
 
 (defun chirp-reply-at-point ()
-  "Open a compose buffer to reply to the tweet at point."
+  "Reply to the enclosing post, even when point is inside a quote."
   (interactive)
   (chirp-compose-open 'reply (chirp-actions--tweet-at-point)))
 
@@ -1482,12 +1470,12 @@ When TWEET is non-nil, use it as the reply or quote target."
              (chirp-open-at-point)))))))
 
 (defun chirp-quote-at-point ()
-  "Open a compose buffer to quote the tweet at point."
+  "Open a compose buffer to quote the enclosing post."
   (interactive)
   (chirp-compose-open 'quote (chirp-actions--tweet-at-point)))
 
 (defun chirp-copy-url-at-point (&optional link)
-  "Copy the current tweet's URL, or the link at point with prefix argument LINK."
+  "Copy the enclosing post's URL, or the link at point with prefix argument LINK."
   (interactive "P")
   (if-let* ((url (if link
                      (chirp--text-property-at-point 'chirp-link-url)
@@ -1692,9 +1680,10 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
     (message "Translating to %s..." language)
     (if-let* ((user (chirp-profile-bio-at-point)))
         (chirp-profile-translate-bio user language)
-      (chirp-actions--translate (or (plist-get (chirp-actions--tweet-at-point) :id)
-                                    (user-error "Current tweet has no id"))
-                                language (current-buffer)))))
+      (let ((entry (chirp-entry-at-point)))
+        (unless (eq (plist-get entry :kind) 'tweet) (user-error "Current entry is not a tweet"))
+        (chirp-actions--translate (or (plist-get entry :id) (user-error "Current tweet has no id"))
+                                  language (current-buffer))))))
 
 (defvar-local chirp-actions--translation-timer nil
   "Pending idle scan of this view's visible posts.")
@@ -1747,13 +1736,6 @@ For automatic requests, recheck SOURCE-TWEET against the user's preferences."
 (add-hook 'chirp-view-mode-hook #'chirp-actions--watch-translations)
 (add-hook 'chirp--after-render-hook #'chirp-actions--schedule-translation)
 
-(defun chirp-actions--tweet-entry-p (&optional outer)
-  "Return non-nil when point is on a tweet entry.
-When OUTER is non-nil, check the enclosing entry instead of a quote."
-  (let ((entry (if outer (chirp--text-property-at-point 'chirp-entry-item)
-                 (chirp-entry-at-point))))
-    (eq (plist-get entry :kind) 'tweet)))
-
 (defun chirp-actions--self-author-p (entry)
   "Return non-nil when ENTRY belongs to the signed-in account."
   (or (plist-get entry :self-p)
@@ -1791,29 +1773,26 @@ When OUTER is non-nil, check the enclosing entry instead of a quote."
    ["Post"
     ("c" "New post" chirp-compose-post)
     ("r" "Reply" chirp-reply-at-point
-     :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'reply))))
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p 'reply))))
     ("Q" "Quote" chirp-quote-at-point
-     :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'quote))))
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p 'quote))))
     ("l" chirp-toggle-like-at-point
-     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p t)))
-     :description (lambda () (if (or (chirp-actions--listed-state-p :liked-p)
-                                     (plist-get (chirp--text-property-at-point 'chirp-entry-item) :liked-p))
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p)))
+     :description (lambda () (if (chirp-actions--post-state-p (chirp-actions--tweet-at-point t) :liked-p)
                                  "Unlike" "Like")))
     ("R" chirp-toggle-retweet-at-point
-     :inapt-if (lambda () (not (chirp-post-action-available-p (chirp-entry-at-point) 'retweet)))
-     :description (lambda () (if (plist-get (chirp-entry-at-point) :retweeted-p)
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p 'retweet)))
+     :description (lambda () (if (chirp-actions--post-state-p (chirp-actions--tweet-at-point t) :retweeted-p)
                                  "Undo retweet" "Retweet")))
     ("B" chirp-toggle-bookmark-at-point
-     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p (chirp-actions--listed-state-p :bookmarked-p))))
-     :description (lambda () (if (or (chirp-actions--listed-state-p :bookmarked-p)
-                                     (plist-get (chirp-entry-at-point) :bookmarked-p))
+     :inapt-if (lambda () (not (chirp-actions--tweet-entry-p)))
+     :description (lambda () (if (chirp-actions--post-state-p (chirp-actions--tweet-at-point t) :bookmarked-p)
                                  "Remove bookmark" "Bookmark")))
     ("t" "Translate" chirp-translate-at-point
      :inapt-if (lambda () (not (or (chirp-actions--tweet-entry-p) (chirp-profile-bio-at-point)))))
     ("d" "Delete post" chirp-delete-at-point :if-not chirp-actions--owned-members-p
-     :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
-                            (or (not (eq (plist-get entry :kind) 'tweet))
-                                (eq (chirp-actions--post-owner entry) 'other)))))]
+     :inapt-if (lambda () (let ((post (chirp-actions--tweet-at-point t)))
+                            (or (not post) (eq (chirp-actions--post-owner post) 'other)))))]
    ["User"
     ("a" "Author profile" chirp-open-author-at-point
      :inapt-if (lambda () (not (chirp-actions--handle-at-point t))))
@@ -1856,9 +1835,7 @@ When OUTER is non-nil, check the enclosing entry instead of a quote."
     ("D" "Download media" chirp-media-download-at-point
      :inapt-if (lambda () (not (chirp-media-target-at-point))))
     ("y" "Copy post URL (C-u: link)" chirp-copy-url-at-point
-     :inapt-if (lambda () (let ((entry (chirp-entry-at-point)))
-                            (not (and (eq (plist-get entry :kind) 'tweet)
-                                      (car (chirp-tweet-candidate-urls entry)))))))
+     :inapt-if (lambda () (not (chirp-tweet-candidate-urls (chirp-actions--tweet-at-point t)))))
     ("o" "Open in browser" chirp-browse-at-point
      :inapt-if (lambda () (not (chirp-browse-url-at-point))))]
    ["Lists" :pad-keys t

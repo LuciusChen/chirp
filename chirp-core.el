@@ -1273,16 +1273,13 @@ With nil or `:scroll', use the reading position when the response arrives."
 (defun chirp-next-entry ()
   "Move to the next entry."
   (interactive)
-  (let* ((current-start (chirp--current-entry-start))
-         (pos (if current-start
-                  (chirp--entry-position-forward
-                   (min (point-max) (1+ current-start)))
-                (chirp--entry-position-forward (point-min)))))
+  (let* ((start (chirp--current-entry-start))
+         (pos (chirp--entry-position-forward (if start (min (point-max) (1+ start)) (point-min))))
+         (last-entry (and (not pos) (chirp--text-property-at-point 'chirp-entry-item))))
     (cond
      (pos (chirp--goto-entry pos))
-     ((and chirp--timeline-load-more-function
-           (chirp-entry-at-point))
-      (chirp-load-more (chirp-entry-id-at-point)))
+     ((and chirp--timeline-load-more-function last-entry)
+      (chirp-load-more (plist-get last-entry :id)))
      ((not chirp--entry-wrap-navigation)
       (user-error "Already at last entry"))
      ((setq pos (chirp--entry-position-forward (point-min)))
