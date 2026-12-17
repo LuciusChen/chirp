@@ -431,7 +431,7 @@ Return nil when TEXT has no visible characters left."
                                 (ignore-error invalid-regexp (string-match-p value content)))
                          return (plist-get rule :label))))))))
 
-(declare-function chirp-backend-viewer-handle "chirp-backend" ())
+(declare-function chirp-backend-viewer-handle "chirp-backend" (&optional callback))
 
 (defun chirp-spam-rules--viewer-handle ()
   "Return the verified viewer handle when known in memory."

@@ -892,6 +892,7 @@
         (should (= (length viewers) 2))
         (funcall (car viewers) (chirp-backend-test--viewer-payload "second"))
         (funcall (cadr viewers) (chirp-backend-test--viewer-payload "first"))
+        (should (equal (chirp-backend-viewer-handle) "second"))
         (should (string-search "@second" (buffer-string)))
         (should-not (string-search "@first" (buffer-string)))))))
 

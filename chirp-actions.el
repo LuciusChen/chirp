@@ -45,6 +45,9 @@ Relative paths are resolved under `chirp-cache-directory'.")
 (defvar-local chirp-compose-target-url nil
   "Target URL shown in the current Chirp compose buffer.")
 
+(defvar-local chirp-compose--recipients nil
+  "Overlay for the additional recipients of this reply.")
+
 (defvar-local chirp-compose--continuation nil
   "Cons (ROOT-ID . PARENT-ID) while continuing a partially sent thread.")
 
@@ -999,8 +1002,14 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                       clipped)
                     "\n"))))
 
-(defun chirp-compose--target-card-string (tweet parent-mention)
-  "Return a styled target card for TWEET, including PARENT-MENTION if given."
+(defun chirp-compose--target-label (handle)
+  "Style HANDLE or fall back to the target post ID."
+  (if handle
+      (propertize (concat "@" handle) 'face 'chirp-handle-face)
+    (propertize (or chirp-compose-target-id "post") 'face 'chirp-meta-face)))
+
+(defun chirp-compose--target-card-string (tweet)
+  "Return a styled card for TWEET with reply context in quote drafts."
   (let* ((bar (chirp-render-card-rail 'chirp-quote-border 'chirp-quoted-tweet-block-face))
          (name (when-let* ((author (chirp-first-nonblank (plist-get tweet :author-name))))
                  (chirp-render-account-label author 'chirp-author-face
@@ -1010,10 +1019,7 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
           (concat
            (when name (propertize name 'face 'chirp-quoted-tweet-face))
            (when (and name handle) " ")
-           (if handle
-               (propertize (concat "@" handle) 'face 'chirp-handle-face)
-             (unless name
-               (propertize (or chirp-compose-target-id "post") 'face 'chirp-handle-face)))
+           (when (or handle (not name)) (chirp-compose--target-label handle))
            (when-let* ((summary (chirp-compose--target-media-summary tweet)))
              (propertize (format " · %s" summary) 'face 'chirp-meta-face))))
          (header-line
@@ -1022,8 +1028,9 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
                           'keymap chirp-compose--target-link-map
                           'help-echo (format "Click to open %s" chirp-compose-target-url))
             heading))
-         (context (when parent-mention
-                    (concat (propertize "Replying to " 'face 'chirp-meta-face) parent-mention)))
+         (context (when-let* (((eq chirp-compose-kind 'quote)) (parent (plist-get tweet :reply-to-handle)))
+                    (concat (propertize "Replying to " 'face 'chirp-meta-face)
+                            (chirp-compose--target-label parent))))
          (lines (append (delq nil (list header-line context))
                         (chirp-compose--preview-lines (plist-get tweet :text))))
          (card (concat (mapconcat (lambda (line) (propertize (concat bar line) 'wrap-prefix bar))
@@ -1032,15 +1039,19 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
     (add-face-text-property 0 (length card) 'chirp-quoted-tweet-block-face 'append card)
     card))
 
-(defun chirp-compose--section-label (prefix parent-mention)
-  "Return the target divider with PREFIX, adding PARENT-MENTION when given."
-  (let ((rule (propertize "──" 'face 'chirp-reply-rail))
-        (target (if chirp-compose-target-handle
-                    (propertize (concat "@" chirp-compose-target-handle) 'face 'chirp-handle-face)
-                  (propertize (or chirp-compose-target-id "post") 'face 'chirp-meta-face))))
-    (concat rule " " (propertize prefix 'face 'chirp-thread-reply-context-face) target
-            (when parent-mention (concat " and " parent-mention))
-            " " rule)))
+(defun chirp-compose--reply-recipients (tweet)
+  "Show other recipients of TWEET without shifting draft text or undo positions."
+  (when-let* ((slot chirp-compose--recipients)
+              ((not (overlay-get slot 'before-string)))
+              (handles (cons (plist-get tweet :reply-to-handle) (plist-get tweet :reply-mentions)))
+              (others (cdr (seq-uniq (cons chirp-compose-target-handle (remq nil handles))
+                                     #'chirp-same-handle-p))))
+    (chirp-backend-viewer-handle
+     (lambda (viewer)
+       (let ((names (cl-remove viewer others :test #'chirp-same-handle-p)))
+         (overlay-put slot 'before-string
+                      (if names (concat (if (cdr names) ", " " and ")
+                                        (mapconcat #'chirp-compose--target-label names ", ")) "")))))))
 
 (defun chirp-compose--content (&optional start end)
   "Return (TEXT . FILES) between START and END, defaulting to the active post."
@@ -1061,19 +1072,17 @@ Adjust COUNT-KEY and display SUCCESS-ON or SUCCESS-OFF for the resulting state."
 (defun chirp-compose--init-display (tweet)
   "Insert the reply or quote context for TWEET and mark the editable body."
   (when (memq chirp-compose-kind '(reply quote))
-    (let* ((reply (eq chirp-compose-kind 'reply))
-           (mention (when-let* ((parent (plist-get tweet :reply-to-handle)))
-                      (unless (and reply
-                                   (or (chirp-same-handle-p parent chirp-compose-target-handle)
-                                       (chirp-same-handle-p parent (chirp-backend-viewer-handle))))
-                        (propertize (concat "@" parent) 'face 'chirp-handle-face))))
-           (card (chirp-compose--target-card-string tweet (unless reply mention)))
-           (label (chirp-compose--section-label (if reply "↳ Replying to " "Quoting ")
-                                                (when reply mention)))
-           (context (propertize (if reply (concat card "\n" label "\n\n")
-                                  (concat "\n\n" label "\n" card))
-                                'read-only t 'rear-nonsticky t 'field 'chirp-compose-info)))
-      (if reply (insert context) (save-excursion (insert context)))))
+    (let* ((start (point))
+           (reply (eq chirp-compose-kind 'reply))
+           (card (chirp-compose--target-card-string tweet))
+           (rule (propertize "──" 'face 'chirp-reply-rail)))
+      (insert (if reply (concat card "\n") "\n\n") rule " "
+              (propertize (if reply "↳ Replying to " "Quoting ") 'face 'chirp-thread-reply-context-face)
+              (chirp-compose--target-label chirp-compose-target-handle) " ")
+      (when reply (setq chirp-compose--recipients (make-overlay (1- (point)) (point))))
+      (insert rule (if reply "\n\n" (concat "\n" card)))
+      (add-text-properties start (point) '(read-only t rear-nonsticky t field chirp-compose-info))
+      (unless reply (goto-char start))))
   (setq-local chirp-compose-body-start-marker (copy-marker (point))
               chirp-compose-body-end-marker (copy-marker (point) t)))
 
@@ -1443,7 +1452,8 @@ When TWEET is non-nil, use it as the reply or quote target."
                      t)
       (chirp-compose--init-display tweet)
       (set-buffer-modified-p nil))
-    (setq-local chirp-compose-source-buffer source)))
+    (setq-local chirp-compose-source-buffer source)
+    (chirp-compose--reply-recipients tweet)))
 
 (defun chirp-compose-post ()
   "Open a compose buffer for a new post or thread."

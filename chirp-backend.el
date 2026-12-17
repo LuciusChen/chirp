@@ -245,7 +245,9 @@ When zero or negative, the in-memory read cache is disabled."
   (interactive)
   (when session-change
     (cl-incf chirp-backend--read-session-generation)
-    (setq chirp-backend--viewer-identity nil))
+    ;; Sign-in just verified the new account before clearing the old views.
+    (unless (chirp-backend-viewer-handle)
+      (setq chirp-backend--viewer-identity nil)))
   (chirp-cache-clear chirp-backend--read-cache)
   (clrhash chirp-backend--pending-read-requests))
 
@@ -1166,46 +1168,43 @@ When BIO is supplied, translate that profile's current bio using its user ID."
         :errback fail))))
    callback errback))
 
-(defun chirp-backend-viewer-handle ()
-  "Return the current session's verified handle, when already known."
-  (and chirp-backend--viewer-identity
-       (equal (car chirp-backend--viewer-identity) (chirp-x-session-key))
-       (cdr chirp-backend--viewer-identity)))
+(defun chirp-backend-viewer-handle (&optional callback)
+  "Return the active handle if known.
+With CALLBACK, deliver the handle to it, fetching it only if needed."
+  (let* ((session (and (or callback chirp-backend--viewer-identity) (chirp-x-session-key)))
+         (handle (and (equal session (car chirp-backend--viewer-identity))
+                      (cdr chirp-backend--viewer-identity))))
+    (cond ((not callback) handle)
+          (handle (funcall callback handle))
+          (session
+           (chirp-backend-whoami
+            (lambda (user _)
+              (when-let* ((name (plist-get user :handle)) ((equal session (chirp-x-session-key))))
+                (funcall callback name)))
+            #'ignore)))))
 
-(defun chirp-backend--viewer-request (callback errback &optional credentials)
-  "Fetch the authenticated Viewer profile and pass it to CALLBACK or ERRBACK.
-
-Optional CREDENTIALS overrides `chirp-x-credentials'."
+(defun chirp-backend-verify-credentials (credentials callback &optional errback)
+  "Fetch the viewer for CREDENTIALS or the active session when nil.
+Pass the normalized user and nil envelope to CALLBACK or errors to ERRBACK."
   (let ((session (chirp-x-session-key credentials)))
     (chirp-x-graphql-request
      (chirp-backend--operation 'viewer) nil
      (lambda (payload)
-       (let ((user (chirp-normalize-user
-                    (chirp-get-in payload '("data" "viewer" "user_results" "result")))))
-         (if user
-             (progn
-               (when-let* ((handle (plist-get user :handle)))
-                 (setq chirp-backend--viewer-identity (cons session handle)))
-               (funcall callback user nil))
-           (funcall (or errback #'chirp--message-error)
-                    "X did not return the authenticated profile"))))
+       (if-let* ((user (chirp-normalize-user
+                        (chirp-get-in payload '("data" "viewer" "user_results" "result")))))
+           ;; A login callback installs its credentials only after accepting them.
+           (prog1 (funcall callback user nil)
+             (when-let* ((handle (plist-get user :handle))
+                         ((equal session (chirp-x-session-key))))
+               (setq chirp-backend--viewer-identity (cons session handle))))
+         (funcall (or errback #'chirp--message-error)
+                  "X did not return the authenticated profile")))
      :errback errback :credentials credentials)))
-
-(defun chirp-backend-verify-credentials (credentials callback &optional errback)
-  "Verify CREDENTIALS against X's Viewer endpoint.
-
-CALLBACK receives the normalized user plist and nil envelope; ERRBACK receives
-a human-readable error message."
-  (chirp-backend--viewer-request callback errback credentials))
 
 (defun chirp-backend-whoami (callback &optional errback)
   "Fetch the authenticated user profile and call CALLBACK, or ERRBACK on failure."
-  (chirp-backend--cached-read
-   '(:whoami)
-   (lambda (success error)
-     (chirp-backend--viewer-request success error))
-   callback
-   errback))
+  (chirp-backend--cached-read '(:whoami) (apply-partially #'chirp-backend-verify-credentials nil)
+                              callback errback))
 
 (defun chirp-backend-likes (handle callback &optional errback max-results cursor)
   "Fetch liked tweets for HANDLE and call CALLBACK, or ERRBACK on failure.

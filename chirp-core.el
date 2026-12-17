@@ -2370,12 +2370,12 @@ schedules an incremental redraw for TWEET-ID."
          (full-text (chirp-get legacy "full_text"))
          (range (chirp-get legacy "display_text_range"))
          (start (car range))
+         (hidden-prefix (when (and (stringp full-text) (integerp start) (<= 1 start (length full-text)))
+                          (substring full-text 0 start)))
          (text (chirp-clean-text
                 (chirp-first-nonblank
                  (chirp-get note "text")
-                 (if (and (stringp full-text) (integerp start) (<= 1 start (length full-text)))
-                     (substring full-text start)
-                   full-text)
+                 (if hidden-prefix (substring full-text start) full-text)
                  (chirp-get legacy "text"))))
          (quoted-tweet (chirp-normalize-quoted-tweet object))
          (entities (append (chirp-get-in note '("entity_set" "urls"))
@@ -2428,6 +2428,11 @@ schedules an incremental redraw for TWEET-ID."
                 'related)
               :reply-to-id (chirp-first-nonblank (chirp-get legacy "in_reply_to_status_id_str"))
               :reply-to-handle (and reply-to-handle (string-remove-prefix "@" reply-to-handle))
+              :reply-mentions
+              (when hidden-prefix
+                (cl-loop for word in (split-string hidden-prefix)
+                         when (string-match-p "\\`@[A-Za-z0-9_]+\\'" word)
+                         collect (substring word 1)))
               :retweeter retweeter
               :retweeted-by (and retweeted-by (string-remove-prefix "@" retweeted-by))
               :author-name (plist-get author-user :name)

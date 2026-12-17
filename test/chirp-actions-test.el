@@ -1294,19 +1294,32 @@ Return `(COMPOSE SOURCE FOREIGN)'."
       (should (string-prefix-p "\nOn line 2!\n\n── Quoting" (buffer-string))))))
 
 (ert-deftest chirp-compose-reply-shows-parent-card-above-editable-body ()
-  "Reply buffers should render the parent tweet card above the editable body."
-  (let ((compose (car (chirp-test--open-compose-from-foreign-current-buffer
-                       'reply '(:kind tweet :id "456" :author-name "Bob" :author-handle "bob"
-                                :reply-to-handle "alice"
-                                :text "Hello thread" :url "https://x.com/bob/status/456")))))
-    (with-current-buffer compose
-      (let ((body-start (marker-position chirp-compose-body-start-marker)))
-        (should (> body-start (point-min)))
-        (let ((header (buffer-substring-no-properties (point-min) body-start)))
-          (should (string-match-p "▎ Bob @bob" header))
-          (should (string-match-p "── ↳ Replying to @bob and @alice ──" header)))
+  "Include hidden recipients but leave visible mentions in the parent card."
+  (save-window-excursion
+    (chirp-x-save-credentials "test-session" "test-csrf")
+    (switch-to-buffer (get-buffer-create " *chirp-test-feed*"))
+    (chirp-view-mode)
+    (let ((inhibit-read-only t))
+      (chirp-render-insert-tweet
+       (chirp-normalize-tweet
+        '((rest_id . "456") (core (user_results (result (core (screen_name . "bob") (name . "Bob")))))
+          (legacy (in_reply_to_screen_name . "me") (in_reply_to_status_id_str . "123")
+                  (full_text . "@Me @alice Hello @carol") (display_text_range . (11 23)))))))
+    (goto-char (point-min))
+    (let (respond fail)
+      (cl-letf (((symbol-function 'chirp-x-graphql-request)
+                 (lambda (_ _vars ok &rest options)
+                   (setq respond ok fail (plist-get options :errback)))))
+        (execute-kbd-macro "r")
+        (should (string-search "▎ Bob @bob\n▎ Hello @carol" (buffer-string)))
         (insert "Agreed")
-        (should (equal (buffer-substring-no-properties body-start (point-max)) "Agreed"))))))
+        (funcall fail "Offline")
+        (execute-kbd-macro (kbd "C-x 0 r"))
+        (funcall respond '((data (viewer (user_results (result (core (screen_name . "me") (name . "Me"))))))))
+        (goto-char (point-min))
+        (search-forward "↳ Replying to @bob")
+        (should (equal (get-char-property (point) 'before-string) " and @alice"))
+        (should (equal (car (chirp-compose--content)) "Agreed"))))))
 
 (ert-deftest chirp-compose-edits-inline-attachments-in-post-reply-and-quote ()
   (save-window-excursion
