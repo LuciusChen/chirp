@@ -44,7 +44,7 @@
 (defun chirp-profile--mouse-handle (window)
   "Return the handle beneath the mouse in WINDOW."
   (pcase (mouse-pixel-position)
-    (`(,frame ,(and (pred integerp) x) . ,(and (pred integerp) y))
+    (`(,frame ,(and (pred natnump) x) . ,(and (pred natnump) y))
      (when (and (window-live-p window) (eq frame (window-frame window)))
        (when-let* ((pos (posn-at-x-y x y frame))
                    ((eq window (posn-window pos)))
