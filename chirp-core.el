@@ -2393,9 +2393,14 @@ schedules an incremental redraw for TWEET-ID."
                          (chirp-first-nonblank (chirp-get article-result "plain_text"))))
          (state-overrides (chirp--cached-response-post id chirp-tweet-state-overrides)))
     (when (or id (not (string-empty-p text)))
-      (let ((reply-to-handle (chirp-first-nonblank (chirp-get legacy "in_reply_to_screen_name")))
-            (retweeted-by (plist-get retweeter :handle))
-            (views (chirp-get object "views")))
+      (let* ((conversation-id (chirp-first-nonblank (chirp-get legacy "conversation_id_str")))
+             (reply-to-id (chirp-first-nonblank (chirp-get legacy "in_reply_to_status_id_str")))
+             ;; A leading @mention alone can set in_reply_to_screen_name.
+             (reply-p (or (stringp reply-to-id)
+                          (and id conversation-id (not (equal id conversation-id)))))
+             (reply-to-handle (and reply-p (chirp-first-nonblank (chirp-get legacy "in_reply_to_screen_name"))))
+             (retweeted-by (plist-get retweeter :handle))
+             (views (chirp-get object "views")))
         (list :kind 'tweet
               :id id
               :text display-text
@@ -2416,17 +2421,18 @@ schedules an incremental redraw for TWEET-ID."
               :url url
               :urls urls
               :link-card (chirp--normalize-link-card object entities urls)
-              :conversation-id (chirp-first-nonblank (chirp-get legacy "conversation_id_str"))
+              :conversation-id conversation-id
               :timeline-context
               (when (equal (or (chirp-get raw-result "timeline_context")
                                (chirp-get wrapper "timeline_context")
                                (chirp-get object "timeline_context"))
                            "related")
                 'related)
-              :reply-to-id (chirp-first-nonblank (chirp-get legacy "in_reply_to_status_id_str"))
+              :reply-p reply-p
+              :reply-to-id reply-to-id
               :reply-to-handle (and reply-to-handle (string-remove-prefix "@" reply-to-handle))
               :reply-mentions
-              (when hidden-prefix
+              (when (and reply-p hidden-prefix)
                 (cl-loop for word in (split-string hidden-prefix)
                          when (string-match-p "\\`@[A-Za-z0-9_]+\\'" word)
                          collect (substring word 1)))

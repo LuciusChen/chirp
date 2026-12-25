@@ -105,6 +105,7 @@
              (view (current-buffer)) requests opened)
         (push '("in_reply_to_status_id_str" . "100") (cdr (assoc "legacy" sibling)))
         (push '("in_reply_to_screen_name" . "goldengrape") (cdr (assoc "legacy" sibling)))
+        (push '("conversation_id_str" . "100") (cdr (assoc "legacy" standalone)))
         (push '("in_reply_to_screen_name" . "mewking") (cdr (assoc "legacy" standalone)))
         (push (car (chirp-backend-test--payload-at-path
                     '("extended_entities" "media")
@@ -928,11 +929,12 @@
 
 (ert-deftest chirp-notifications-shows-the-recipient-and-full-group-reply ()
   (dolist (version '(range note legacy))
-    (let* ((legacy '((full_text . "@bob @me Good point, @alice") (in_reply_to_screen_name . "bob")))
-           (post `((rest_id . "42")
-                   (legacy . ,(append legacy (unless (eq version 'legacy) '((display_text_range . (9 27))))))
-                   ,@(when (eq version 'note)
-                       '((note_tweet (note_tweet_results (result (text . "@alice full reply")))))))))
+    (let ((post `((rest_id . "42")
+                  (legacy (full_text . "@bob @me Good point, @alice")
+                          (in_reply_to_status_id_str . "41") (in_reply_to_screen_name . "bob")
+                          ,@(unless (eq version 'legacy) '((display_text_range . (9 27)))))
+                  ,@(when (eq version 'note)
+                      '((note_tweet (note_tweet_results (result (text . "@alice full reply")))))))))
       (with-temp-buffer
         (cl-letf (((symbol-function 'chirp-x-graphql-request)
                    (lambda (_ _ ok &rest _)
@@ -950,19 +952,18 @@
                            ('legacy "@bob @me Good point, @alice")))))))))
 
 (ert-deftest chirp-backend-notifications-classifies-posts-in-modules ()
-  (dolist (case '(("mention") ("quote" ("is_quote_status" . t))))
-    (let* ((entry (chirp-backend-test--module-entry
-                   `(("rest_id" . "42")
-                     ("legacy" . (("full_text" . "@me news") ,@(cdr case))))))
-           (payload (chirp-backend-test--timeline-payload
-                     '("data" "viewer_v2" "user_results" "result" "notification_timeline" "timeline")
-                     (list entry)))
-           received)
-      (cl-letf (((symbol-function 'chirp-x-graphql-request)
-                 (lambda (_ _ ok &rest _) (funcall ok payload))))
-        (chirp-backend-notifications (lambda (items _) (setq received (car items))) #'ert-fail))
-      (should (equal (chirp-get received "type") (car case)))
-      (should (equal (chirp-get received "tweetId") "42")))))
+  (dolist (case '(("mention" ("in_reply_to_screen_name" . "me"))
+                  ("mention" ("conversation_id_str" . "42") ("in_reply_to_screen_name" . "me"))
+                  ("reply" ("conversation_id_str" . "41"))
+                  ("quote" ("is_quote_status" . t))))
+    (let* ((post `((rest_id . "42")
+                   (legacy (full_text . "@me news") (in_reply_to_user_id_str . "7") ,@(cdr case))))
+           (entry (chirp-backend-test--module-entry post))
+           (item (car (chirp-backend--entry-notifications entry "7"))))
+      (should (equal (chirp-get item "type") (car case)))
+      (should-not (plist-get (chirp-get item "tweet") :reply-to-handle))
+      (should (eq (chirp-get item "replyToViewer") (equal (car case) "reply")))
+      (should (equal (chirp-get item "tweetId") "42")))))
 
 (ert-deftest chirp-notifications-keeps-the-tab-and-drains-local-items-before-paging ()
   (with-temp-buffer

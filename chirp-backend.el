@@ -950,8 +950,7 @@ pagination.  TAG selects a topic on Home."
            (name (plist-get tweet :author-name))
            (legacy (chirp-get (or (chirp-get result "tweet") result) "legacy"))
            (body (chirp-first-nonblank (plist-get tweet :text) (plist-get tweet :raw-text)))
-           (kind (cond ((or (plist-get tweet :reply-to-id)
-                            (plist-get tweet :reply-to-handle)) "reply")
+           (kind (cond ((plist-get tweet :reply-p) "reply")
                        ((or (plist-get tweet :quoted-tweet)
                             (chirp-get legacy "quoted_status_id_str")
                             (chirp-boolean-value (chirp-get legacy "is_quote_status")))
@@ -960,7 +959,7 @@ pagination.  TAG selects a topic on Home."
       (when (or name handle body)
         `(("id" . ,id) ("tweetId" . ,id) ("type" . ,kind)
           ("tweet" . ,tweet)
-          ("replyToViewer" . ,(and viewer-id
+          ("replyToViewer" . ,(and (equal kind "reply") viewer-id
                                    (equal viewer-id (chirp-get legacy "in_reply_to_user_id_str"))))
           ("message" . ,(string-join (delq nil (list (if handle (concat "@" handle) name) body)) "  "))
           ("timestampMs" . ,(chirp-backend--notification-time-ms
