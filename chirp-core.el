@@ -619,6 +619,7 @@ When the view is no longer active or a minibuffer is open, call ON-INACTIVE."
   (setq-local parse-sexp-lookup-properties t)
   (setq-local truncate-lines nil)
   (setq-local word-wrap t)
+  (setq-local bidi-paragraph-direction 'left-to-right)
   ;; Positive line spacing opens visible seams between thumbnail slices.
   (setq-local line-spacing 0)
   (setq-local mode-line-process

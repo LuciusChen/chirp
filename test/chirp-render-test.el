@@ -361,7 +361,7 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
 
 (ert-deftest chirp-render-post-lines-align-with-the-author ()
   "Post content and wrap prefixes should share the author's avatar gutter."
-  (let ((tweet (append '(:translation "Translated" :reply-to-handle "bob"
+  (let ((tweet (append '(:translation "Translated\n\nمرحبا" :reply-to-handle "bob"
                          :media ((:type "photo" :alt "Photo")))
                        (chirp-test--sample-quoted-tweet)))
         (chirp-avatar-size 23)
@@ -371,17 +371,17 @@ With HANDLE-FALLBACK, link by conversation and handle instead of reply-to-id."
             (expected (if (eq mode 'avatars)
                           (concat "  " (propertize " " 'display '(space :width (23))) " ")
                         "  ")))
-        (with-temp-buffer
-          (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) (not (eq mode 'terminal))))
-                    ((symbol-function 'chirp-media-avatar-image) #'ignore))
+        (chirp-render-test--with-view
+          (cl-letf (((symbol-function 'display-images-p) (lambda (&rest _) (not (eq mode 'terminal)))))
             (chirp-render-insert-tweet tweet t "  "))
           (goto-char (point-min))
           (search-forward "Alice")
           (should (equal (get-text-property (point-min) 'line-prefix) "  "))
           (when (eq mode 'avatars)
             (should (equal (get-text-property (point-min) 'display) '(space :width (23)))))
-          (dolist (label '("replying to" "Commentary" "Translated" "[image" "Bob @bob"))
+          (dolist (label '("replying to" "Commentary" "Translated" "مرحبا" "[image" "Bob @bob"))
             (search-forward label)
+            (should (eq (current-bidi-paragraph-direction) 'left-to-right))
             (let* ((start (match-beginning 0))
                    (prefix (get-text-property start 'line-prefix)))
               (should (= start (line-beginning-position)))
