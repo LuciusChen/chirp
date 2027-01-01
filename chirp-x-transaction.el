@@ -71,6 +71,24 @@
                 target))
       target)))
 
+(defun chirp-x-transaction--import-map (scripts)
+  "Extract trusted x-web URL remappings from importmap SCRIPTS."
+  (let ((map (make-hash-table :test #'equal)))
+    (dolist (script scripts)
+      (when-let* ((parsed (ignore-errors
+                            (json-parse-string script :object-type 'hash-table)))
+                  ((hash-table-p parsed))
+                  (imports (gethash "imports" parsed))
+                  ((hash-table-p imports)))
+        (maphash
+         (lambda (from to)
+           (when (and (not (gethash from map))
+                      (chirp-x-transaction--xweb-url from)
+                      (chirp-x-transaction--xweb-url to))
+             (puthash from to map)))
+         imports)))
+    (unless (zerop (hash-table-count map)) map)))
+
 (defun chirp-x-transaction--script-url (scripts)
   "Derive the trusted transaction chunk URL from runtime SCRIPTS."
   (let ((case-fold-search nil) urls)
@@ -176,7 +194,8 @@
   "Parse public transaction metadata from HTML.
 
 Return a plist with `:key' (48 unibyte verification bytes), `:frames' (four
-parsed SVG row vectors), and `:script-url' (a trusted static asset URL)."
+parsed SVG row vectors), `:script-url' (a trusted static asset URL), and
+`:import-map' (a hash table of trusted x-web URL remappings, or nil)."
   (unless (fboundp 'libxml-parse-html-region)
     (chirp-x-transaction--fail "Emacs needs built-in libxml HTML support"))
   (let* ((case-fold-search nil)
@@ -209,11 +228,16 @@ parsed SVG row vectors), and `:script-url' (a trusted static asset URL)."
                   (chirp-x-transaction--rows (dom-attr (cadr paths) 'd)))))))
     (unless (cl-every #'identity frames)
       (chirp-x-transaction--fail "missing animation frame"))
-    (list :key key
-          :frames frames
-          :script-url (chirp-x-transaction--script-url
-                       (mapcar #'chirp-x-transaction--node-text
-                               (dom-by-tag dom 'script))))))
+    (let (scripts import-maps)
+      (dolist (node (dom-by-tag dom 'script))
+        (let ((text (chirp-x-transaction--node-text node)))
+          (if (equal (downcase (string-trim (or (dom-attr node 'type) ""))) "importmap")
+              (push text import-maps)
+            (push text scripts))))
+      (list :key key
+            :frames frames
+            :script-url (chirp-x-transaction--script-url (nreverse scripts))
+            :import-map (chirp-x-transaction--import-map (nreverse import-maps))))))
 
 (defun chirp-x-transaction--indices (script)
   "Extract the row index and three time indices from static SCRIPT."
@@ -453,11 +477,13 @@ error string.  Fresh cookie-scoped cache hits invoke CALLBACK synchronously."
              (fail (message)
                (settle nil (chirp-redact-http-error message "X transaction request")))
              (fetch-script (bootstrap url depth)
-               ;; Static CDN script requests must never carry session cookies.
-               (chirp-x-transaction--fetch
-                "script" url nil user-agent "*/*"
-                (apply-partially #'handle-script bootstrap url depth)
-                #'fail))
+               (let* ((map (plist-get bootstrap :import-map))
+                      (url (or (and map (gethash url map)) url)))
+                 ;; Static CDN script requests must never carry session cookies.
+                 (chirp-x-transaction--fetch
+                  "script" url nil user-agent "*/*"
+                  (apply-partially #'handle-script bootstrap url depth)
+                  #'fail)))
              (handle-script (bootstrap url depth script-body)
                (condition-case err
                    (if-let* ((next (and (< depth 2)
