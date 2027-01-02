@@ -1765,17 +1765,13 @@ When X omits its excerpt, use the first readable body paragraph."
       (nreverse segments))))
 
 (defun chirp-tweet-article-images (tweet &optional max-count)
-  "Return article images parsed from TWEET.
+  "Return inline article media parsed from TWEET.
 
-When MAX-COUNT is non-nil, return at most that many images."
-  (let ((images
-         (cl-loop for segment in (chirp-article-segments (chirp-tweet-article-body tweet))
-                  when (eq (plist-get segment :type) 'image)
-                  collect (plist-get segment :media))))
-    (if (and (integerp max-count)
-             (>= max-count 0))
-        (cl-subseq images 0 (min max-count (length images)))
-      images)))
+When MAX-COUNT is non-nil, return at most that many items."
+  (let* ((blocks (chirp-article-segments (chirp-tweet-article-body tweet)))
+         (media (cl-loop for block in blocks for item = (plist-get block :media)
+                         when item collect item)))
+    (if (natnump max-count) (seq-take media max-count) media)))
 
 (defun chirp-normalize-quoted-tweet (value)
   "Normalize VALUE into a quoted-tweet plist, or nil."
@@ -2172,17 +2168,19 @@ schedules an incremental redraw for TWEET-ID."
         (when (and url (or image-url title description))
           (list :url url :title title :description description :image-url image-url))))))
 
+(defun chirp--media-variants (info)
+  "Normalize video variants in post or article media INFO."
+  (cl-loop for item in (chirp-get info "variants")
+           for url = (chirp-first-nonblank (chirp-get item "url"))
+           when url collect (list :url url :content-type (chirp-get item "content_type")
+                                  :bitrate (chirp-get item "bitrate" "bit_rate"))))
+
 (defun chirp-normalize-media-item (object)
   "Normalize media OBJECT into a plist."
   (let* ((type (chirp-first-nonblank (chirp-get object "type")))
          (url (chirp-first-nonblank (chirp-get object "media_url_https" "media_url")))
          (video-info (chirp-get object "video_info"))
-         (variants (cl-loop for item in (chirp-get video-info "variants")
-                            for vurl = (chirp-first-nonblank (chirp-get item "url"))
-                            when vurl
-                            collect (list :url vurl
-                                          :content-type (chirp-get item "content_type")
-                                          :bitrate (chirp-get item "bitrate")))))
+         (variants (chirp--media-variants video-info)))
     (when (and type (or url variants))
       (list :type type
             :url (or url (plist-get (car variants) :url))
@@ -2262,30 +2260,29 @@ schedules an incremental redraw for TWEET-ID."
                 (put-text-property start (+ start size) 'chirp-link-url url text))))))
       text)))
 
-(defun chirp--article-entity-images (entity media-map)
-  "Return distinct (URL . CAPTION) images from ENTITY using MEDIA-MAP."
-  (let ((default-caption
-         (or (chirp--article-find-string
-              entity '("caption" "alt" "alt_text" "altText" "title" "name"))
-             ""))
-        (seen (make-hash-table :test #'equal))
-        images)
-    (cl-labels ((add-image (url caption)
-                  (when (and url (not (gethash url seen)))
-                    (puthash url t seen)
-                    (push (cons url (or caption default-caption)) images))))
-      (add-image (chirp--article-image-url entity) default-caption)
-      (dolist (media (chirp-get-in entity '("data" "mediaItems")))
-        (let* ((media-id (chirp-get media "mediaId"))
-               (url (or (chirp--article-image-url media)
-                        (and media-id
-                             (cdr (assoc-string (format "%s" media-id)
-                                                media-map t)))))
-               (caption (chirp--article-find-string
-                         media '("caption" "alt" "alt_text" "altText"
-                                 "title" "name"))))
-          (add-image url caption))))
-    (nreverse images)))
+(defun chirp--article-entity-media (entity media-map)
+  "Resolve ENTITY's inline media against MEDIA-MAP in reading order."
+  (let* ((keys '("caption" "alt" "alt_text" "altText" "title" "name"))
+         (caption (chirp--article-find-string entity keys))
+         (refs (chirp-get-in entity '("data" "mediaItems")))
+         seen)
+    (cl-loop for ref in (or refs (list entity))
+             for id = (chirp-get ref "mediaId")
+             for item = (and id (cdr (assoc-string (format "%s" id) media-map t)))
+             for info = (chirp-get item "media_info")
+             for variants = (chirp--media-variants info)
+             for type = (cond ((null variants) "photo")
+                              ((equal (chirp-get info "__typename") "ApiGif") "animated_gif")
+                              (t "video"))
+             for poster = (or (chirp--article-image-url (if (cdr refs) ref entity))
+                              (chirp--article-image-url item))
+             for source = (or (plist-get (car variants) :url) poster)
+             when (and source (not (member source seen)))
+             do (push source seen)
+             and collect (list :type 'image
+                               :media (list :type type :url (or poster source)
+                                            :preview-url poster :variants variants
+                                            :alt (or (chirp--article-find-string ref keys) caption ""))))))
 
 (defun chirp--article-content-blocks (article)
   "Return normalized blocks from ARTICLE in reading order."
@@ -2300,14 +2297,12 @@ schedules an incremental redraw for TWEET-ID."
                                 for entity = (chirp-get item "value")
                                 when (and key entity)
                                 collect (cons (format "%s" key) entity)))))
-           (media (cl-loop for item in (append (when-let* ((c (chirp-get article "cover_media"))) (list c))
-                                               (chirp-get article "media_entities"))
-                           for url = (chirp--article-image-url item)
-                           when url
+           (media (cl-loop for item in (append (chirp-get article "media_entities")
+                                               (list (chirp-get article "cover_media")))
                            append (cl-loop for key in '("media_id" "media_key" "id")
                                            for identifier = (chirp-get item key)
                                            when identifier
-                                           collect (cons (format "%s" identifier) url))))
+                                           collect (cons (format "%s" identifier) item))))
            (number 0))
       (cl-loop for block in (chirp-get state "blocks")
                for kind = (chirp-get block "type")
@@ -2321,10 +2316,7 @@ schedules an incremental redraw for TWEET-ID."
                                 (when-let* ((text (chirp-first-nonblank
                                                    (chirp-get-in entity '("data" "markdown")))))
                                   (chirp-article-segments text))
-                              (cl-loop for (url . alt) in (chirp--article-entity-images entity media)
-                                       collect (list :type 'image
-                                                     :media (list :type "photo" :url url :alt alt
-                                                                  :article-image-p t)))))
+                              (chirp--article-entity-media entity media)))
                  (when-let* ((text (chirp-first-nonblank
                                     (chirp--article-block-text block entities))))
                    (list (pcase kind
