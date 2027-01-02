@@ -1230,13 +1230,13 @@ MAX-RESULTS sets the page size and CURSOR selects the next page."
 
 (defun chirp-backend--request-list-collection
     (endpoint source user-id callback errback
-              &optional cursor page accumulated)
+              &optional cursor visited accumulated)
   "Fetch list collection ENDPOINT tagged SOURCE for USER-ID.
 
 CALLBACK receives all normalized pages.  ERRBACK receives request failures.
-CURSOR, PAGE, and ACCUMULATED carry private pagination state."
-  (let ((cursor (or cursor "-1"))
-        (page (or page 0)))
+CURSOR, VISITED, and ACCUMULATED carry private pagination state."
+  (let* ((cursor (or cursor "-1"))
+         (visited (cons cursor visited)))
     (chirp-x-api-request
      'web (format "1.1/lists/%s.json" endpoint)
      (lambda (payload)
@@ -1246,8 +1246,8 @@ CURSOR, PAGE, and ACCUMULATED carry private pagination state."
               (all (append accumulated items))
               (next (chirp-get payload "next_cursor_str" "next_cursor")))
          (when next (setq next (format "%s" next)))
-         (if (and next (not (member next (list "0" cursor))) (< page 19))
-             (chirp-backend--request-list-collection endpoint source user-id callback errback next (1+ page) all)
+         (if (and next (not (equal next "0")) (not (member next visited)) (< (length visited) 20))
+             (chirp-backend--request-list-collection endpoint source user-id callback errback next visited all)
            (funcall callback all))))
      :query `(("user_id" . ,user-id)
               ("count" . 1000)
